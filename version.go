@@ -36,6 +36,10 @@ type versionInfo struct {
 	WebDirty    bool   `json:"web_dirty"`
 	WebDir      string `json:"web_dir"`
 	Match       bool   `json:"match"`
+	// Arm is the phone-arming config (tower_vaultarm.go armServerConfig): enabled, why (the
+	// reason it is off), the Vault URL as configured (userinfo/query elided) and, with
+	// ?probe=1, an unauthenticated reachability/CORS/OIDC check of Vault (tower_vaultprobe.go).
+	Arm map[string]any `json:"arm"`
 }
 
 // serverBuild returns the stamped build identity, falling back to the VCS data
@@ -119,8 +123,12 @@ func (s *server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	sha, dirty, at := serverBuild()
 	wsha, wdirty := s.webVersion()
 	w.Header().Set("Cache-Control", "no-store")
+	arm := s.armServerConfig()
+	if r.URL.Query().Get("probe") == "1" {
+		arm["probe"] = s.probeVault(r.Context())
+	}
 	writeJSON(w, http.StatusOK, versionInfo{
 		ServerSHA: sha, ServerDirty: dirty, BuiltAt: at, WebSHA: wsha, WebDirty: wdirty, WebDir: s.cfg.webDir,
-		Match: shaMatch(sha, wsha),
+		Match: shaMatch(sha, wsha), Arm: arm,
 	})
 }

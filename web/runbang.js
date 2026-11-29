@@ -323,6 +323,20 @@
     return { method, headers: Object.assign({ 'X-Vault-Request': 'true' }, body ? { 'Content-Type': 'application/json' } : {}, headers || {}),
       body: body ? JSON.stringify(body) : undefined, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' };
   }
+  // vaultFetch: a fetch that never reached a Vault answer (offline, DNS, TLS, or a CORS rejection)
+  // throws a bare TypeError ("Load failed" in Safari, "Failed to fetch" in Chrome). Say what was
+  // being called and what usually causes it; the origin the phone needs allowed is the page's own.
+  async function vaultFetch(fetchFn, cfg, what, url, init) {
+    try {
+      return await fetchFn(url, init);
+    } catch (e) {
+      let page = '';
+      try { page = new URL(cfg.redirect).origin; } catch (_) { /* no redirect */ }
+      throw new Error(what + ': the browser could not complete the request to ' + cfg.vault + ' (' + String((e && e.message) || e) + '). ' +
+        'A CORS rejection looks exactly like this (Safari reports only a generic TypeError "Load failed"): check that ' + (page || 'this app\'s origin') +
+        ' is in Vault\'s allowed_origins (sys/config/cors) and that Vault is reachable from the phone (tailnet up, certificate valid).');
+    }
+  }
   async function vaultErr(res, what) {
     let errs = '';
     try { errs = ((await res.json()).errors || []).map(String).join('; ').slice(0, 200); } catch (_) { /* no body */ }
@@ -330,7 +344,7 @@
   }
   // vaultAuthURL(cfg, nonce, fetchFn) -> {url, state}: the Forgejo URL to open and the state Vault put in it.
   async function vaultAuthURL(cfg, nonce, fetchFn) {
-    const res = await fetchFn(cfg.vault + '/v1/auth/' + cfg.mount + '/oidc/auth_url', vaultInit('POST', null, { role: cfg.role, redirect_uri: cfg.redirect, client_nonce: nonce }));
+    const res = await vaultFetch(fetchFn, cfg, 'Vault auth_url', cfg.vault + '/v1/auth/' + cfg.mount + '/oidc/auth_url', vaultInit('POST', null, { role: cfg.role, redirect_uri: cfg.redirect, client_nonce: nonce }));
     if (!res.ok) throw await vaultErr(res, 'Vault auth_url');
     const url = ((await res.json()).data || {}).auth_url;
     if (typeof url !== 'string' || !/^https:\/\//.test(url)) throw new Error('Vault auth_url: no https URL (is the redirect allowed on role ' + cfg.role + '?)');
@@ -339,7 +353,7 @@
   // vaultLogin(cfg, cb, nonce, fetchFn) -> the client token (the caller must not store it).
   async function vaultLogin(cfg, cb, nonce, fetchFn) {
     const q = '?state=' + encodeURIComponent(cb.state) + '&code=' + encodeURIComponent(cb.code) + '&client_nonce=' + encodeURIComponent(nonce);
-    const res = await fetchFn(cfg.vault + '/v1/auth/' + cfg.mount + '/oidc/callback' + q, vaultInit('GET'));
+    const res = await vaultFetch(fetchFn, cfg, 'Vault login', cfg.vault + '/v1/auth/' + cfg.mount + '/oidc/callback' + q, vaultInit('GET'));
     if (!res.ok) throw await vaultErr(res, 'Vault login');
     const tok = ((await res.json()).auth || {}).client_token;
     if (typeof tok !== 'string' || !tok) throw new Error('Vault login: no token in the answer');
@@ -347,7 +361,7 @@
   }
   // vaultSign(cfg, token, input64, fetchFn) -> "vault:v<N>:<base64>".
   async function vaultSign(cfg, token, input64, fetchFn) {
-    const res = await fetchFn(cfg.vault + '/v1/' + cfg.transit + '/sign/' + cfg.key, vaultInit('POST', { 'X-Vault-Token': token }, { input: input64 }));
+    const res = await vaultFetch(fetchFn, cfg, 'Vault sign', cfg.vault + '/v1/' + cfg.transit + '/sign/' + cfg.key, vaultInit('POST', { 'X-Vault-Token': token }, { input: input64 }));
     if (!res.ok) throw await vaultErr(res, 'Vault sign');
     const sig = ((await res.json()).data || {}).signature;
     if (typeof sig !== 'string' || !/^vault:v[1-9][0-9]{0,5}:[A-Za-z0-9+/]{86}==$/.test(sig)) throw new Error('Vault sign: not an ed25519 signature');

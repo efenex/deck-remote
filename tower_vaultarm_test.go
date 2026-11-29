@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -342,5 +343,148 @@ func TestVaultOriginAndCSP(t *testing.T) {
 	}
 	if p := cspPolicy("deck.example.ts.net", ""); strings.Contains(p, "vault") {
 		t.Fatalf("no vault configured, yet: %q", p)
+	}
+}
+
+// "arming from the phone is off" says why: unset, rejected (value + exact reason), --public-url.
+func TestArmWhyDetails(t *testing.T) {
+	s := testServer(t, config{token: "tok", homeDir: t.TempDir(), webDir: "web", publicURL: "https://deck.example.ts.net"})
+	for _, c := range []struct{ vault, state, want string }{
+		{"", "unset", "unset (no --vault-url flag and no DECK_REMOTE_VAULT_URL in the service environment)"},
+		{"  ", "unset", "no DECK_REMOTE_VAULT_URL in the service environment"},
+		{"http://vault.example.ts.net", "rejected", `"http://vault.example.ts.net", rejected: scheme is http, not https`},
+		{"vault.example.ts.net", "rejected", `"vault.example.ts.net", rejected: not an https URL`},
+		{"https://vault.example.ts.net/v1", "rejected", `rejected: has a path (/v1)`},
+		{"https://vault.example.ts.net?x=1", "rejected", `rejected: has a query string`},
+		{"https://u:hunter2@vault.example.ts.net", "rejected", `"https://***@vault.example.ts.net", rejected: has credentials`},
+		{"https://*.ts.net", "rejected", `rejected: host "*.ts.net" has characters outside`},
+		{"https://va ult", "rejected", `rejected: `},
+		{"https://[::1", "rejected", `rejected: not a parseable URL: `},
+	} {
+		s.cfg.vaultURL = c.vault
+		cfg := s.armServerConfig()
+		why, _ := cfg["why"].(string)
+		if cfg["enabled"] != false || cfg["vault_state"] != c.state || !strings.Contains(why, c.want) || !strings.HasPrefix(why, "arming from the phone is off: --vault-url") {
+			t.Errorf("%q: %v", c.vault, cfg)
+		}
+		if strings.Contains(why, "hunter2") || strings.Contains(jsonStr(cfg), "hunter2") {
+			t.Errorf("%q leaked a credential: %v", c.vault, cfg)
+		}
+		if c.state == "rejected" && (cfg["vault_url"] == nil || cfg["vault_rejected"] == nil) {
+			t.Errorf("%q: version fields missing: %v", c.vault, cfg)
+		}
+	}
+	s.cfg.vaultURL = armVault
+	for in, want := range map[string]string{"": "--public-url is unset", "ftp://deck": "is not https", "deck.example.ts.net": "not a URL with a host"} {
+		s.cfg.publicURL = in
+		if why, _ := s.armServerConfig()["why"].(string); !strings.Contains(why, want) {
+			t.Errorf("public-url %q: %q", in, why)
+		}
+	}
+	s.cfg.publicURL = "https://deck.example.ts.net"
+	if c := s.armServerConfig(); c["enabled"] != true || c["why"] != nil || c["vault_state"] != "ok" {
+		t.Errorf("valid: %v", c)
+	}
+}
+
+// The version endpoint carries the arm config; ?probe=1 adds the unauthenticated Vault check.
+func TestVersionArmAndProbe(t *testing.T) {
+	var health, authURL func(w http.ResponseWriter, r *http.Request)
+	var gotOrigin, gotBody, gotAuth string
+	vs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("X-Vault-Token") + r.Header.Get("Authorization")
+		if strings.HasPrefix(r.URL.Path, "/v1/sys/health") {
+			health(w, r)
+			return
+		}
+		gotOrigin = r.Header.Get("Origin")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		authURL(w, r)
+	}))
+	defer vs.Close()
+	s := testServer(t, config{token: "tok", homeDir: t.TempDir(), webDir: "web", publicURL: "https://deck.example.ts.net", vaultURL: vs.URL})
+	s.vaultHTTP = vs.Client()
+	get := func(q string) map[string]any {
+		s.vaultProbe = vaultProbeCache{} // not the cache under test
+		w := httptest.NewRecorder()
+		s.handleVersion(w, httptest.NewRequest("GET", "/api/rc/version"+q, nil))
+		var v struct {
+			Arm map[string]any `json:"arm"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Arm == nil {
+			t.Fatalf("no arm in version: %v %s", err, w.Body.String())
+		}
+		return v.Arm
+	}
+	okHealth := func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"initialized":true,"sealed":false}`) }
+	okAuth := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "https://deck.example.ts.net")
+		io.WriteString(w, `{"data":{"auth_url":"https://forgejo.example/login?state=x"}}`)
+	}
+	health, authURL = okHealth, okAuth
+
+	if a := get(""); a["enabled"] != true || a["probe"] != nil || a["vault_url"] != vs.URL {
+		t.Fatalf("no probe unless asked: %v", a)
+	}
+	a := get("?probe=1")
+	p, _ := a["probe"].(map[string]any)
+	if p["ok"] != true || p["error"] != nil || p["checked_at"] == nil {
+		t.Fatalf("healthy probe: %v", p)
+	}
+	if gotOrigin != "https://deck.example.ts.net" || gotAuth != "" || !strings.Contains(gotBody, `"role":"runbang-signer"`) || !strings.Contains(gotBody, "https://deck.example.ts.net/vault/callback") {
+		t.Fatalf("probe request: origin=%q auth=%q body=%s", gotOrigin, gotAuth, gotBody)
+	}
+
+	for name, c := range map[string]struct {
+		h, a func(http.ResponseWriter, *http.Request)
+		want []string
+	}{
+		"sealed": {func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"initialized":true,"sealed":true}`) }, okAuth, []string{"Vault is sealed"}},
+		"health5xx": {func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(503)
+			io.WriteString(w, `{"errors":["backend down"]}`)
+		}, okAuth, []string{"Vault health: HTTP 503", "backend down"}},
+		"role": {okHealth, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"errors":["role \"runbang-signer\" could not be found"]}`)
+		}, []string{"auth_url", "HTTP 400", "could not be found", "runbang-signer"}},
+		"redirect": {okHealth, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			io.WriteString(w, `{"data":{"auth_url":""}}`)
+		}, []string{"allowed_redirect_uris", "https://deck.example.ts.net/vault/callback"}},
+		"cors": {okHealth, func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"data":{"auth_url":"https://f.example/x"}}`)
+		},
+			[]string{"no CORS allow", "https://deck.example.ts.net", "generic TypeError", "allowed_origins"}},
+	} {
+		health, authURL = c.h, c.a
+		p, _ := get("?probe=1")["probe"].(map[string]any)
+		e, _ := p["error"].(string)
+		if p["ok"] != false {
+			t.Errorf("%s: ok: %v", name, p)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(e, w) {
+				t.Errorf("%s: error %q lacks %q", name, e, w)
+			}
+		}
+	}
+
+	// the network error, the cache, and the not-configured cases
+	health, authURL = okHealth, okAuth
+	vs.Close()
+	p, _ = get("?probe=1")["probe"].(map[string]any)
+	if e, _ := p["error"].(string); p["ok"] != false || !strings.Contains(e, "unreachable") {
+		t.Fatalf("network error: %v", p)
+	}
+	s.cfg.vaultURL = ""
+	if p, _ = get("?probe=1")["probe"].(map[string]any); p["skipped"] != "--vault-url is unset" {
+		t.Fatalf("unset: %v", p)
+	}
+	s.cfg.vaultURL = "http://x"
+	a = get("?probe=1")
+	if p, _ = a["probe"].(map[string]any); p["skipped"] != "--vault-url is rejected" || a["vault_state"] != "rejected" || a["vault_rejected"] == nil {
+		t.Fatalf("rejected: %v", a)
 	}
 }

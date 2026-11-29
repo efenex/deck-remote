@@ -330,3 +330,14 @@ test('runOk: only a finished rc=0 run auto-closes the sheet', () => {
   assert.strictEqual(R.runOk({ state: 'refused', reason: 'x' }), false);
   assert.strictEqual(R.runOk(null), false);
 });
+
+test('a Vault fetch that never answers (CORS, offline) names the call, the Vault, the cause and allowed_origins', async () => {
+  const boom = async () => { throw new TypeError('Load failed'); };
+  for (const [fn, re] of [
+    [() => R.vaultAuthURL(cfg, 'n', boom), /^Vault auth_url: the browser could not complete the request to https:\/\/vault\.example\.ts\.net \(Load failed\)/],
+    [() => R.vaultLogin(cfg, { state: 's', code: 'c' }, 'n', boom), /^Vault login: the browser could not/],
+    [() => R.vaultSign(cfg, 'hvs.SECRET', 'aGk=', boom), /^Vault sign: the browser could not/],
+  ]) {
+    await assert.rejects(fn(), (e) => re.test(e.message) && /generic TypeError/.test(e.message) && /https:\/\/deck\.example\.ts\.net is in Vault's allowed_origins \(sys\/config\/cors\)/.test(e.message) && !e.message.includes('hvs.'));
+  }
+});

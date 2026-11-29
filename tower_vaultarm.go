@@ -22,6 +22,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -46,46 +47,145 @@ var (
 	armSigRe = regexp.MustCompile(`^vault:v([1-9][0-9]{0,5}):[A-Za-z0-9+/]{86}==$`)
 )
 
-// vaultOrigin is --vault-url reduced to its origin, or "" when unset or not an https origin with
-// no path, query or credentials (then arming is off and the CSP names no Vault).
-func vaultOrigin(raw string) string {
+// vaultCheck is --vault-url reduced to its origin, or "" plus the exact reason it was rejected
+// (empty reason = simply unset). Only an https origin with no path, query or credentials is
+// accepted: arming is off otherwise and the CSP names no Vault.
+func vaultCheck(raw string) (origin, why string) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	if raw == "" {
-		return ""
+		return "", ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || !cspHostRe.MatchString(u.Host) {
-		return ""
+	switch {
+	case err != nil:
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", "not a parseable URL: " + err.Error()
+	case u.Scheme != "https":
+		if u.Scheme == "" || u.Host == "" {
+			return "", "not an https URL (no scheme://host: write it as https://<host>)"
+		}
+		return "", "scheme is " + u.Scheme + ", not https (the PWA cannot call Vault over " + u.Scheme + ")"
+	case u.User != nil:
+		return "", "has credentials (user:password@) in it: give the bare origin"
+	case u.Path != "":
+		return "", "has a path (" + u.Path + "): give the bare origin, the PWA adds /v1/…"
+	case u.RawQuery != "":
+		return "", "has a query string: give the bare origin"
+	case u.Fragment != "":
+		return "", "has a #fragment: give the bare origin"
+	case !cspHostRe.MatchString(u.Host):
+		return "", "host " + strconv.Quote(u.Host) + " has characters outside letters, digits, '.', '-' and :port (no wildcards, no spaces)"
 	}
-	return "https://" + u.Host
+	return "https://" + u.Host, ""
 }
 
-// armRedirect is the OIDC redirect_uri the runbang-signer role allows: the --public-url origin's
-// /vault/callback (passkeys.go uses the same origin as the rpId).
-func (s *server) armRedirect() string {
-	raw := strings.TrimRight(strings.TrimSpace(s.cfg.publicURL), "/")
-	u, err := url.Parse(raw)
-	if raw == "" || err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "localhost")) {
-		return ""
+// vaultOrigin is vaultCheck's origin ("" when unset or rejected).
+func vaultOrigin(raw string) string {
+	o, _ := vaultCheck(raw)
+	return o
+}
+
+// shownURL is a configured URL as it may appear on a phone sheet or the version endpoint: it is a
+// URL, not a secret, but userinfo and query values are elided in case someone pasted a credential,
+// control characters are dropped and the length is capped.
+func shownURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if u, err := url.Parse(raw); err == nil {
+		if u.User != nil {
+			u.User = url.User("***")
+		}
+		if u.RawQuery != "" {
+			u.RawQuery = "…"
+		}
+		if u.Fragment != "" {
+			u.Fragment = "…"
+		}
+		raw = strings.Replace(u.String(), "%2A%2A%2A@", "***@", 1)
+	} else if i := strings.IndexAny(raw, "@?#"); i >= 0 {
+		raw = raw[:i] + "…" // unparseable and maybe holding a secret: keep only the head
 	}
-	return u.Scheme + "://" + u.Host + vaultCallback
+	raw = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, raw)
+	if len(raw) > 200 {
+		raw = raw[:200] + "…"
+	}
+	return raw
+}
+
+// armRedirectCheck is the OIDC redirect_uri the runbang-signer role allows: the --public-url
+// origin's /vault/callback (passkeys.go uses the same origin as the rpId), or "" and why not.
+func (s *server) armRedirectCheck() (redirect, why string) {
+	raw := strings.TrimRight(strings.TrimSpace(s.cfg.publicURL), "/")
+	if raw == "" {
+		return "", "--public-url is unset (the OIDC redirect is <public-url>" + vaultCallback + ")"
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Host == "":
+		return "", "--public-url " + strconv.Quote(shownURL(raw)) + " is not a URL with a host (the OIDC redirect is <public-url>" + vaultCallback + ")"
+	case u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "localhost"):
+		return "", "--public-url " + strconv.Quote(shownURL(raw)) + " is not https (Vault's role allows an https redirect, or http only on localhost)"
+	}
+	return u.Scheme + "://" + u.Host + vaultCallback, ""
+}
+
+func (s *server) armRedirect() string {
+	r, _ := s.armRedirectCheck()
+	return r
+}
+
+// armWhy is the sentence for "arming from the phone is off" with the reason: unset, rejected
+// (the value and why), or the --public-url half. "" when arming is configured. Nothing secret.
+func (s *server) armWhy() string {
+	const off = "arming from the phone is off: "
+	vault, vwhy := vaultCheck(s.cfg.vaultURL)
+	if vault == "" {
+		if strings.TrimSpace(s.cfg.vaultURL) == "" {
+			return off + "--vault-url is unset (no --vault-url flag and no DECK_REMOTE_VAULT_URL in the service environment)"
+		}
+		return off + "--vault-url (DECK_REMOTE_VAULT_URL) is " + strconv.Quote(shownURL(s.cfg.vaultURL)) + ", rejected: " + vwhy
+	}
+	if _, rwhy := s.armRedirectCheck(); rwhy != "" {
+		return off + rwhy
+	}
+	return ""
+}
+
+// armServerConfig is the per-server half of the arm config: what the version endpoint reports
+// (tower reads it without the phone) and what the arm sheet starts from. Nothing in it is secret.
+func (s *server) armServerConfig() map[string]any {
+	out := map[string]any{"enabled": false}
+	vault, vwhy := vaultCheck(s.cfg.vaultURL)
+	redirect, _ := s.armRedirectCheck()
+	switch {
+	case strings.TrimSpace(s.cfg.vaultURL) == "":
+		out["vault_state"] = "unset"
+	case vault == "":
+		out["vault_state"], out["vault_url"], out["vault_rejected"] = "rejected", shownURL(s.cfg.vaultURL), vwhy
+	default:
+		out["vault_state"], out["vault_url"] = "ok", vault
+	}
+	if why := s.armWhy(); why != "" {
+		out["why"] = why
+		return out
+	}
+	out["enabled"] = true
+	out["vault"], out["mount"], out["role"], out["redirect"] = vault, vaultOIDCMount, vaultOIDCRole, redirect
+	out["transit"], out["key"] = vaultTransit, vaultArmKey
+	return out
 }
 
 // armConfig is what the arm sheet needs to run the Vault flow, and whether this token may arm.
-// Nothing in it is secret.
 func (s *server) armConfig(dt deviceToken) map[string]any {
-	out := map[string]any{"enabled": false, "can": dt.hasCap("run:prog") && dt.hasCap("prof:power")}
-	vault, redirect := vaultOrigin(s.cfg.vaultURL), s.armRedirect()
-	switch {
-	case vault == "":
-		out["why"] = "arming from the phone is off: --vault-url (DECK_REMOTE_VAULT_URL) not set to an https origin"
-	case redirect == "":
-		out["why"] = "arming from the phone is off: --public-url not set (the OIDC redirect is <public-url>" + vaultCallback + ")"
-	default:
-		out["enabled"] = true
-		out["vault"], out["mount"], out["role"], out["redirect"] = vault, vaultOIDCMount, vaultOIDCRole, redirect
-		out["transit"], out["key"] = vaultTransit, vaultArmKey
-	}
+	out := s.armServerConfig()
+	out["can"] = dt.hasCap("run:prog") && dt.hasCap("prof:power")
 	if out["can"] == false {
 		out["can_why"] = "device token " + dt.Name + " needs run:prog and prof:power to arm (minted on the laptop)"
 	}

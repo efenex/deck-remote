@@ -227,6 +227,8 @@ type server struct {
 	pairs      *pairHub       // phone pairing QR offers (pair.go)
 	tower      *towerStore    // optional tower overview (tower.go); nil = feature off
 	towerMu    sync.Mutex
+	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
+	vaultProbe vaultProbeCache
 	webVer     webVersionCache                                             // git HEAD of the --web checkout (version.go)
 	towerM     towerModel                                                  // cached tower_model.py output (tower_actions.go)
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
