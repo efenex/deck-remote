@@ -54,10 +54,13 @@
     if (env.csp_cached && env.csp_fresh && /^no/.test(env.csp_cached_has_vault || '') && /^yes/.test(env.csp_fresh_has_vault || '')) {
       return 'the service worker holds a cached page whose CSP lacks the Vault origin, the server\'s current one has it: stale shell. Close the app fully and reopen, or remove and re-add it.';
     }
-    if (threw('health_plain') && threw('health_nocors')) {
+    // A cors-mode Vault rung that was answered shows the origin and CORS answers work: the
+    // "unreachable" and "ACAO" readings below only hold when none was.
+    const corsAnswered = steps.some((s) => /^(health_plain|health_xvr|auth_)/.test(s.id) && !s.name);
+    if (threw('health_plain') && threw('health_nocors') && !corsAnswered) {
       return 'even a no-cors GET to Vault fails: the browser cannot reach ' + vOrigin + ' from this page (network, TLS, DNS or a content block), not a CORS matter.';
     }
-    if (threw('health_plain') && answered('health_nocors')) return 'Vault is reachable (no-cors answers) but a plain CORS GET is rejected: Vault\'s Access-Control-Allow-Origin does not match this page\'s origin.';
+    if (threw('health_plain') && answered('health_nocors') && !corsAnswered) return 'Vault is reachable (no-cors answers) but a plain CORS GET is rejected: Vault\'s Access-Control-Allow-Origin does not match this page\'s origin.';
     if (ok('health_plain') && threw('health_xvr')) return 'a plain GET works, adding X-Vault-Request fails: the CORS preflight does not allow that header (Access-Control-Allow-Headers).';
     if (answered('auth_asis')) {
       return by.auth_asis.ok ? 'every rung, including the arm\'s own POST, succeeds from this page: the failure is not a fetch-level one (run Diagnose again from the failing step).'
@@ -94,7 +97,7 @@
     const asIs = () => R.vaultInit('POST', null, authBody());
     const authURL = base + '/auth/' + cfg.mount + '/oidc/auth_url';
     const healthURL = base + '/sys/health';
-    const plain = { method: 'GET', mode: 'cors', credentials: 'omit', cache: 'no-store' };
+    const plain = { method: 'GET', mode: 'cors', credentials: 'omit' }; // bare: nothing here may add a preflight trigger
     const without = (init, ...keys) => { const c = Object.assign({}, init); keys.forEach((k) => delete c[k]); return c; };
     const simple = Object.assign(without(asIs(), 'headers'), { headers: { 'Content-Type': 'text/plain' } });
 
@@ -118,14 +121,16 @@
     if (doc && doc.removeEventListener) doc.removeEventListener('securitypolicyviolation', onViolation);
 
     // Same-origin views of the CSP: what the server sends now, and what the service worker kept.
+    // /vault/callback is wrapped by the same withCSP as the shell but the service worker never
+    // touches /vault/, so the header read here is the server's, not a cached copy; it is a static
+    // file with no side effects.
     const env = {};
     const vOrigin = originOf(vault);
     const hasVault = (p) => (p ? (connectSrc(p).split(/\s+/).includes(vOrigin) ? 'yes' : 'no') : 'n/a');
     const set = (k, v) => { env[k] = v === undefined || v === null ? '' : String(v); };
     try {
-      const res = await fetchFn('/?armdiag=' + Math.floor((deps.now || Date.now)() / 1000), { cache: 'no-store', credentials: 'omit' });
+      const res = await fetchFn('/vault/callback', { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
       set('csp_fresh', headerOf(res, 'content-security-policy'));
-      set('referrer_policy_header', headerOf(res, 'referrer-policy'));
     } catch (e) { set('csp_fresh_error', (e && e.name) + ': ' + (e && e.message)); }
     try {
       if (cachesApi && cachesApi.match) {

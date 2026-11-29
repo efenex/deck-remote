@@ -133,7 +133,7 @@ func (s *server) handleArmDiagPost(w http.ResponseWriter, r *http.Request) {
 	}
 	rep := in.clean()
 	if dt, ok := s.tokens.find(bearerHeaderOnly(r)); ok {
-		rep.Device = armDiagStr(dt.Name, 80) // the token's own name, not what the body claims
+		rep.Device = armDiagStr(dt.Name, 80) // a device token's own name beats what the body claims
 	}
 	rep.At = time.Now().UTC().Format(time.RFC3339)
 	s.armDiag.add(rep)

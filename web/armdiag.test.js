@@ -84,6 +84,15 @@ test('verdict: preflight header, redirect:error, simple POST, Vault HTTP answer'
   assert.match(rep.verdict, /HTTP 400/);
 });
 
+test('only cache:no-store requests fail: the cache verdict, not "ACAO" or "unreachable"', async () => {
+  const rep = await harness((url, init) => { if (init.cache === 'no-store') throw fail(); return resp({}); }).run();
+  assert.strictEqual(byId(rep, 'health_plain').name, undefined, 'the baseline GET is bare');
+  assert.strictEqual(byId(rep, 'health_xvr').name, undefined);
+  assert.strictEqual(byId(rep, 'auth_cache').name, undefined);
+  assert.strictEqual(byId(rep, 'auth_asis').name, 'TypeError');
+  assert.match(rep.verdict, /only with cache:'no-store'/);
+});
+
 test('CSP: a violation event names the directive and the policy in force; verdict blames the CSP', async () => {
   const policy = "default-src 'self'; connect-src 'self' wss://deck.example.ts.net; worker-src 'self'";
   const h = harness((url, init, doc) => {
@@ -106,7 +115,7 @@ test('CSP: a violation event names the directive and the policy in force; verdic
 test('CSP: the service worker holds an older policy than the server sends', async () => {
   const hdr = (v) => ({ get: (n) => (n === 'content-security-policy' ? v : null) });
   const fresh = "connect-src 'self' " + VAULT, old = "connect-src 'self'";
-  const h = harness((url) => (url.startsWith('/?armdiag=') ? resp({ headers: hdr(fresh) }) : url.startsWith(VAULT) ? (() => { throw fail(); })() : resp({})), {
+  const h = harness((url) => (url === '/vault/callback' ? resp({ headers: hdr(fresh) }) : url.startsWith(VAULT) ? (() => { throw fail(); })() : resp({})), {
     caches: { match: async () => resp({ headers: hdr(old) }), keys: async () => ['deck-remote-v65'] },
   });
   const rep = await h.run();
