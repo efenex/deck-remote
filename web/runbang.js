@@ -332,9 +332,12 @@
     } catch (e) {
       let page = '';
       try { page = new URL(cfg.redirect).origin; } catch (_) { /* no redirect */ }
-      throw new Error(what + ': the browser could not complete the request to ' + cfg.vault + ' (' + String((e && e.message) || e) + '). ' +
+      const err = new Error(what + ': the browser could not complete the request to ' + cfg.vault + ' (' + String((e && e.message) || e) + '). ' +
         'A CORS rejection looks exactly like this (Safari reports only a generic TypeError "Load failed"): check that ' + (page || 'this app\'s origin') +
         ' is in Vault\'s allowed_origins (sys/config/cors) and that Vault is reachable from the phone (tailnet up, certificate valid).');
+      err.network = true; // the arm sheet runs the self-diagnostic (armdiag.js) on these
+      err.phase = what.replace(/^Vault /, '');
+      throw err;
     }
   }
   async function vaultErr(res, what) {
@@ -427,7 +430,7 @@
     badge, runState, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
     visibleParts, hasInvisible, age, sheet, b64uToBuf, bufToB64u, creationOptions, requestOptions, credentialJSON,
     ARM_TTL, pyStr, canonJSON, armString, sha256Hex, canonSha256, armCheck, armDiff, b64, utf8,
-    vaultAuthURL, vaultLogin, vaultSign, nonce,
+    vaultAuthURL, vaultLogin, vaultSign, vaultInit, nonce,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRunBang = api;
