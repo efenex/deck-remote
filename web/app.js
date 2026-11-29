@@ -854,8 +854,38 @@
     go.setAttribute('data-rb', 'arm');
     go.hidden = true;
     cancel.addEventListener('click', close);
-    btns.append(cancel, go);
-    sh.append(facts, steps, note, btns);
+    // Diagnose (armdiag.js): the probe ladder against Vault; also run on its own when a Vault fetch fails.
+    const diagBtn = el('button', 'tbtn', 'Diagnose');
+    diagBtn.setAttribute('data-rb', 'diagnose');
+    diagBtn.hidden = true;
+    const diagOut = el('pre', 'rbline');
+    diagOut.setAttribute('data-rb', 'diag-out');
+    diagOut.hidden = true;
+    let diagBusy = false;
+    async function runDiag(trigger, cfgNow) {
+      if (diagBusy || !window.DeckArmDiag) return;
+      diagBusy = true;
+      diagBtn.disabled = true;
+      diagBtn.textContent = 'Diagnosing…';
+      diagOut.hidden = false;
+      diagOut.textContent = 'probing Vault from this page (about ' + Math.ceil(DeckArmDiag.RUNG_MS / 1000) + ' s per step at worst)…';
+      try {
+        const rep = await DeckArmDiag.run({ cfg: cfgNow, R, trigger });
+        diagOut.textContent = DeckArmDiag.format(rep, 'sending to the server log…');
+        let sent;
+        try { await api('POST', '/api/rc/arm-diag', rep); sent = '✓ sent to the server log (tower reads GET /api/rc/arm-diag)'; }
+        catch (e) { sent = '✗ could not send to the server: ' + (e.message || e); }
+        diagOut.textContent = DeckArmDiag.format(rep, sent);
+      } catch (e) {
+        diagOut.textContent = 'diagnose failed: ' + (e.message || e);
+      } finally {
+        diagBusy = false;
+        diagBtn.disabled = false;
+        diagBtn.textContent = 'Diagnose';
+      }
+    }
+    btns.append(cancel, diagBtn, go);
+    sh.append(facts, steps, note, diagOut, btns);
     document.body.append(back);
     let top;
     let chk;
@@ -908,6 +938,10 @@
     if (diff.removed.length) steps.append(el('div', 'rbnote', 'Gone since the last arm: ' + diff.removed.join(', ')));
     if (invisible) { note.textContent = 'A prog step holds invisible or direction-changing characters (⟨U+…⟩): arm it on the laptop, not here.'; return; }
     if (!cfg.enabled) { note.textContent = cfg.why || 'arming from the phone is off on this server'; return; }
+    if (window.DeckArmDiag) {
+      diagBtn.hidden = false;
+      diagBtn.addEventListener('click', () => runDiag('button', cfg));
+    }
     if (!cfg.can) { note.textContent = cfg.can_why || 'this phone cannot arm'; return; }
     note.textContent = resume
       ? 'Vault signs exactly this string with your login; the token stays in this tab for one call and is dropped.'
@@ -937,6 +971,7 @@
         try { sessionStorage.removeItem(ARM_PENDING); } catch (_) { /* gone */ }
         note.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') + (resume ? '\nThe sign-in is spent: close and arm again.' : '');
         go.textContent = 'Failed';
+        if (e && e.network) runDiag('fail:' + (e.phase || 'vault'), cfg); // phase name only: the error text stays out of the report
       }
     });
   }

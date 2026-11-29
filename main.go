@@ -229,6 +229,7 @@ type server struct {
 	towerMu    sync.Mutex
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
+	armDiag    armDiagRing                                                 // the phone's arm self-diagnostic reports (armdiag.go)
 	webVer     webVersionCache                                             // git HEAD of the --web checkout (version.go)
 	towerM     towerModel                                                  // cached tower_model.py output (tower_actions.go)
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
@@ -358,6 +359,8 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/rc/tower/whoami", s.auth(http.HandlerFunc(s.handleTowerWhoami)))
 	mux.Handle("GET /api/rc/doc", s.authDoc(http.HandlerFunc(s.handleDoc)))
 	mux.Handle("GET /api/rc/version", s.auth(http.HandlerFunc(s.handleVersion)))
+	mux.Handle("POST /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagPost))) // arm self-diagnostic from the phone (armdiag.go)
+	mux.Handle("GET /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagGet)))
 	mux.Handle("GET /api/rc/tower/model", s.auth(http.HandlerFunc(s.handleTowerModel)))
 	mux.Handle("POST /api/rc/tower/act", s.auth(s.authAct(http.HandlerFunc(s.handleTowerAct))))
 	mux.Handle("POST /api/rc/tower/reply", s.auth(s.authAct(http.HandlerFunc(s.handleTowerReply))))
