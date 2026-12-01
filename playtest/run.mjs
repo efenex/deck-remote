@@ -43,6 +43,8 @@ const disk = () => {
   return `df avail ${df} GiB; important-usage ${imp}`;
 };
 
+// A signal skips `finally`: shut the device down here too (an earlier pkill left one booted).
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { log(`${sig}: shutting the simulator down`); shutdownAll(); process.exit(130); });
 const results = [];
 // A scenario context: named screenshots, video, checks, notes.
 function ctx(laneName, name, d, stack, udid) {
