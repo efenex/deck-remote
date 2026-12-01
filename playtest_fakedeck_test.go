@@ -226,6 +226,7 @@ func (d *ptDeck) key(se *ptSession, kind, v string) {
 		}
 	case "single", "multi":
 		if kind == "named" && v == "Escape" {
+			se.sim.keys = append(se.sim.keys, "key:Escape")
 			se.sim.focus = len(se.sim.ask.Questions) + 1
 			return
 		}

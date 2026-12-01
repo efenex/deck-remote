@@ -40,6 +40,32 @@ export async function waitForLoad(log, what, ms = 10 * 60000) {
   }
 }
 
+// Watchdog while a device is booted: trip when the 1-min load stays > TRIP_LOAD for 2 minutes, or
+// when the live server's root (PLAYTEST_LIVE_URL, read-only GET) takes > 1 s twice in a row.
+// onTrip(reason) must shut the device down. Returns stop().
+export const TRIP_LOAD = Number(process.env.PLAYTEST_TRIP_LOAD) || 40;
+const LIVE_URL = process.env.PLAYTEST_LIVE_URL ?? 'https://127.0.0.1:8443/';
+export function startWatchdog(log, onTrip) {
+  let highSince = 0, slow = 0, tripped = false, peak = 0;
+  const probe = () => new Promise((res) => {
+    if (!LIVE_URL) return res(0);
+    const p = spawn('curl', ['-sk', '-o', '/dev/null', '-m', '5', '-w', '%{time_total}', LIVE_URL], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = ''; p.stdout.on('data', d => out += d); p.on('exit', () => res(Number(out) || 5));
+  });
+  const iv = setInterval(async () => {
+    if (tripped) return;
+    const l = load1(); peak = Math.max(peak, l);
+    highSince = l > TRIP_LOAD ? (highSince || Date.now()) : 0;
+    const t = await probe();
+    slow = t > 1 ? slow + 1 : 0;
+    let why = '';
+    if (highSince && Date.now() - highSince >= 120000) why = `1-min load > ${TRIP_LOAD} for 2 min (now ${l.toFixed(0)})`;
+    if (slow >= 2) why = `live server root took ${t.toFixed(2)} s (> 1 s twice in a row)`;
+    if (why) { tripped = true; log('WATCHDOG TRIPPED: ' + why); await onTrip(why); }
+  }, 15000);
+  return { stop: () => clearInterval(iv), peak: () => peak, tripped: () => tripped };
+}
+
 function simPids(udid) {
   try { return execFileSync('pgrep', ['-f', `CoreSimulator/Devices/${udid}`], { encoding: 'utf8' }).split('\n').filter(Boolean); } catch { return []; }
 }
@@ -71,16 +97,22 @@ export async function prepareGolden(log, rt = runtimeId()) {
   if (!dev) dev = { udid: simctl('create', name, DEVICE_TYPE, rt.identifier).trim() };
   log(`golden ${dev.udid}: first boot at background priority (one time; can take ~10-20 min)`);
   try { simctl('shutdown', 'all'); } catch {}
+  const t0 = Date.now();
+  let trip = '';
+  const wd = startWatchdog(log, async (why) => { trip = why; try { simctl('shutdown', dev.udid); } catch {} });
   simctl('boot', dev.udid);
   const end = Date.now() + 20 * 60000; let calm = 0;
-  while (Date.now() < end && calm < 4) {
+  while (Date.now() < end && calm < 4 && !trip) {
     deprioritize(dev.udid, true);
     await sleep(15000);
     const c = simCpu(dev.udid);
     calm = c < 25 ? calm + 1 : 0;
     log(`golden settling: device CPU ${c.toFixed(0)}%, load ${load1().toFixed(0)}`);
   }
+  wd.stop();
+  if (trip) throw new Error(`golden settle aborted by watchdog after ${((Date.now() - t0) / 60000).toFixed(1)} min: ${trip}; peak load ${wd.peak().toFixed(0)}`);
   simctl('shutdown', dev.udid);
+  log(`golden settle took ${((Date.now() - t0) / 60000).toFixed(1)} min; peak 1-min load ${wd.peak().toFixed(0)}`);
   fs.writeFileSync(path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', dev.udid, '.playtest-settled'), new Date().toISOString());
   log('golden settled and shut down');
   return dev.udid;

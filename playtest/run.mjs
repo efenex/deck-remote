@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { startStack, freePort, repo } from './stack.mjs';
-import { freshDevice, shutdownAll, startAppium, session, startVideo, load1, MAX_LOAD, waitForLoad } from './lib/sim.mjs';
+import { freshDevice, shutdownAll, startAppium, session, startVideo, load1, MAX_LOAD, waitForLoad, startWatchdog, prepareGolden } from './lib/sim.mjs';
 import { installPWA } from './lib/pwa.mjs';
 import { scenarios, swCheck } from './scenarios.mjs';
 
@@ -17,6 +17,7 @@ const flag = (k) => { const i = argv.indexOf(k); if (i < 0) return false; argv.s
 const lane = opt('--lane', process.env.PLAYTEST_LANE || 'both');
 const oldRef = opt('--old-ref', process.env.PLAYTEST_OLD_REF || '5d480ba');
 const noSw = flag('--no-sw');
+const goldenOnly = flag('--golden-only');
 const picked = argv.length ? argv : Object.keys(scenarios);
 for (const n of picked) if (!scenarios[n]) { console.error(`unknown scenario ${n}; known: ${Object.keys(scenarios).join(', ')}`); process.exit(2); }
 const lanes = lane === 'both' ? ['pwa', 'safari'] : [lane];
@@ -67,11 +68,13 @@ async function run(laneName, name, fn, d, stack, udid) {
   return t;
 }
 
-let stack, stopAppium, udid, runtime;
+let stack, stopAppium, udid, runtime, watchdog;
 const t0 = Date.now();
 const env = { started: new Date().toISOString(), diskBefore: disk() };
 try {
+  if (goldenOnly) { await prepareGolden(log); log('golden ready'); process.exit(0); }
   ({ udid, runtime } = await freshDevice(log));
+  watchdog = startWatchdog(log, async (why) => { env.watchdog = why; shutdownAll(); });
   const aport = await freePort();
   stopAppium = await startAppium(aport, path.join(out, 'appium.log'));
   log('appium up on ' + aport);
@@ -127,6 +130,7 @@ try {
     await stack.stop();
   }
   if (stopAppium) stopAppium();
+  if (watchdog) { watchdog.stop(); env.peakLoad = watchdog.peak().toFixed(0); }
   shutdownAll(); // one booted device at most, and none after a run
   env.diskAfter = disk();
   env.minutes = ((Date.now() - t0) / 60000).toFixed(1);
@@ -140,7 +144,8 @@ function writeSummary() {
     `- Lanes: ${lanes.join(', ')}; scenarios: ${picked.join(', ')}; SW update path: ${doSw ? `from ${oldRef}` : 'skipped'}`,
     `- Builds: initial ${env.initialBuild || '?'}, final ${env.finalBuild || '?'}`,
     `- PWA display mode: ${JSON.stringify(env.pwaMode || null)}`,
-    `- Disk before: ${env.diskBefore}; after: ${env.diskAfter}; wall time ${env.minutes} min`, '',
+    `- Disk before: ${env.diskBefore}; after: ${env.diskAfter}; wall time ${env.minutes} min; peak 1-min load ${env.peakLoad || '?'}`,
+    ...(env.watchdog ? [`- **WATCHDOG TRIPPED, device shut down mid-run:** ${env.watchdog}`] : []), '',
     '| Lane | Scenario | Result | Checks |', '| --- | --- | --- | --- |',
     ...results.map(r => `| ${r.lane} | ${r.name} | ${pass(r) ? 'PASS' : 'FAIL'} | ${r.checks.filter(c => c.ok).length}/${r.checks.length} |`), ''];
   for (const r of results) {

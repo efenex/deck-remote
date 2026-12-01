@@ -145,7 +145,7 @@ export const scenarios = {
     await t.shot('after-esc');
     t.check('draft intact after Esc', after.v === draft, JSON.stringify(after.v));
     t.check('Send becomes available', after.enabled);
-    t.check('TUI got only Escape; nothing sent', JSON.stringify((await sess(t, 'pt-dismiss')).keys) === '[]' && !(await logFor(t, 'pt-dismiss', 'send')).length,
+    t.check('TUI got only Escape; nothing sent', JSON.stringify((await sess(t, 'pt-dismiss')).keys) === '["key:Escape"]' && !(await logFor(t, 'pt-dismiss', 'send')).length,
       JSON.stringify(await logFor(t, 'pt-dismiss')));
     // unsupported format -> Answer in terminal
     await toDeck(t); await openCard(t, 'unsupported menu');
