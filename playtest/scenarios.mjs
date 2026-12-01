@@ -96,14 +96,18 @@ export const scenarios = {
     await t.shot('answered');
     t.check('Submit visible without scrolling and hit-testable', vis.inViewport && vis.hit && r.y + r.height <= 874, JSON.stringify({ native: r, ...vis }));
     await t.d.tapEl(submit);
-    const review = await t.d.waitWeb(() => { const c = document.querySelector('.question-card'); return c && /Orange/.test(c.textContent) && /Roomy/.test(c.textContent) && /submit/i.test(c.textContent) ? c.textContent.slice(0, 200) : null; }, 'review card', 20000)
-      .catch(e => null);
-    const mid = await sess(t, 'pt-review');
-    await t.shot('review');
-    if (review) {
-      t.check('review shows the terminal answers', true, review);
+    // The server walks the tabs; it either submits straight through (card clears) or stops on the
+    // terminal's review page, which the card shows with "Check the answers above before submitting."
+    const outcome = await t.d.waitWeb(() => {
+      const c = document.querySelector('.question-card');
+      if (!c) return 'cleared';
+      return /Check the answers above/.test(c.textContent) ? 'review:' + c.textContent.slice(0, 160) : null;
+    }, 'menu to clear or show its review', 30000).catch(e => 'timeout: ' + e.message.slice(0, 120));
+    await t.shot('after-submit');
+    if (outcome.startsWith('review:')) {
+      t.check('review shows the terminal answers', /Orange/.test(outcome) && /Roomy/.test(outcome), outcome);
       await t.d.tap('Submit answers', { type: 'Button' });
-    } else t.note('no separate review step was shown (walker submitted straight through): ' + JSON.stringify(mid));
+    } else t.note('walker submitted straight through, no separate review stop: ' + outcome);
     await cardGone(t, 20000).then(() => t.check('menu clears after Submit', true), e => t.check('menu clears after Submit', false, e.message));
     const s = await sess(t, 'pt-review');
     t.check('TUI received Orange + Roomy and closed', s.gone && s.answers.join('|') === 'Orange|Roomy', JSON.stringify(s));

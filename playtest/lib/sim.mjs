@@ -153,7 +153,7 @@ export async function bootGently(udid, log = () => {}) {
   while (!done) {
     // renice only until the lean set is in (a throttled launchd answers spawn minutes late, and the
     // crash-loopers run meanwhile); background QoS after that.
-    deprioritize(udid, leaned);
+    deprioritize(udid, true); // background QoS from the first second: a renice-only start peaked at load 86
     // launchd_sim keeps `disable` in memory only (nothing persists into a clone), so cut the
     // crash-looping daemons as soon as the device's launchd answers, not after the boot.
     if (!leaned) { try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'version'], { stdio: 'ignore', timeout: 3000 }); leanDevice(udid, log); leaned = true; } catch {} }
@@ -348,8 +348,11 @@ export class Driver {
   // The keyboard lives in another process; in the installed web app WDA cannot see it. The page can:
   // the visual viewport shrinks by the keyboard height.
   async keyboardShown() {
-    const vv = await this.web(() => ({ vv: visualViewport.height, ih: innerHeight, focus: document.activeElement?.tagName })).catch(() => null);
-    if (vv && vv.ih - vv.vv > 150) return true;
+    // deck-remote marks <html class="kb"> while the keyboard is open; visualViewport alone is not
+    // enough in standalone mode, where the layout viewport shrinks with the keyboard too.
+    const vv = await this.web(() => ({ kb: document.documentElement.classList.contains('kb'), vv: visualViewport.height, sh: screen.height,
+      editing: /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '') })).catch(() => null);
+    if (vv && (vv.kb || (vv.editing && vv.sh - vv.vv > 250))) return true;
     await this.native(); return this.b.isKeyboardShown().catch(() => false);
   }
   async hideKeyboard() {
