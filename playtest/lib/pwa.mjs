@@ -42,29 +42,29 @@ export async function installPWA(d, dir, log) {
     icon = (await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")'))[0];
     if (!icon) await sleep(1000);
   }
-  if (!icon) { await shot('4-no-icon'); throw new Error('home-screen icon "deck" not in the springboard tree'); }
-  const r = await d.b.getElementRect(icon.elementId);
+  if (!icon) { await shot('4-no-icon'); log('home-screen icon "deck" not seen in the springboard tree; trying Spotlight'); }
+  const r = icon ? await d.b.getElementRect(icon.elementId).catch(() => ({ x: 0, y: 0, width: 0, height: 0 })) : { x: 0, y: 0, width: 0, height: 0 };
   const page = Math.max(0, Math.floor(r.x / W));
   const front = async () => (await d.b.execute('mobile: activeAppInfo').catch(() => ({}))).bundleId;
   const waitFront = async (ms) => { for (let t = 0; t < ms; t += 1000) { await sleep(1000); const f = await front(); if (f && f !== 'com.apple.springboard') return f; } return front(); };
   const launched = async (how) => { await shot('4-launched'); log(`PWA installed and launched (${how})`); };
-  // A swipe on a slow (reniced) springboard can land late; a tap then hits page 1 (Calendar opened
-  // once). Verify what came to the front, close anything else, and retry with a longer settle.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Spotlight is the reliable launcher: icon frames are in page-layout coordinates and a late swipe
+  // made a tap open Calendar. Type the name, press Go: the Top Hit is the installed web app.
+  for (let attempt = 0; attempt < 2; attempt++) {
     await d.b.execute('mobile: pressButton', { name: 'home' }); await sleep(2000);
-    for (let i = 0; i < page; i++) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(2500 + attempt * 2000); }
-    await d.tapAt(r.x - page * W + r.width / 2, r.y + r.height / 3);
+    await d.b.execute('mobile: swipe', { direction: 'down' }).catch(() => {}); await sleep(2500);
+    await d.type('deck'); await sleep(3000);
+    await shot(`4-spotlight-${attempt}`);
+    await d.b.execute('mobile: keys', { keys: ['\n'] }).catch(() => {});
     const f = await waitFront(15000);
-    if (f === 'com.apple.webapp') return launched(`icon on home page ${page + 1}, attempt ${attempt + 1}`);
-    log(`icon tap brought ${f} to the front; retrying`);
+    if (f === 'com.apple.webapp') return launched(`Spotlight top hit, attempt ${attempt + 1}`);
+    log(`Spotlight Go brought ${f} to the front; retrying`);
     if (f && f !== 'com.apple.springboard') await d.b.execute('mobile: terminateApp', { bundleId: f }).catch(() => {});
   }
-  // Last resort: Spotlight search for the web app.
-  await d.b.execute('mobile: pressButton', { name: 'home' }); await sleep(1500);
-  await d.b.execute('mobile: swipe', { direction: 'down' }).catch(() => {}); await sleep(2000);
-  await d.type('deck'); await sleep(3000);
-  const hit = (await d.b.$$('-ios predicate string:label == "deck" AND type != "XCUIElementTypeSearchField"'))[0];
-  if (hit) { await hit.click().catch(() => {}); if ((await waitFront(15000)) === 'com.apple.webapp') return launched('Spotlight'); }
+  // Fallback: tap the icon on its home page.
+  await d.b.execute('mobile: pressButton', { name: 'home' }); await sleep(2000);
+  for (let i = 0; i < page; i++) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(4000); }
+  if (r.width > 0) { await d.tapAt(r.x - page * W + r.width / 2, r.y + r.height / 3); if ((await waitFront(15000)) === 'com.apple.webapp') return launched(`icon on home page ${page + 1}`); }
   await shot('4-not-launched');
   throw new Error(`could not bring the installed web app to the front (icon page ${page + 1}, frame ${JSON.stringify(r)})`);
 }

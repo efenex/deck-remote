@@ -139,7 +139,8 @@ try {
   if (doSw && lanes.includes('safari')) await run('safari', 'sw-update-old', t => swCheck(t, 'old', 'deck-remote-v66'), d, stack, udid);
   if (lanes.includes('pwa')) {
     const inst = await run('pwa', 'install', async (t) => { await installPWA(d, t.dir, log); t.check('Add to Home Screen + launch', true); }, d, stack, udid);
-    if (inst.r.error) throw new Error('PWA install failed: ' + inst.r.error);
+    // Without the installed app, still run the Safari lane on this boot (a boot is expensive).
+    if (inst.r.error) { log('PWA install failed; skipping the PWA lane: ' + inst.r.error); lanes.splice(lanes.indexOf('pwa'), 1); env.pwaSkipped = inst.r.error; }
   }
   await d.close();
 
@@ -175,6 +176,7 @@ try {
     await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
     if (doSw) await run('safari', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v67'), d, stack, udid);
     for (const n of picked) await run('safari', n, scenarios[n], d, stack, udid);
+    if (hold && env.pwaSkipped) d = await holdLoop(d, aport);
     await d.close();
   }
   env.finalBuild = stack.sha;
