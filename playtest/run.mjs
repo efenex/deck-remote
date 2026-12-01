@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { startStack, freePort, repo } from './stack.mjs';
-import { freshDevice, shutdownAll, startAppium, session, startVideo, load1, MAX_LOAD, waitForLoad, startWatchdog, prepareGolden } from './lib/sim.mjs';
+import { freshDevice, shutdownAll, startAppium, session, startVideo, load1, MAX_LOAD, waitForLoad, startWatchdog, prepareGolden, simCrashReports } from './lib/sim.mjs';
 import { installPWA } from './lib/pwa.mjs';
 import { scenarios, swCheck } from './scenarios.mjs';
 
@@ -133,6 +133,7 @@ try {
   if (watchdog) { watchdog.stop(); env.peakLoad = watchdog.peak().toFixed(0); }
   shutdownAll(); // one booted device at most, and none after a run
   env.diskAfter = disk();
+  env.crashes = simCrashReports(t0).map(f => path.basename(f));
   env.minutes = ((Date.now() - t0) / 60000).toFixed(1);
   writeSummary();
 }
@@ -145,6 +146,7 @@ function writeSummary() {
     `- Builds: initial ${env.initialBuild || '?'}, final ${env.finalBuild || '?'}`,
     `- PWA display mode: ${JSON.stringify(env.pwaMode || null)}`,
     `- Disk before: ${env.diskBefore}; after: ${env.diskAfter}; wall time ${env.minutes} min; peak 1-min load ${env.peakLoad || '?'}`,
+    `- Simulator crash reports written on the host during the run: ${env.crashes?.length ?? '?'}${env.crashes?.length ? ' (' + env.crashes.join(', ') + ')' : ''}`,
     ...(env.watchdog ? [`- **WATCHDOG TRIPPED, device shut down mid-run:** ${env.watchdog}`] : []), '',
     '| Lane | Scenario | Result | Checks |', '| --- | --- | --- | --- |',
     ...results.map(r => `| ${r.lane} | ${r.name} | ${pass(r) ? 'PASS' : 'FAIL'} | ${r.checks.filter(c => c.ok).length}/${r.checks.length} |`), ''];

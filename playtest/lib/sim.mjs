@@ -191,6 +191,7 @@ export async function freshDevice(log) {
   await waitForLoad(log, 'booting the simulator');
   const udid = simctl('clone', golden, DEVICE_NAME).trim();
   await bootGently(udid);
+  leanDevice(udid, log); // idempotent; picks up labels added since the golden was made
   const n = deprioritize(udid, false);
   log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced`);
   return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, false) };
