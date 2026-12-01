@@ -30,3 +30,9 @@ e2e-deps: e2e/node_modules/.package-lock.json
 
 e2e/node_modules/.package-lock.json: e2e/package.json e2e/package-lock.json
 	cd e2e && npm ci
+
+# iOS Simulator playtest (docs/PLAYTEST.md): isolated server + fake agent-deck, Mobile Safari and
+# the installed PWA, real touches and keyboard. SCENARIO=caret make playtest runs one scenario.
+.PHONY: playtest
+playtest:
+	scripts/playtest.sh $(SCENARIO) $(PLAYTEST_ARGS)
