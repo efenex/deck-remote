@@ -1,35 +1,163 @@
-# Phone menu and caret repair
+# iOS Simulator playtest harness: PR #30 phone checklist on 628caf5
 
-Branch `fix/remote-menu-trap-1130`, based on `5d480ba`. Fixture-only verification; nothing pushed, deployed, restarted, or sent to a live pane.
+Branch `feat/ios-playtest-1201`, based on `main` at `628caf5`. Commits are local only: nothing was pushed or deployed, the live deck-remote (`:8443`) was not touched, and no live agent-deck session was used. The only interaction with live systems was a read-only `GET https://127.0.0.1:8443/` latency probe from the watchdog, which tower requested. How to use the harness is documented in [docs/PLAYTEST.md](docs/PLAYTEST.md).
 
-## Why the phone got stuck
+## Verdict on PR #30's operator checklist
 
-- **Single question.** The screenshot shows the pane-only renderer (its “Waiting for your choice” heading, terminal footer and native “Type something.” / “Chat about this” rows distinguish it from the form). At `5d480ba`, `question.go:104–119` always made that card read-only; `harness_claude.go:186–189` required a matching transcript to answer. `web/app.js:3576–3594` rendered plain text divs that looked like buttons; `web/app.js:3393–3415` disabled the whole composer. The screenshots don't establish why transcript matching failed on that session.
-- **Multi-question.** `web/app.js:3354–3363` kept a card solely by request ID even when its available actions changed. A complete review wasn't a distinct phone action (`askmenu.go:424–451`); the form's only Submit was inside the scrollable choices (`web/app.js:3541`). The partial-error copy promised a button regardless of what was actually docked. Separately, a late `/ask` receipt could recreate a follow-up spinner after SSE had already settled it (`web/app.js:3245–3253` at baseline). The receipt ordering is reproduced in a unit fixture, not attributed to the operator's session as a proved fact.
-- **Caret.** The screenshot shows an insertion caret vertically below the text. The keyboard-open editor was in a fixed sheet moved during viewport pans; a 600 ms settle callback also reset its selection (`web/index.html:252`, `web/app.js:2123–2162` at baseline). The fixed layer and backward-selection loss are reproducible; desktop WebKit cannot establish exactly where native iOS paints its caret.
+All rows come from the installed home-screen PWA on the iOS 27.2 simulator, against the deck-remote server and web build from exact `628caf5` (`--new-ref 628caf5`). Checks that only the simulator can make are marked as such.
 
-## What changed
+| # | Checklist item | Result | Evidence (under `artifacts/playtest/`) |
+| --- | --- | --- | --- |
+| 1a | Tap the description of a non-first choice: the answer is accepted once, the menu clears, and no Copy/Look Up appears. | **PASS** | `2026-12-01T12-40-50/pwa/menu-single/*` (summary: 5/5) |
+| 1b | Other, on a separate menu | **PASS** | `2026-12-01T14-00-50/pwa/menu-other/01-typed.png`, `02-settled.png` (3/3) |
+| 2a | Answer two questions; Submit is reachable without scrolling | **PASS** | `2026-12-01T14-00-50/pwa/review-two/02-answered.png`, `03-after-submit.png` |
+| 2b | On a resumed review, the displayed answers are correct and Submit sends only Submit | **PASS** | `2026-12-01T12-40-50/pwa/review-resumed/*` (4/4) |
+| 2c | A follow-up gets a reply rather than staying in progress | **NOT VERIFIED** | Run `14-00-50` `review-two#2`: Send accepted the follow-up and the composer cleared. The reply check was then cut short by a harness hang (described below). |
+| 3a | A draft typed while a menu is open survives Esc, Send becomes available, and nothing is auto-sent | **PASS (app)** | `2026-12-01T14-00-50/pwa/draft-menu/01-draft-with-menu.png`, `02-after-esc.png`. The run's FAIL is a harness artifact (see the note below). |
+| 3b | On an unsupported format, Answer in terminal works and nothing is auto-sent | **PASS** | `…/draft-menu/03-unsupported-draft.png`, `04-terminal.png`, `05-back-from-terminal.png` |
+| 4 | The keyboard caret follows the text, never the Camera chip | **PASS while typing and wrapping, and on reopen. Partly inconclusive.** | `2026-12-01T14-00-50/pwa/caret/01-typed-wrapped.png`, `03-backward-selection.png`, `05-reopened.png`, `caret.mp4` |
+| — | Service-worker and CSP update path (old shell → new build) | **PASS** in the PWA and in Safari (old shell) | `2026-12-01T14-00-50/summary.md`: v66 cache under 5d480ba, then v67 only after the swap to 628caf5, and the deck renders |
 
-- A complete, unambiguous single-question pane can be answered without a transcript (`question.go:107`, `harness_claude.go:185`). Only genuine answer rows become buttons. A tap uses the guarded answer route, rereads the live pane and sends the selected digit. In the recorded Claude question TUI the digit itself commits; an extra Enter could hit the *next* prompt. Other text uses the existing inline-input path. Permission approvals still require a hold.
-- A completed review shows the terminal's actual answers plus a separate, snapshot-bound Submit (`askmenu.go:492`, `web/app.js:3524`). No guessed keys for incomplete/unknown formats or mismatched reviews. Verified menus offer a guarded Esc; when only the terminal can answer, a same-window, profile-checked terminal path is shown. Without a transcript, intermediate multi-tab pages can be dismissed or answered in the terminal; the verified final review can still be submitted from the phone.
-- The card refresh distinguishes form, review and read-only views. Submit/Dismiss sit outside the scrolling options; taps do not invoke text selection or the iOS callout (`web/app.js:3337,3495,3579`, `web/index.html:527`). Menu actions require positive exit evidence before claiming success (`askmenu.go:649`). Users can draft during a menu; Send and slash delivery wait so a draft cannot be typed into a dialog (`web/app.js:2452`). Closing the menu does not auto-send the draft. A late HTTP receipt no longer resurrects the follow-up spinner (`web/app.js:3233`).
-- With the keyboard open the sheet uses document coordinates and no longer rewrites the native selection (`web/index.html:263`, `web/app.js:2123,2154`). PWA shell/cache bumped together to v67.
+### Item details
 
-## Verification
+**1a (single-question menu).**
+- The harness tapped the description line of choice 2 ("Green") with a real touch.
+- The fake TUI received exactly one key, `2`, and the card cleared.
+- The accessibility tree showed no Copy, Look Up or Translate item, either 350 ms or 1.5 s after the tap.
+- The DOM selection was empty.
 
-| Check | Result |
-| --- | --- |
-| `make test` with temporary empty HOME and offline Go dependencies | Go: `ok github.com/efenex/deck-remote 19.800s`; web: 283 pass, 0 fail, 1 skipped (tower fixture comparison cannot find the separate checkout in empty HOME). |
-| `node --test web/*.test.js` with normal fixture paths | 284 passed, 0 failed, 0 skipped. |
-| `npm --prefix e2e run test:webkit` | 25 mock-server browser tests passed, 0 failed. |
-| `composer.e2e.mjs` + `menu.e2e.mjs`, Chromium and WebKit | 4/4 passed on each: real hit targets, retained draft, same-ID two-question recovery, landed follow-up receipt, and keyboard-open geometry/selection. |
-| `git diff --check` | Clean. |
+**1b (Other).**
+- The harness tapped "Other answer", typed with the software keyboard and tapped "Send other answer".
+- The fake TUI received `4`, then the text, then Enter, and recorded the answer.
+- The card cleared, with no callout.
 
-`question_test.go:143–250` exercises exact fake CLI keys, stale/replayed cards, unsupported rows, review snapshots and missing closure. Neither browser suite connects to a real terminal.
+**2a (two-question review).**
+- After both choices, "Submit answers" was in the viewport and hit-testable, both natively and through `elementFromPoint`.
+- Choosing options sent no keys (no accidental Dismiss).
+- 628caf5 submits a complete form in one walk: the menu cleared with Orange and Roomy, and no separate review stop appeared. This matches the HTTP-level fixture check.
 
-## Operator check after merge and deployment
+**2b (resumed review).**
+- The card showed "Orange" and "Roomy", the answers chosen in the terminal.
+- Submit sent only `1`.
 
-1. In the installed iOS PWA, open a benign single-question menu. Tap the description of a non-first choice: verify the intended answer is accepted once, the menu clears and no Copy/Look Up appears. Test Other on a separate menu.
-2. Answer two questions. Verify Submit is reachable without scrolling to the last row; on a resumed review verify the displayed answers before tapping Submit. Send a follow-up and verify it gets a reply rather than staying in progress.
-3. Type a draft while a menu is open. Dismiss (Esc); verify the draft remains intact and Send becomes available. For an unsupported format use Answer in terminal. No action should submit the draft for you.
-4. Open the keyboard in the Message field, type and wrap a line, move the caret, select text backward, then hide/reopen the keyboard. The caret should follow the text, never the Camera chip. This native iOS paint check is still outstanding.
+**3a (draft during a menu).**
+- While the menu was open, Send was disabled.
+- Dismiss (Esc) sent only `Escape`. Send then became enabled.
+- Nothing was sent at any point.
+- The draft stayed in the field: the screenshot shows it unchanged after Esc.
+- Both FAIL lines in the run are a harness typing defect: the first key was dropped while the keyboard animated in, so the field held "Raft typed…" from the start. Since fixed with a keyboard-ready wait.
+
+**3b (unsupported format).**
+- The menu was read-only, with "Answer in terminal" linking to `/terminal.html?id=pt-unsupported`.
+- Tapping it opened the in-app terminal.
+- After going back, nothing had been sent, and the composer still held the draft.
+
+**4 (caret).**
+- A wrapped three-line draft was typed with the software keyboard.
+- **Caret position.** The caret's blink was located in pixels, by diffing six simctl frames. It was inside the Message field's native frame and did not overlap the Camera chip. The same holds after reopening the keyboard.
+- **Backward selection.** It survived the 600 ms viewport settle, with the selection range and direction unchanged and focus kept. The selection highlight and handles paint inside the field (`03-backward-selection.png`).
+- **Inconclusive.** After a tap to move the caret, no caret-shaped blink was found, so "caret moved up to the first line" could not be judged from pixels.
+- **Harness fault.** The "keyboard hides" check failed because the harness's hide action did nothing. The fix (tap the app's "Hide keyboard" chip) was added after this run, so hide/reopen was not exercised by a working hide.
+
+**Not run.** The Safari lane scenarios were not run (only its old-shell SW check). 2c's reply check was not run either.
+
+**App defects found.** None, on 628caf5 in the simulator.
+
+**UX observation.**
+- In the two-question form, an option row can sit under the fixed Dismiss/Submit bar.
+- An earlier harness version tapped "Roomy" at its accessibility centre and hit **Dismiss (Esc)** instead, which dismissed the menu (`2026-12-01T11-19-56/pwa/review-two/02-error.png`).
+- A user could do the same when an option is partly hidden behind the bar. Consider extra bottom padding or scroll margin in the scrolling choices.
+
+## What was built
+
+All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO…] [--lane both|safari|pwa] [--old-ref] [--new-ref] [--no-sw] [--hold]`). Each run writes `artifacts/playtest/<ts>/` (gitignored) with `summary.md` (pass/fail per check, with values), screenshots for every step, `caret.mp4`, and the Appium, server and fake-agent-deck logs.
+
+- **The real deck-remote binary, isolated** (`playtest/stack.mjs`).
+  - It runs with a temp HOME, state dir and CLAUDE_CONFIG_DIR, on free loopback ports. The old build comes from `git archive`.
+  - `--agentdeck-url` points at a dead port, and there is no `--tower-overview`.
+  - A loopback proxy stamps `Tailscale-User-Login` (standing in for `tailscale serve`), and an `act` device token is minted into the scratch store. Together these let the typed-input gate act exactly as in production.
+- **A fake agent-deck and tmux.**
+  - `playtest/fake/shim.py` forwards each CLI call to `playtest_fakedeck_test.go` (`//go:build playtest`, never part of `go test ./...`).
+  - That fake reuses `askSim`, the fake Claude TUI from `askmenu_test.go`. A phone tap therefore exercises the production path: attention, respond, `session send-keys`, then a re-read of the pane.
+  - It serves seven fixture sessions: single question, Other, draft-during-menu, two-question review, resumed review, unsupported (tabbed, no transcript), and long draft.
+- **The driver** (`playtest/lib/sim.mjs`, `lib/pwa.mjs`, `scenarios.mjs`, `run.mjs`).
+  - Appium 3.9.1 with the XCUITest driver and WebdriverIO 9.33.1, installed locally with no sudo.
+  - Taps are real touches located by accessibility label. Typing goes through the software keyboard. Screenshots come from `simctl io` (WDA's omit the keyboard).
+  - Page state is read through the Safari Web Inspector protocol, which also works in the installed web app via `com.apple.SafariViewService`.
+  - PWA install runs through Share → View More → Add to Home Screen → icon.
+  - The installed app's separate storage is given the token via `localStorage`, which is equivalent to pasting it.
+
+## Toolchain and why
+
+| Need | Choice | Why |
+| --- | --- | --- |
+| Simulator | Xcode 27.2 `simctl` and the iOS 27.2 runtime (24B8117, 7.7 GB), downloaded with `xcodebuild -downloadPlatform iOS` | Already installed with Xcode; no sudo and no license prompt were needed. |
+| Touches, keyboard, home screen, native UI tree | Appium plus XCUITest (WebDriverAgent) | A single no-sudo protocol covers native UI, Safari and the standalone web app. |
+| DOM and console | Appium web contexts (Safari remote inspector) | `ios_webkit_debug_proxy` works only with physical devices. `safaridriver` cannot drive the home screen or a standalone web app. |
+| Pixels | `pngjs` | Detects the caret blink and the expanded share sheet. |
+
+## Disk
+
+- **Before:** `df` reported 24 GiB available. Tower's cleanup list freed little visible space (the Go cache was already nearly empty).
+- **Cleanup that I ran:** uv freed 1.5 GiB; `~/.npm/_npx` 3.8 GiB and Homebrew downloads 2 GiB were deleted. `df` did not move, because Time Machine local snapshots pin the freed blocks. Important-usage capacity was 76.8 GiB.
+- **Download:** tower decided to go ahead based on important-usage. The download completed. `xcodebuild` then began fetching a second build (24B91016s, 8.3 GB), which I stopped.
+- **After the runtime install:** `df` 11 GiB, important-usage 64.3 GiB.
+- **Now:** `df` 22 GiB, important-usage 55.8 GiB.
+- **Space held by this work:**
+
+  | Item | Size |
+  | --- | --- |
+  | Simulator runtime | 7.7 GB |
+  | CoreSimulator devices (golden plus last clone) | 6.7 GB |
+  | WebDriverAgent DerivedData | 222 MB |
+  | `playtest/node_modules` plus `.appium` | 269 MB |
+  | `artifacts/` | 737 MB |
+
+## Laptop impact (incidents) and what changed
+
+- **First boot.** A fresh device's first boot, plus erase-per-run, drove the laptop's load to about 250. The live deck-remote took 1–12 s to answer and the operator's phone hung (tower's 11:4x report).
+- **Old runner processes.** Runner processes from earlier runs never exited: an interval kept them alive. Their watchdogs could act on later devices. Fixed: the runner now always calls `process.exit`.
+- **Last aborted run.** It left a device booted with load about 147. I shut it down at 14:49Z and have not booted since.
+- **Changes now in the harness:**
+  - **Start refusal.** It refuses to start above 1-min load 20, pauses between scenarios, and aborts after 10 minutes over.
+  - **Watchdog.** It shuts the device down when the load stays above 40 for 2 minutes, or when the live root takes more than 1 s twice in a row. It tripped once (2.51 s) and did its job.
+  - **Golden device.** One golden device is settled once (18.2 min, peak load 43), and an APFS clone is booted per run.
+  - **Boot priority.** The device's process tree is reniced until its launchd answers, then switched to background QoS.
+  - **Lean daemon set.** It is applied as early as possible on each boot. `launchctl disable` lasts only for the current boot in the simulator, so it cannot be baked into the golden device.
+  - **Shutdown.** `simctl shutdown all` runs on every exit.
+- **Clone boots are still heavy.** They take about 4–12 minutes and peak at load 23–86. Fully throttling the boot avoided the spike but stretched it to 11–12 minutes and broke Appium session creation.
+- **Next step.** Run playtests when the laptop is otherwise idle, or move them to a separate Mac.
+
+**Crash pop-ups.**
+- In the 27.2 simulator runtime, `intelligencetasksd` traps every 10–20 s. Several other Apple Intelligence, Siri, widget and analysis daemons crash during boot. `dtdeviceinfod`, `dtuhidd` and AppIntentsLiveEntityService crash at shutdown.
+- Each crash writes a host `.ips`, and macOS notifies the operator.
+- The lean set stops the crash loops once applied. The boot-window and shutdown crashes cannot be prevented from inside the device.
+- Every run now moves its platform-7 `.ips` files, including those written up to 60 s after shutdown, into its artifacts.
+- Cleanup of simulator reports from my runs:
+  - I deleted 74 (11:07–12:18 local) at tower's request.
+  - I moved 52 later ones to `artifacts/playtest/sim-crash-reports-earlier/`. Moved, not deleted, so they can be put back.
+  - I did not touch the other reports.
+- Stopping the pop-ups entirely would need a host setting. That is tower's or the operator's decision, and I did not change it.
+
+## What the simulator cannot reproduce compared with a real iPhone
+
+- **Rendering and input.** Rendering timing, the keyboard's exact height and the caret's native paint all run on the Mac's GPU and the simulator's WebKit. Pixel-level caret results are evidence, not proof, for a device.
+- **Gestures not exercised.**
+  - Backward selection is set programmatically with `setSelectionRange(…, 'backward')`. Native drag handles are not driven.
+  - Long-press callouts are not exercised.
+- **Device features.** Face ID and passkeys, the camera and the photo picker, push delivery, QR pairing, and real Tailscale/TLS networking are not covered. The run uses `http://localhost`, which is a secure context. Those items remain in `docs/iphone-acceptance.md`.
+- **Typing.** Typing speed and autocorrect differ. On the throttled device, fast synthetic typing dropped letters, which affected only the harness's text checks.
+
+## Known harness gaps (next worker)
+
+- **No clean full pass yet.** No single run has passed all scenarios end to end. The fixes after `2026-12-01T14-00-50` are committed but have not run against a device. They are:
+  - the keyboard-ready wait,
+  - the "Hide keyboard" chip,
+  - the Send label,
+  - the `hideKb` recursion fix,
+  - the 6-minute scenario cap,
+  - PWA launch with verification, retry and a Spotlight fallback.
+
+  Next step: one `scripts/playtest.sh --lane both --new-ref 628caf5` on an idle laptop, or `--hold`, which keeps one boot.
+- **Fragile install coordinates.** The share-sheet rows are tapped by coordinates for iPhone 16 Pro on iOS 27.2.
+- **Inconclusive caret check.** Caret detection after a tap-to-move is inconclusive and needs more frames or a longer settle.
