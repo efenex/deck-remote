@@ -25,6 +25,10 @@ export async function installPWA(d, dir, log) {
   if (!open) throw new Error('share sheet did not expand (View More); see install-2-more-*.png');
   await d.tapAt(ADD_TO_HOME.x, ADD_TO_HOME.y); await sleep(2500); await shot('3-add');
   const add = await d.el('Add', { type: 'Button', ms: 8000 }).catch(() => { throw new Error('Add to Home Screen sheet did not open; see install-*.png'); });
+  // The sheet loads the page's title/icon first; Add stays disabled until then (slow on a reniced device).
+  for (let i = 0; i < 40 && !(await add.isEnabled().catch(() => false)); i++) await sleep(500);
+  if (!(await add.isEnabled().catch(() => false))) { await shot('3-add-disabled'); throw new Error('Add stayed disabled for 20 s'); }
+  await sleep(500); await shot('3b-add-ready');
   await d.tapEl(add); await sleep(3000);
   await d.native();
   await d.b.execute('mobile: pressButton', { name: 'home' }); await sleep(1500);
