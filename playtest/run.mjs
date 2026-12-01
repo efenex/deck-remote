@@ -143,7 +143,10 @@ try {
   if (watchdog) { watchdog.stop(); env.peakLoad = watchdog.peak().toFixed(0); }
   shutdownAll(); // one booted device at most, and none after a run
   env.diskAfter = disk();
-  env.crashes = simCrashReports(t0).map(f => path.basename(f));
+  // Simulator crash reports this run caused: keep them as evidence in the artifacts, out of the
+  // operator's ~/Library/Logs/DiagnosticReports.
+  const crashDir = path.join(out, 'sim-crash-reports'); fs.mkdirSync(crashDir, { recursive: true });
+  env.crashes = simCrashReports(t0).map(f => { try { fs.renameSync(f, path.join(crashDir, path.basename(f))); } catch {} return path.basename(f); });
   env.minutes = ((Date.now() - t0) / 60000).toFixed(1);
   writeSummary();
 }
