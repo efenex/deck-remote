@@ -129,7 +129,7 @@ test('keyboard up: no 100lvh rule can apply (it does not shrink with the keyboar
   const js = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   const f = js.slice(js.indexOf('function applyViewport()'), js.indexOf('window.visualViewport.addEventListener'));
   assert.match(f, /classList\.toggle\('kb', kb\)/);
-  assert.match(f, /sheet\.style\.top = kb \? Math\.max\(0, vv\.offsetTop\)/);
+  assert.match(rule('html.kb .sheet'), /position:absolute/);
   assert.match(f, /sheet\.style\.height = kb \? Math\.max\(0, vv\.height\)/);
   assert.match(f, /sheet\.style\.bottom = kb \? 'auto' : ''/);
   // 3. with the keyboard down the inline overrides are cleared, so 100lvh governs again
@@ -165,7 +165,7 @@ test('keyboard up in the home-screen app: the sheet rides the visual viewport ex
   // 13:36Z: vv 449); subtracting a persisted allowance there is exactly what
   // reopened a ~150px dead band under the composer with the tab bar showing
   // through into the keys (phone screenshot 2026-10-24).
-  assert.match(f, /sheet\.style\.top = kb \? Math\.max\(0, vv\.offsetTop\) \+ 'px'/);
+  assert.match(f, /Math\.max\(0, vv\.pageTop \?\? vv\.offsetTop\)/);
   assert.match(f, /sheet\.style\.height = kb \? Math\.max\(0, vv\.height\) \+ 'px'/);
   assert.doesNotMatch(f, /kbPad|vv\.height - pad/);
   // the whole pad mechanism is gone (old phones keep a stale localStorage entry)
@@ -297,11 +297,11 @@ test('doc viewer tables (real design-all report): wrapper scrolls, table is cont
   assert.match(css, /@media \(max-width:480px\)\{\.md-table th,\.md-table td\{padding:4px 6px\}\}/);
 });
 
-test('keyboard settles in stages: focus/vv-resize re-derive the sheet a few times and re-seat the caret; window scroll re-applies', () => {
+test('keyboard settles in stages without rewriting the native selection; window scroll re-applies', () => {
   const js = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   const f = js.slice(js.indexOf('function settleViewport()'), js.indexOf('// Temporary layout readout'));
   assert.match(f, /\[100, 300, 600\]/);
-  assert.match(f, /setSelectionRange\(ta\.selectionStart, ta\.selectionEnd\)/);
+  assert.doesNotMatch(f, /setSelectionRange/);
   assert.match(f, /addEventListener\('focusin', settleViewport\)/);
   assert.match(f, /visualViewport\.addEventListener\('resize', settleViewport\)/);
   assert.match(f, /window\.addEventListener\('scroll', applyViewport/);

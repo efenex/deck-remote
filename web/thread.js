@@ -429,15 +429,16 @@
     }
     if (d.total > 0 && d.done > 0) {
       return d.done >= d.total
-        ? 'All ' + d.total + ' answers are entered but not submitted yet; tap Submit answers to finish.'
-        : d.done + ' of ' + d.total + ' answers sent; tap Submit answers to finish.';
+        ? 'All ' + d.total + ' answers are entered; submission is not confirmed. Check the current menu.'
+        : d.done + ' of ' + d.total + ' answers entered. Check the current menu before continuing.';
     }
     if (!e.status && /did not respond/.test(e.message || '')) {
-      return 'No reply from the host yet: your answers may still be going in. Re-checking the menu; if it is partly answered, tap Submit answers to finish.';
+      return 'No reply from the host yet: your answers may still be going in. Re-checking the menu; review it before continuing.';
     }
     if (e.status === 409 && /already being sent/.test(e.message || '')) {
       return 'Still sending the earlier tap; the host is working through your answers.';
     }
+    if (/key was sent/i.test(e.message || '')) return 'Menu closure not confirmed: ' + e.message;
     return 'Not sent: ' + (e.message || 'unknown error');
   }
 

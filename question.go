@@ -44,7 +44,7 @@ func parseClaudeQuestion(pane string) (attentionQuestion, string, bool) {
 			break
 		}
 	}
-	if foot < 0 {
+	if foot < 0 || menuExitVisible(strings.Join(lines[foot+1:], "\n")) {
 		return attentionQuestion{}, "", false
 	}
 	head := -1
@@ -101,10 +101,9 @@ func isClaudeQuestionMenu(pane string) bool {
 	return ok
 }
 
-// claudeQuestionInfo wraps the parsed menu as an attention request. It is
-// read-only (no Actions): the menu is answered in the terminal and no key is
-// ever sent to it from here. The ID covers the question and option labels but
-// not the cursor, so moving the highlight does not mint a new request.
+// Pane-only fallback. A single-select page with contiguous numbered rows and
+// the two known terminal controls needs no transcript to bind it to a live tap.
+// Unknown formats are never guessed at; offer Esc only for a verified page.
 func claudeQuestionInfo(pane string) (attentionInfo, bool) {
 	q, text, ok := parseClaudeQuestion(pane)
 	if !ok {
@@ -112,10 +111,21 @@ func claudeQuestionInfo(pane string) (attentionInfo, bool) {
 	}
 	key := q.Header + "\n" + q.Question
 	for _, o := range q.Options {
-		key += "\n" + o.Label
+		key += "\n" + o.Label + "\n" + o.Description
 	}
-	return attentionInfo{
-		Pending: true, Kind: "question", ID: fmt.Sprintf("claude-question-%x", hashStr(key)),
-		Text: text, Questions: []attentionQuestion{q}, ReadOnly: true,
-	}, true
+	info := attentionInfo{Pending: true, Kind: "question", ID: fmt.Sprintf("claude-question-%x", hashStr(key)),
+		Text: text, Questions: []attentionQuestion{q}, ReadOnly: true}
+	ap, ok := parseAskPane(pane)
+	if !ok || ap.Review || ap.Cursor < 0 {
+		return info, true
+	}
+	info.Actions, info.MenuState = []string{"dismiss"}, ap.state()
+	n := len(ap.Options) - 2
+	if !ap.Single || ap.MultiSelect || ap.Editing || n < 1 || n+1 > 9 || len(q.Options) != n+2 ||
+		ap.Options[n] != "Type something." || ap.Options[n+1] != "Chat about this" || q.Question == "" || !distinctOptionLabels(q.Options[:n]) {
+		return info, true
+	}
+	q.ID, q.Options = "q0", q.Options[:n]
+	info.Questions[0], info.ReadOnly, info.Actions = q, false, []string{"answer", "dismiss"}
+	return info, true
 }

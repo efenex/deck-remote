@@ -25,6 +25,24 @@ test('composer: keyboard geometry survives focus transfer and sends once per tap
   await page.evaluate(() => {
     const vv = window.visualViewport; vv.height = 449; vv.offsetTop = 50; vv.dispatchEvent(new Event('resize'));
   });
+  // Safari's native caret is not a DOM node; exercise the layout condition
+  // we control. The focused text and accessory row must share document
+  // coordinates through a late pan without modifying the user's selection.
+  const editor = page.locator('#composerInput');
+  await editor.evaluate(input => {
+    input.setSelectionRange(1, 4, 'backward');
+    const vv = window.visualViewport; vv.pageTop = 90; vv.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForTimeout(700); // includes the last viewport settle pass
+  const geometry = await editor.evaluate(input => {
+    const sheet = input.closest('.sheet');
+    const field = input.getBoundingClientRect();
+    const camera = document.querySelector('[aria-label="Take a photo"]').getBoundingClientRect();
+    return { position: getComputedStyle(sheet).position, top: sheet.getBoundingClientRect().top,
+      separate: field.bottom <= camera.top, focus: document.activeElement === input,
+      selection: [input.selectionStart, input.selectionEnd, input.selectionDirection] };
+  });
+  assert.deepEqual(geometry, { position: 'absolute', top: 90, separate: true, focus: true, selection: [1, 4, 'backward'] });
   const before = await page.locator('.send-btn').boundingBox();
   const x = before.x + before.width / 2, y = before.y + before.height / 2;
   assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.className, { x, y }), 'send-btn');

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +97,7 @@ func (c *attentionCache) swap(id string, info attentionInfo) attentionInfo {
 // sheet reopen or a shield tap (task deckremote-card-live).
 func (s *server) noteAttention(id string, info attentionInfo) {
 	prev := s.attn.swap(id, info)
-	if prev.Pending == info.Pending && prev.ID == info.ID {
+	if prev.Pending == info.Pending && prev.ID == info.ID && slices.Equal(prev.Actions, info.Actions) {
 		return
 	}
 	if s.hub == nil {
