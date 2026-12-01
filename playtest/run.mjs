@@ -71,7 +71,7 @@ async function run(laneName, name, fn, d, stack, udid) {
   return t;
 }
 
-let stack, stopAppium, udid, runtime, watchdog;
+let stack, stopAppium, udid, runtime, watchdog, keepLow;
 const t0 = Date.now();
 const env = { started: new Date().toISOString(), diskBefore: disk() };
 try {
@@ -80,8 +80,7 @@ try {
   ({ udid, runtime } = dev);
   watchdog = startWatchdog(log, async (why) => { env.watchdog = why; shutdownAll(); });
   // keep the whole device tree at background QoS: anything launchd_sim starts later included
-  const keepLow = setInterval(() => { if (!watchdog.tripped()) dev.deprioritize(); }, 15000);
-  process.on('exit', () => clearInterval(keepLow));
+  keepLow = setInterval(() => { if (!watchdog.tripped()) dev.deprioritize(); }, 15000);
   const aport = await freePort();
   stopAppium = await startAppium(aport, path.join(out, 'appium.log'));
   log('appium up on ' + aport);
@@ -139,6 +138,7 @@ try {
     try { fs.writeFileSync(path.join(out, 'fakedeck-state.json'), JSON.stringify(await stack.state(), null, 1)); } catch {}
     await stack.stop();
   }
+  clearInterval(keepLow);
   if (stopAppium) { stopAppium(); await sleep(3000); } // let WDA/dtdeviceinfod detach before shutdown
   if (watchdog) { watchdog.stop(); env.peakLoad = watchdog.peak().toFixed(0); }
   shutdownAll(); // one booted device at most, and none after a run
@@ -151,6 +151,8 @@ try {
   env.crashes = simCrashReports(t0).map(f => { try { fs.renameSync(f, path.join(crashDir, path.basename(f))); } catch {} return path.basename(f); });
   env.minutes = ((Date.now() - t0) / 60000).toFixed(1);
   writeSummary();
+  logf.end();
+  process.exit(process.exitCode ?? 0); // never linger: a stale run's watchdog would act on the next run's device
 }
 
 function writeSummary() {
