@@ -251,8 +251,16 @@ export async function session(port, udid, lane) {
     ? { ...baseCaps(udid), browserName: 'Safari', 'appium:safariInitialUrl': 'about:blank' }
     : { ...baseCaps(udid), 'appium:bundleId': 'com.apple.webapp', 'appium:noReset': true, 'appium:includeSafariInWebviews': true,
       'appium:additionalWebviewBundleIds': ['com.apple.webapp', '*'] };
-  const b = await remote({ hostname: '127.0.0.1', port, logLevel: 'error', connectionRetryTimeout: 900000, connectionRetryCount: 3, capabilities: caps });
-  return new Driver(b, udid, lane);
+  // On a throttled device the first session (WDA install + launch) can outlast Node's 5-min header
+  // timeout; Appium keeps working on it, so a retry attaches to the WDA it finished.
+  let last;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const b = await remote({ hostname: '127.0.0.1', port, logLevel: 'error', connectionRetryTimeout: 900000, connectionRetryCount: 1, capabilities: caps });
+      return new Driver(b, udid, lane);
+    } catch (e) { last = e; await sleep(5000); }
+  }
+  throw last;
 }
 
 // ---- driver ----------------------------------------------------------------------------------
