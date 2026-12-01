@@ -93,7 +93,10 @@ try {
   await d.b.url(stack.phoneURL);
   await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
   if (doSw && lanes.includes('safari')) await run('safari', 'sw-update-old', t => swCheck(t, 'old', 'deck-remote-v66'), d, stack, udid);
-  if (lanes.includes('pwa')) await run('pwa', 'install', async (t) => { await installPWA(d, t.dir, log); t.check('Add to Home Screen + launch', true); }, d, stack, udid);
+  if (lanes.includes('pwa')) {
+    const inst = await run('pwa', 'install', async (t) => { await installPWA(d, t.dir, log); t.check('Add to Home Screen + launch', true); }, d, stack, udid);
+    if (inst.r.error) throw new Error('PWA install failed: ' + inst.r.error);
+  }
   await d.close();
 
   const newBuild = doSw ? stack.buildAt(newRef) : null;
