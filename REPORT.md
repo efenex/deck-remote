@@ -12,11 +12,11 @@ All rows come from the installed home-screen PWA on the iOS 27.2 simulator, agai
 | 1b | Other, on a separate menu | **PASS** | `2026-12-01T14-00-50/pwa/menu-other/01-typed.png`, `02-settled.png` (3/3) |
 | 2a | Answer two questions; Submit is reachable without scrolling | **PASS** | `2026-12-01T14-00-50/pwa/review-two/02-answered.png`, `03-after-submit.png` |
 | 2b | On a resumed review, the displayed answers are correct and Submit sends only Submit | **PASS** | `2026-12-01T12-40-50/pwa/review-resumed/*` (4/4) |
-| 2c | A follow-up gets a reply rather than staying in progress | **NOT VERIFIED** | Run `14-00-50` `review-two#2`: Send accepted the follow-up and the composer cleared. The reply check was then cut short by a harness hang (described below). |
+| 2c | A follow-up gets a reply rather than staying in progress | **PASS (Mobile Safari)**. PWA: delivered once, but its reply check is harness-confounded | `2026-12-01T15-49-34/safari/review-two/*`: delivered exactly once and the reply appeared in the thread. PWA (`2026-12-01T15-49-34/pwa/review-two`): Send fired while synthetic keys were still landing, so "Follow u" was sent once. The app sent what was in the field, and the reply check's text match failed on that. |
 | 3a | A draft typed while a menu is open survives Esc, Send becomes available, and nothing is auto-sent | **PASS (app)** | run.log `14-00-50`: the field held the same string before and after Esc. The run's FAIL is a harness artifact (see the note below). |
 | 3b | On an unsupported format, Answer in terminal works and nothing is auto-sent | **PASS** | `…/draft-menu/03-unsupported-draft.png`, `04-terminal.png`, `05-back-from-terminal.png` |
-| 4 | The keyboard caret follows the text, never the Camera chip | **PASS while typing and wrapping. Tap-to-move inconclusive. Hide/reopen NOT RUN.** | `2026-12-01T14-00-50/pwa/caret/01-typed-wrapped.png`, `03-backward-selection.png`, `05-reopened.png`, `caret.mp4` |
-| — | Service-worker update path (old shell → new build) | **PASS** in the PWA. Safari ran only the old-shell half. CSP was not asserted beyond the deck rendering; the console was not captured. | `2026-12-01T14-00-50/summary.md`: v66 cache under 5d480ba, then v67 only after the swap to 628caf5, and the deck renders |
+| 4 | The keyboard caret follows the text, never the Camera chip | **PASS** while typing and wrapping (PWA: pixel check; Safari: screenshot). **PASS** for hide/reopen in Mobile Safari (video). Tap-to-move inconclusive. Hide/reopen in the PWA NOT RUN. | PWA `2026-12-01T14-00-50/pwa/caret/01-typed-wrapped.png`. Safari `2026-12-01T15-49-34/safari/caret/01-typed-wrapped.png` (caret at the end of the text), `hide-sequence-293-302s.png` (keyboard hides, sheet settles at full height within about 3 s), `05-reopened.png` (caret check PASS). |
+| — | Service-worker update path (old shell → new build) | **PASS** in the PWA and in Mobile Safari. CSP was not asserted beyond the deck rendering; the console was not captured. | `2026-12-01T15-49-34/summary.md`: v66 under 5d480ba, then v67 only after the swap to 628caf5, and the deck renders (both lanes) |
 
 ### Item details
 
@@ -61,7 +61,27 @@ All rows come from the installed home-screen PWA on the iOS 27.2 simulator, agai
 
 **Copy/Look Up evidence.** The PASS rests on two things: the accessibility tree had no callout items, and the 350 ms screenshot (`12-40-50/pwa/menu-single/02-after-tap.png`) shows no callout and no selection, with "answers submitted". The detector has no positive control: it has never been shown to see a callout.
 
-**Not run.** The Safari lane scenarios were not run (only its old-shell SW check). 2c's reply check was not run either.
+### Boot 2 (2026-12-01 15:49–16:16Z, AC power, operator GO "playtest boot 2"), on 628caf5
+
+Artifacts: `artifacts/playtest/2026-12-01T15-49-34/`. Peak 1-minute load 84, and the watchdog did not trip. Load read 133 just after shutdown. The run caused 9 simulator crash reports, which were moved into the run's `sim-crash-reports/`. The PWA was installed via Spotlight.
+
+**Mobile Safari lane: 1a, 1b, 2a, 2b, 2c, 3a and 3b all PASS on app behaviour.**
+- 1a passed 5/5.
+- 1b: the "Other" text reached the TUI once. The FAIL is a text mismatch: typing produced "PURple stripest".
+- 2a, 2b and 2c passed fully: the follow-up was delivered once and the reply appeared.
+- 3a and 3b passed 9/9.
+
+**Caret in Mobile Safari:**
+- Visually correct while typing.
+- After "Hide keyboard", one transient frame shows the sheet displaced downward, with the deck visible above it (`04-keyboard-hidden.png`, about 1 s after the tap). It settles at full height within about 3 s (video strip). The harness's "hidden" check sampled that transient, so its FAIL is not an app defect.
+- With the keyboard hidden, the collapsed composer shows about 1.5 lines of a 3-line draft. That may be the design.
+
+**PWA lane:**
+- 2a passed again.
+- In 2c, Send fired before all the synthetic keys had landed (see the table).
+- The PWA caret scenario could not open its card ("long draft" not found after the review scenario). PWA hide/reopen therefore remains NOT RUN.
+
+**Not run (before boot 2).** The Safari lane scenarios were not run (only its old-shell SW check). 2c's reply check was not run either.
 
 **App defects found.** None confirmed, on 628caf5 in the simulator.
 
@@ -128,7 +148,7 @@ All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO�
   - **Golden device.** One golden device is settled once (18.2 min, peak load 43), and an APFS clone is booted per run.
   - **Boot priority.** The device's process tree is reniced until its launchd answers, then switched to background QoS.
   - **Lean daemon set.** It is applied as early as possible on each boot. `launchctl disable` lasts only for the current boot in the simulator, so it cannot be baked into the golden device.
-  - **Shutdown.** `simctl shutdown all` runs on exit, through a script trap and the runner's `finally`. The last aborted run still left a device booted, and the cause is not established. Shutdown errors are swallowed, and the Appium session is not closed on abort.
+  - **Shutdown.** `simctl shutdown all` runs on exit, through a script trap and the runner's `finally`. One aborted run still left a device booted: I had killed its runner with `pkill`, which skips `finally`. Signal handlers now shut the simulator down (SIGINT/SIGTERM/SIGHUP). Shutdown errors are still swallowed.
 - **Clone boots are still heavy.** They take about 4–12 minutes and peak at load 23–86. Fully throttling the boot avoided the spike but stretched it to 11–12 minutes and broke Appium session creation.
 - **Next step.** Run playtests when the laptop is otherwise idle, or move them to a separate Mac.
 
