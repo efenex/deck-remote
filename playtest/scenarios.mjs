@@ -35,15 +35,45 @@ const sess = async (t, id) => (await t.stack.state()).sessions[id];
 const logFor = async (t, id, op) => (await t.stack.state()).log.filter(e => e.session === id && (!op || e.op === op));
 
 async function composer(t) { return t.d.elQ('type == "XCUIElementTypeTextView"'); }
+// Tap a text field and wait until the keyboard has finished coming up (keys typed during the
+// animation are dropped: "Draft" -> "raft").
+async function focusField(t, el) {
+  await t.d.tapEl(el);
+  await t.d.waitWeb(() => document.documentElement.classList.contains('kb') || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '') ? 1 : null, 'keyboard', 8000).catch(() => {});
+  await sleep(1200);
+}
+// Hide the keyboard the way a user does in deck-remote: its own "hide" chip, else the accessory ✓.
+async function hideKb(t) {
+  const chip = await t.d.elQ('type == "XCUIElementTypeButton" AND label CONTAINS[c] "hide"', 3000).catch(() => null);
+  if (chip) await t.d.tapEl(chip); else await t.d.hideKeyboard();
+  await sleep(1000);
+}
 // Tap Send by its accessibility element ("↑" or the spoken arrow name).
 async function tapSend(t) {
-  const e = await t.d.elQ('type == "XCUIElementTypeButton" AND (label == "↑" OR label CONTAINS[c] "arrow")');
-  await t.d.tapEl(e);
+  const e = await t.d.elQ('type == "XCUIElementTypeButton" AND (label == "↑" OR label CONTAINS[c] "arrow" OR label CONTAINS[c] "send")', 4000).catch(() => null);
+  if (e) return t.d.tapEl(e);
+  // Fallback: the round button right of the chips, located through the DOM relative to the native field.
+  const field = await t.d.rect(await composer(t));
+  const off = await t.d.web(() => { const f = document.querySelector('#composerInput').getBoundingClientRect(), b = document.querySelector('.send-btn').getBoundingClientRect();
+    return { dx: b.x + b.width / 2 - f.x, dy: b.y + b.height / 2 - f.y }; });
+  t.note('Send located via DOM offset from the native field (no accessibility label matched)');
+  await t.d.tapAt(field.x + off.dx, field.y + off.dy);
 }
 
 // ---- scenarios --------------------------------------------------------------------------------
 
 export const scenarios = {
+  // diagnostic: native accessibility labels of the composer's buttons
+  async '_probe'(t) {
+    await toDeck(t); await openCard(t, 'long draft');
+    await focusField(t, await composer(t));
+    await t.d.native();
+    const src = await t.d.b.getPageSource();
+    const btns = [...src.matchAll(/<XCUIElementTypeButton[^>]*/g)].map(m => (m[0].match(/label="([^"]*)"/) || [])[1]).filter(Boolean);
+    t.note('buttons: ' + JSON.stringify(btns));
+    await hideKb(t);
+    t.check('probe ran', true);
+  },
   // 1a. Tap the description of a non-first choice: accepted once, menu clears, no Copy/Look Up.
   async 'menu-single'(t) {
     await toDeck(t); await openCard(t, 'single question');
@@ -71,10 +101,10 @@ export const scenarios = {
   async 'menu-other'(t) {
     await toDeck(t); await openCard(t, 'other answer');
     const field = await t.d.elQ('type == "XCUIElementTypeTextField" AND (placeholderValue == "Other answer" OR label == "Other answer")');
-    await t.d.tapEl(field); await sleep(800);
+    await focusField(t, field);
     await t.d.type('Purple stripes');
     await t.shot('typed');
-    await t.d.hideKeyboard();
+    await hideKb(t);
     await t.d.tap('Send other answer', { type: 'Button' });
     await cardGone(t).then(() => t.check('menu card clears', true), e => t.check('menu card clears', false, e.message));
     await sleep(800); await t.shot('settled');
@@ -112,14 +142,14 @@ export const scenarios = {
     const s = await sess(t, 'pt-review');
     t.check('TUI received Orange + Roomy and closed', s.gone && s.answers.join('|') === 'Orange|Roomy', JSON.stringify(s));
     // follow-up
-    await t.d.tapEl(await composer(t)); await sleep(800);
+    await focusField(t, await composer(t));
     await t.d.type('Follow up please');
     await tapSend(t);
     const sent = await t.d.waitWeb(() => document.querySelector('#composerInput').value === '' ? 1 : null, 'composer to clear after send', 15000).catch(() => null);
     t.check('follow-up accepted (composer cleared)', !!sent);
     const reply = await t.d.waitWeb(() => /Playtest reply to: follow up please/i.test(document.querySelector('#convo')?.textContent || '') ? 1 : null, 'reply in thread', 40000).catch(e => null);
     const spin = await t.d.web(() => [...document.querySelectorAll('#convo *')].filter(e => /sending|in progress|delivering/i.test(e.textContent) && !e.children.length).map(e => e.textContent).slice(0, 3));
-    await t.d.hideKeyboard(); await t.shot('follow-up');
+    await hideKb(t); await t.shot('follow-up');
     const sends = await logFor(t, 'pt-review', 'send');
     t.check('follow-up delivered exactly once', sends.length === 1 && /^follow up please$/i.test(sends[0].text), JSON.stringify(sends));
     t.check('follow-up gets a reply, not stuck in progress', !!reply && !spin.length, JSON.stringify(spin));
@@ -145,13 +175,13 @@ export const scenarios = {
   async 'draft-menu'(t) {
     const draft = 'Draft typed while the menu is open';
     await toDeck(t); await openCard(t, 'draft during menu');
-    await t.d.tapEl(await composer(t)); await sleep(800);
+    await focusField(t, await composer(t));
     await t.d.type(draft);
     const typed = await t.d.web(() => document.querySelector('#composerInput').value);
     t.check('draft typed into the Message field', typed.toLowerCase() === draft.toLowerCase(), JSON.stringify(typed));
     const blocked = await t.d.web(() => document.querySelector('.send-btn').disabled);
     t.check('Send waits while the menu is open', blocked === true);
-    await t.d.hideKeyboard(); await t.shot('draft-with-menu');
+    await hideKb(t); await t.shot('draft-with-menu');
     await t.d.tap('Dismiss (Esc)', { type: 'Button' });
     await cardGone(t).then(() => t.check('Esc clears the menu', true), e => t.check('Esc clears the menu', false, e.message));
     await sleep(1000);
@@ -166,8 +196,8 @@ export const scenarios = {
     const ro = await t.d.web(() => ({ buttons: document.querySelectorAll('.question-card button.question-option, .question-card input[type=radio]').length,
       href: [...document.querySelectorAll('.question-card a')].find(a => /terminal/i.test(a.textContent))?.getAttribute('href') }));
     t.check('unsupported menu is read-only with Answer in terminal', ro.buttons === 0 && /terminal\.html\?id=pt-unsupported/.test(ro.href || ''), JSON.stringify(ro));
-    await t.d.tapEl(await composer(t)); await sleep(800);
-    await t.d.type(draft); await t.d.hideKeyboard();
+    await focusField(t, await composer(t));
+    await t.d.type(draft); await hideKb(t);
     await t.shot('unsupported-draft');
     await t.d.tap('Answer in terminal', { prefix: true });
     await sleep(2500);
@@ -187,7 +217,7 @@ export const scenarios = {
     const stop = t.video('caret');
     try {
       const ta = await composer(t);
-      await t.d.tapEl(ta); await sleep(1200);
+      await focusField(t, ta);
       const kb = await t.d.keyboardShown();
       if (!kb) t.inconclusive('software keyboard opens', 'not detected (html.kb / visualViewport); see screenshot');
       else t.check('software keyboard opens', true);
@@ -218,7 +248,7 @@ export const scenarios = {
       await t.shot('backward-selection');
       t.check('backward selection survives the viewport settle', JSON.stringify(kept.slice(0, 3)) === JSON.stringify(sel) && kept[3], JSON.stringify({ sel, kept }));
       // hide and reopen the keyboard
-      await t.d.hideKeyboard(); await sleep(800);
+      await hideKb(t); await sleep(800);
       const hidden = !(await t.d.keyboardShown());
       await t.shot('keyboard-hidden');
       const layout = await t.d.web(() => ({ kb: document.documentElement.classList.contains('kb'), sheetH: document.querySelector('#sheet').style.height }));

@@ -102,7 +102,8 @@ async function run(laneName, name, fn, d, stack, udid) {
   await waitForLoad(log, `${laneName}/${name}`); // pause, don't pile on, if the laptop is busy
   log(`== ${laneName} / ${name} (load ${load1().toFixed(0)})`);
   const t = ctx(laneName, name, d, stack, udid);
-  try { await fn(t); } catch (e) {
+  // a hung scenario must not hold the device: 6 min cap
+  try { await Promise.race([fn(t), new Promise((_, rej) => setTimeout(() => rej(new Error('scenario timed out after 6 min')), 6 * 60000))]); } catch (e) {
     t.r.error = e.message.split('\n')[0].slice(0, 400);
     t.check('scenario ran to completion', false, t.r.error);
     await t.shot('error').catch(() => {});
