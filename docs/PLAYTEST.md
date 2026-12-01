@@ -23,8 +23,8 @@ The run writes `artifacts/playtest/<UTC timestamp>/`, which is gitignored:
 - `run.log`, `appium.log`, `stack/server-<sha>.log`, `stack/fakedeck.log`, and
   `fakedeck-state.json` (every key and send that reached the fake TUI).
 
-The exit status is 1 if any check failed. A full run takes roughly 15–25 minutes.
-The first run also builds WebDriverAgent, which adds a few minutes.
+The exit status is 1 if any check failed. A clone boot takes about 4–12 minutes; no full run has completed end to end
+yet (see REPORT.md).
 
 ## What it runs against
 
@@ -70,8 +70,9 @@ fake agent-deck's key and send log.
 - **`menu-other`.** Tap the "Other answer" field, type with the keyboard, then
   tap "Send other answer". The fake TUI receives the typed text.
 - **`review-two`.** Pick answers for both questions. Submit must be in the
-  viewport and hit-testable, both in the DOM and natively. The review shows the
-  answers, and a second Submit closes the menu. A follow-up message is
+  viewport and hit-testable, both in the DOM and natively. The menu then
+  either clears (628caf5's server submits a complete form in one walk) or shows
+  the terminal's review page, which is checked for the answers and submitted. A follow-up message is
   delivered exactly once and then shows the agent's reply.
 - **`review-resumed`.** The review displays the answers chosen in the terminal.
   Submit sends only the review's `1` key.
@@ -107,8 +108,10 @@ fake agent-deck's key and send log.
   native gesture, callout and focus behaviour that the checklist is about.
 - **Coordinates.** Use native accessibility rectangles, not DOM rectangles.
   With the keyboard up, the DOM's visual viewport is offset from the screen.
-- **Typing.** `t.d.type` types through the software keyboard. Appium's default
-  typing speed drops repeated characters, so the harness types at 12 keys/s.
+- **Typing.** `t.d.type` types through the software keyboard. The harness types one
+  key per call, after the keyboard has finished appearing. Letters were still
+  dropped on a throttled device (cause not established), so assert on the field's
+  value.
 - **Fixtures.** New fixtures go in `ptDeck.reset()` in
   `playtest_fakedeck_test.go`. Each session gets an `askSim`, a static pane, or
   idle.
@@ -161,7 +164,7 @@ operator's phone. Since then:
   covers native touches, keyboard, the accessibility tree, the home screen and
   the Safari Web Inspector contexts. That last one includes the installed web
   app: it is reachable through `com.apple.SafariViewService` once
-  `includeSafariInWebviews` is set. Rejected alternatives:
+  `includeSafariInWebviews` is set. Alternatives not evaluated hands-on:
   - `idb` cannot reach the web inspector.
   - `ios_webkit_debug_proxy` is for physical devices only.
   - `safaridriver` drives Safari but cannot drive the home screen or a

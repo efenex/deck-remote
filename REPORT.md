@@ -4,7 +4,7 @@ Branch `feat/ios-playtest-1201`, based on `main` at `628caf5`. Commits are local
 
 ## Verdict on PR #30's operator checklist
 
-All rows come from the installed home-screen PWA on the iOS 27.2 simulator, against the deck-remote server and web build from exact `628caf5` (`--new-ref 628caf5`). Checks that only the simulator can make are marked as such.
+All rows come from the installed home-screen PWA on the iOS 27.2 simulator, against the deck-remote server and web build from exact `628caf5` (`--new-ref 628caf5`; the `14-00-50` run.log records `swapped server to 628caf5` at 14:07:20Z, and its summary.md is a mid-hold snapshot). Checks that only the simulator can make are marked as such.
 
 | # | Checklist item | Result | Evidence (under `artifacts/playtest/`) |
 | --- | --- | --- | --- |
@@ -13,10 +13,10 @@ All rows come from the installed home-screen PWA on the iOS 27.2 simulator, agai
 | 2a | Answer two questions; Submit is reachable without scrolling | **PASS** | `2026-12-01T14-00-50/pwa/review-two/02-answered.png`, `03-after-submit.png` |
 | 2b | On a resumed review, the displayed answers are correct and Submit sends only Submit | **PASS** | `2026-12-01T12-40-50/pwa/review-resumed/*` (4/4) |
 | 2c | A follow-up gets a reply rather than staying in progress | **NOT VERIFIED** | Run `14-00-50` `review-two#2`: Send accepted the follow-up and the composer cleared. The reply check was then cut short by a harness hang (described below). |
-| 3a | A draft typed while a menu is open survives Esc, Send becomes available, and nothing is auto-sent | **PASS (app)** | `2026-12-01T14-00-50/pwa/draft-menu/01-draft-with-menu.png`, `02-after-esc.png`. The run's FAIL is a harness artifact (see the note below). |
+| 3a | A draft typed while a menu is open survives Esc, Send becomes available, and nothing is auto-sent | **PASS (app)** | run.log `14-00-50`: the field held the same string before and after Esc. The run's FAIL is a harness artifact (see the note below). |
 | 3b | On an unsupported format, Answer in terminal works and nothing is auto-sent | **PASS** | `…/draft-menu/03-unsupported-draft.png`, `04-terminal.png`, `05-back-from-terminal.png` |
-| 4 | The keyboard caret follows the text, never the Camera chip | **PASS while typing and wrapping, and on reopen. Partly inconclusive.** | `2026-12-01T14-00-50/pwa/caret/01-typed-wrapped.png`, `03-backward-selection.png`, `05-reopened.png`, `caret.mp4` |
-| — | Service-worker and CSP update path (old shell → new build) | **PASS** in the PWA and in Safari (old shell) | `2026-12-01T14-00-50/summary.md`: v66 cache under 5d480ba, then v67 only after the swap to 628caf5, and the deck renders |
+| 4 | The keyboard caret follows the text, never the Camera chip | **PASS while typing and wrapping. Tap-to-move inconclusive. Hide/reopen NOT RUN.** | `2026-12-01T14-00-50/pwa/caret/01-typed-wrapped.png`, `03-backward-selection.png`, `05-reopened.png`, `caret.mp4` |
+| — | Service-worker update path (old shell → new build) | **PASS** in the PWA. Safari ran only the old-shell half. CSP was not asserted beyond the deck rendering; the console was not captured. | `2026-12-01T14-00-50/summary.md`: v66 cache under 5d480ba, then v67 only after the swap to 628caf5, and the deck renders |
 
 ### Item details
 
@@ -44,7 +44,7 @@ All rows come from the installed home-screen PWA on the iOS 27.2 simulator, agai
 - While the menu was open, Send was disabled.
 - Dismiss (Esc) sent only `Escape`. Send then became enabled.
 - Nothing was sent at any point.
-- The draft stayed in the field: the screenshot shows it unchanged after Esc.
+- The draft stayed in the field: run.log shows the same string before and after Esc.
 - Both FAIL lines in the run are a harness typing defect: the first key was dropped while the keyboard animated in, so the field held "Raft typed…" from the start. Since fixed with a keyboard-ready wait.
 
 **3b (unsupported format).**
@@ -54,14 +54,18 @@ All rows come from the installed home-screen PWA on the iOS 27.2 simulator, agai
 
 **4 (caret).**
 - A wrapped three-line draft was typed with the software keyboard.
-- **Caret position.** The caret's blink was located in pixels, by diffing six simctl frames. It was inside the Message field's native frame and did not overlap the Camera chip. The same holds after reopening the keyboard.
+- **Caret position.** The caret's blink was located in pixels, by diffing six simctl frames. It was inside the Message field's native frame and did not overlap the Camera chip. A second sample, labelled "reopened" in the run, gave the same result. The keyboard had not actually hidden, so that sample was really a second tap to place the caret.
 - **Backward selection.** It survived the 600 ms viewport settle, with the selection range and direction unchanged and focus kept. The selection highlight and handles paint inside the field (`03-backward-selection.png`).
 - **Inconclusive.** After a tap to move the caret, no caret-shaped blink was found, so "caret moved up to the first line" could not be judged from pixels.
 - **Harness fault.** The "keyboard hides" check failed because the harness's hide action did nothing. The fix (tap the app's "Hide keyboard" chip) was added after this run, so hide/reopen was not exercised by a working hide.
 
+**Copy/Look Up evidence.** The PASS rests on two things: the accessibility tree had no callout items, and the 350 ms screenshot (`12-40-50/pwa/menu-single/02-after-tap.png`) shows no callout and no selection, with "answers submitted". The detector has no positive control: it has never been shown to see a callout.
+
 **Not run.** The Safari lane scenarios were not run (only its old-shell SW check). 2c's reply check was not run either.
 
-**App defects found.** None, on 628caf5 in the simulator.
+**App defects found.** None confirmed, on 628caf5 in the simulator.
+
+**Unresolved: one missed Send tap.** In `review-two` (14:09:40Z), Send was enabled with the keyboard up. The harness tapped its accessibility frame at (363, 568) pt, while the painted button was at about (363, 470) pt (`review-two/04-follow-up.png`). Nothing was sent. With the keyboard open, the accessibility frame and the paint disagreed by about 98 pt. This is consistent with the sheet being moved in document coordinates while the visual viewport is panned. It was a harness mis-tap, not a confirmed defect, but VoiceOver or Switch Control could hit the same mismatch. It should be checked on a device.
 
 **UX observation.**
 - In the two-question form, an option row can sit under the fixed Dismiss/Submit bar.
@@ -93,7 +97,7 @@ All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO�
 | --- | --- | --- |
 | Simulator | Xcode 27.2 `simctl` and the iOS 27.2 runtime (24B8117, 7.7 GB), downloaded with `xcodebuild -downloadPlatform iOS` | Already installed with Xcode; no sudo and no license prompt were needed. |
 | Touches, keyboard, home screen, native UI tree | Appium plus XCUITest (WebDriverAgent) | A single no-sudo protocol covers native UI, Safari and the standalone web app. |
-| DOM and console | Appium web contexts (Safari remote inspector) | `ios_webkit_debug_proxy` works only with physical devices. `safaridriver` cannot drive the home screen or a standalone web app. |
+| DOM | Appium web contexts (Safari remote inspector) | Not evaluated hands-on: `idb`, `ios_webkit_debug_proxy` (documented as device-only) and `safaridriver` (Safari only). Console capture is not implemented. |
 | Pixels | `pngjs` | Detects the caret blink and the expanded share sheet. |
 
 ## Disk
@@ -124,7 +128,7 @@ All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO�
   - **Golden device.** One golden device is settled once (18.2 min, peak load 43), and an APFS clone is booted per run.
   - **Boot priority.** The device's process tree is reniced until its launchd answers, then switched to background QoS.
   - **Lean daemon set.** It is applied as early as possible on each boot. `launchctl disable` lasts only for the current boot in the simulator, so it cannot be baked into the golden device.
-  - **Shutdown.** `simctl shutdown all` runs on every exit.
+  - **Shutdown.** `simctl shutdown all` runs on exit, through a script trap and the runner's `finally`. The last aborted run still left a device booted, and the cause is not established. Shutdown errors are swallowed, and the Appium session is not closed on abort.
 - **Clone boots are still heavy.** They take about 4–12 minutes and peak at load 23–86. Fully throttling the boot avoided the spike but stretched it to 11–12 minutes and broke Appium session creation.
 - **Next step.** Run playtests when the laptop is otherwise idle, or move them to a separate Mac.
 
@@ -146,7 +150,7 @@ All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO�
   - Backward selection is set programmatically with `setSelectionRange(…, 'backward')`. Native drag handles are not driven.
   - Long-press callouts are not exercised.
 - **Device features.** Face ID and passkeys, the camera and the photo picker, push delivery, QR pairing, and real Tailscale/TLS networking are not covered. The run uses `http://localhost`, which is a secure context. Those items remain in `docs/iphone-acceptance.md`.
-- **Typing.** Typing speed and autocorrect differ. On the throttled device, fast synthetic typing dropped letters, which affected only the harness's text checks.
+- **Typing.** Synthetic typing differs from a person, and autocorrect differs. On the throttled device, letters were dropped: about 113 keys took roughly 3 minutes. The cause is not established. It affected only the harness's text checks.
 
 ## Known harness gaps (next worker)
 
@@ -160,4 +164,6 @@ All of it is reached through `make playtest` (or `scripts/playtest.sh [SCENARIO�
 
   Next step: one `scripts/playtest.sh --lane both --new-ref 628caf5` on an idle laptop, or `--hold`, which keeps one boot.
 - **Fragile install coordinates.** The share-sheet rows are tapped by coordinates for iPhone 16 Pro on iOS 27.2.
+- **2c fixture.** The fake agent-deck appends a reply to the transcript, but that reply has never been seen reaching the thread.
+- **Repo gate.** `make test` passes: Go `ok`, web 284/284. `go list ./...` shows only the root package, because `playtest/node_modules` and `artifacts/` hold no Go packages.
 - **Inconclusive caret check.** Caret detection after a tap-to-move is inconclusive and needs more frames or a longer settle.

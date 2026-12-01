@@ -107,6 +107,8 @@ async function run(laneName, name, fn, d, stack, udid) {
     t.r.error = e.message.split('\n')[0].slice(0, 400);
     t.check('scenario ran to completion', false, t.r.error);
     await t.shot('error').catch(() => {});
+    // A timed-out scenario is still driving the device: abort instead of starting the next one.
+    if (/timed out after 6 min/.test(t.r.error)) throw new Error(`${laneName}/${name} timed out; run aborted`);
   }
   return t;
 }
