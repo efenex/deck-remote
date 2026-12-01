@@ -22,3 +22,8 @@ __pycache__/
 
 # local task worktrees
 /.worktrees/
+
+# iOS playtest (make playtest): local Appium install and run artifacts
+/playtest/node_modules/
+/playtest/.appium/
+/artifacts/

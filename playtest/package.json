@@ -1,0 +1,11 @@
+{
+  "name": "deck-remote-playtest",
+  "private": true,
+  "description": "iOS Simulator playtest driver (Appium XCUITest + Safari remote debugging).",
+  "type": "module",
+  "dependencies": {
+    "appium": "^3.0.0",
+    "pngjs": "^7.0.0",
+    "webdriverio": "^9.0.0"
+  }
+}

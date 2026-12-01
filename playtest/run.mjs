@@ -1,0 +1,159 @@
+// make playtest / scripts/playtest.sh: boot a fresh simulator, start an isolated deck-remote
+// against the fake agent-deck, drive Mobile Safari and the installed PWA through the scenarios,
+// and write artifacts/playtest/<ts>/ (screenshots, videos, logs, summary.md).
+//
+//   node playtest/run.mjs [scenario ...] [--lane both|safari|pwa] [--old-ref 5d480ba] [--no-sw]
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { startStack, freePort, repo } from './stack.mjs';
+import { freshDevice, shutdownAll, startAppium, session, startVideo, load1, MAX_LOAD, waitForLoad } from './lib/sim.mjs';
+import { installPWA } from './lib/pwa.mjs';
+import { scenarios, swCheck } from './scenarios.mjs';
+
+const argv = process.argv.slice(2);
+const opt = (k, d) => { const i = argv.indexOf(k); if (i < 0) return d; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+const flag = (k) => { const i = argv.indexOf(k); if (i < 0) return false; argv.splice(i, 1); return true; };
+const lane = opt('--lane', process.env.PLAYTEST_LANE || 'both');
+const oldRef = opt('--old-ref', process.env.PLAYTEST_OLD_REF || '5d480ba');
+const noSw = flag('--no-sw');
+const picked = argv.length ? argv : Object.keys(scenarios);
+for (const n of picked) if (!scenarios[n]) { console.error(`unknown scenario ${n}; known: ${Object.keys(scenarios).join(', ')}`); process.exit(2); }
+const lanes = lane === 'both' ? ['pwa', 'safari'] : [lane];
+const doSw = !noSw;
+
+if (load1() > MAX_LOAD && !process.env.PLAYTEST_IGNORE_LOAD) {
+  console.error(`playtest: 1-min load ${load1().toFixed(0)} > ${MAX_LOAD} (PLAYTEST_MAX_LOAD); not booting a simulator next to the live server. Try later.`);
+  process.exit(3);
+}
+const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+const out = path.join(repo, 'artifacts', 'playtest', ts);
+fs.mkdirSync(out, { recursive: true });
+const logf = fs.createWriteStream(path.join(out, 'run.log'));
+const log = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); logf.write(l + '\n'); };
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+const disk = () => {
+  const df = execFileSync('df', ['-g', '/System/Volumes/Data'], { encoding: 'utf8' }).trim().split('\n').at(-1).split(/\s+/)[3];
+  let imp = '?';
+  try { imp = execFileSync('swift', [path.join(path.dirname(new URL(import.meta.url).pathname), 'lib', 'capacity.swift')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+  return `df avail ${df} GiB; important-usage ${imp}`;
+};
+
+const results = [];
+// A scenario context: named screenshots, video, checks, notes.
+function ctx(laneName, name, d, stack, udid) {
+  const dir = path.join(out, laneName, name); fs.mkdirSync(dir, { recursive: true });
+  let n = 0;
+  const r = { lane: laneName, name, checks: [], notes: [], shots: [], videos: [], error: null };
+  results.push(r);
+  return {
+    r, d, stack, udid, dir,
+    shot: async (label) => { const f = path.join(dir, `${String(++n).padStart(2, '0')}-${label}.png`); await d.shot(f); r.shots.push(path.relative(out, f)); return f; },
+    video: (label) => { const f = path.join(dir, `${label}.mp4`); r.videos.push(path.relative(out, f)); return startVideo(udid, f); },
+    check: (what, ok, detail) => { r.checks.push({ what, ok: !!ok, detail: detail === undefined ? '' : String(detail) }); log(`  ${ok ? 'PASS' : 'FAIL'} ${what}${ok ? '' : ' — ' + detail}`); },
+    note: (m) => { r.notes.push(m); log('  note: ' + m); },
+  };
+}
+async function run(laneName, name, fn, d, stack, udid) {
+  await waitForLoad(log, `${laneName}/${name}`); // pause, don't pile on, if the laptop is busy
+  log(`== ${laneName} / ${name} (load ${load1().toFixed(0)})`);
+  const t = ctx(laneName, name, d, stack, udid);
+  try { await fn(t); } catch (e) {
+    t.r.error = e.message.split('\n')[0].slice(0, 400);
+    t.check('scenario ran to completion', false, t.r.error);
+    await t.shot('error').catch(() => {});
+  }
+  return t;
+}
+
+let stack, stopAppium, udid, runtime;
+const t0 = Date.now();
+const env = { started: new Date().toISOString(), diskBefore: disk() };
+try {
+  ({ udid, runtime } = await freshDevice(log));
+  const aport = await freePort();
+  stopAppium = await startAppium(aport, path.join(out, 'appium.log'));
+  log('appium up on ' + aport);
+  stack = await startStack({ dir: path.join(out, 'stack'), ref: doSw ? oldRef : 'WORKTREE', log });
+  env.initialBuild = stack.sha;
+
+  // Safari: load (old) shell; install the PWA from here.
+  let d = await session(aport, udid, 'safari');
+  await d.b.url(stack.phoneURL);
+  await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
+  if (doSw && lanes.includes('safari')) await run('safari', 'sw-update-old', t => swCheck(t, 'old', 'deck-remote-v66'), d, stack, udid);
+  if (lanes.includes('pwa')) await run('pwa', 'install', async (t) => { await installPWA(d, t.dir, log); t.check('Add to Home Screen + launch', true); }, d, stack, udid);
+  await d.close();
+
+  const newBuild = doSw ? stack.buildAt('WORKTREE') : null;
+  if (lanes.includes('pwa')) {
+    d = await session(aport, udid, 'pwa');
+    // The installed app has its own storage (no token): provision it like a paste of the token.
+    await d.waitWeb(() => document.readyState === 'complete' ? 1 : null, 'PWA page', 60000);
+    const mode = await d.web((tok) => { localStorage.setItem('deck_remote_token', tok); setTimeout(() => location.reload(), 50); return { standalone: navigator.standalone, displayMode: matchMedia('(display-mode: standalone)').matches }; }, stack.token);
+    log('PWA display: ' + JSON.stringify(mode)); env.pwaMode = mode;
+    await sleep(2000);
+    await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in PWA', 60000);
+    if (doSw) {
+      await run('pwa', 'sw-update-old', t => swCheck(t, 'old', 'deck-remote-v66'), d, stack, udid);
+      await stack.swap(newBuild);
+      // relaunch the installed app, the way the operator picks up a new build
+      await d.b.execute('mobile: terminateApp', { bundleId: 'com.apple.webapp' }).catch(() => {});
+      await sleep(1500);
+      await d.b.execute('mobile: activateApp', { bundleId: 'com.apple.webapp' }).catch(() => {});
+      d.webCtx = null; await sleep(4000);
+      await run('pwa', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v67'), d, stack, udid);
+    }
+    for (const n of picked) await run('pwa', n, scenarios[n], d, stack, udid);
+    await d.close();
+  } else if (doSw) await stack.swap(newBuild);
+
+  if (lanes.includes('safari')) {
+    d = await session(aport, udid, 'safari');
+    await d.b.url(stack.origin + '/');
+    await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
+    if (doSw) await run('safari', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v67'), d, stack, udid);
+    for (const n of picked) await run('safari', n, scenarios[n], d, stack, udid);
+    await d.close();
+  }
+  env.finalBuild = stack.sha;
+} catch (e) {
+  log('RUN ABORTED: ' + e.stack);
+  results.push({ lane: '-', name: 'harness', checks: [{ what: 'harness ran', ok: false, detail: e.message.split('\n')[0] }], notes: [], shots: [], videos: [], error: e.message });
+} finally {
+  if (stack) {
+    try { fs.writeFileSync(path.join(out, 'fakedeck-state.json'), JSON.stringify(await stack.state(), null, 1)); } catch {}
+    await stack.stop();
+  }
+  if (stopAppium) stopAppium();
+  shutdownAll(); // one booted device at most, and none after a run
+  env.diskAfter = disk();
+  env.minutes = ((Date.now() - t0) / 60000).toFixed(1);
+  writeSummary();
+}
+
+function writeSummary() {
+  const pass = (r) => r.checks.length && r.checks.every(c => c.ok);
+  const lines = [`# Playtest ${ts}`, '',
+    `- Simulator: ${udid || '?'} ${runtime || ''} (${process.env.PLAYTEST_DEVICE_TYPE || 'iPhone 16 Pro'})`,
+    `- Lanes: ${lanes.join(', ')}; scenarios: ${picked.join(', ')}; SW update path: ${doSw ? `from ${oldRef}` : 'skipped'}`,
+    `- Builds: initial ${env.initialBuild || '?'}, final ${env.finalBuild || '?'}`,
+    `- PWA display mode: ${JSON.stringify(env.pwaMode || null)}`,
+    `- Disk before: ${env.diskBefore}; after: ${env.diskAfter}; wall time ${env.minutes} min`, '',
+    '| Lane | Scenario | Result | Checks |', '| --- | --- | --- | --- |',
+    ...results.map(r => `| ${r.lane} | ${r.name} | ${pass(r) ? 'PASS' : 'FAIL'} | ${r.checks.filter(c => c.ok).length}/${r.checks.length} |`), ''];
+  for (const r of results) {
+    lines.push(`## ${r.lane} / ${r.name}: ${pass(r) ? 'PASS' : 'FAIL'}`, '');
+    for (const c of r.checks) lines.push(`- ${c.ok ? '✅' : '❌'} ${c.what}${c.detail ? ` — \`${c.detail.slice(0, 300).replace(/`/g, "'")}\`` : ''}`);
+    for (const n of r.notes) lines.push(`- note: ${n}`);
+    if (r.shots.length) lines.push('', 'Screenshots: ' + r.shots.map(s => `[${path.basename(s)}](${s})`).join(', '));
+    if (r.videos.length) lines.push('', 'Video: ' + r.videos.map(s => `[${path.basename(s)}](${s})`).join(', '));
+    lines.push('');
+  }
+  fs.writeFileSync(path.join(out, 'summary.md'), lines.join('\n'));
+  log('summary: ' + path.join(out, 'summary.md'));
+  const failed = results.filter(r => !pass(r)).length;
+  log(failed ? `${failed} scenario(s) FAILED` : 'all scenarios passed');
+  process.exitCode = failed ? 1 : 0;
+}
