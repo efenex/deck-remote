@@ -33,17 +33,21 @@ export async function installPWA(d, dir, log) {
   await d.native();
   await d.b.execute('mobile: pressButton', { name: 'home' }); await sleep(1500);
   await d.b.execute('mobile: activateApp', { bundleId: 'com.apple.springboard' }).catch(() => {});
-  // Home-screen icons report visible=false through WDA; go by their frame instead.
-  for (let page = 0; page < 3; page++) {
-    // Frames are in page-layout coordinates, so let WDA hit-test: click, then check what is in front.
-    for (const i of await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")')) {
-      await i.click().catch(() => {});
-      await sleep(4000);
-      const front = await d.b.execute('mobile: activeAppInfo').catch(() => ({}));
-      if (front.bundleId === 'com.apple.webapp') { await shot('4-launched'); log('PWA installed and launched from its icon'); return; }
-    }
-    if (page < 1) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(1200); } // page 3 is the App Library
+  // Home-screen icon frames are in page-layout coordinates (page 2 starts at x = screen width), and
+  // WDA neither reports them visible nor scrolls to them. Swipe to the icon's page, tap x mod width.
+  const W = 402;
+  const icon = (await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")'))[0];
+  if (!icon) { await shot('4-no-icon'); throw new Error('home-screen icon "deck" not in the springboard tree'); }
+  const r = await d.b.getElementRect(icon.elementId);
+  const page = Math.max(0, Math.floor(r.x / W));
+  for (let i = 0; i < page; i++) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(1200); }
+  await d.tapAt(r.x - page * W + r.width / 2, r.y + r.height / 3);
+  for (let i = 0; i < 20; i++) {
+    await sleep(1000);
+    const front = await d.b.execute('mobile: activeAppInfo').catch(() => ({}));
+    if (front.bundleId === 'com.apple.webapp') { await shot('4-launched'); log(`PWA installed and launched from its icon (home page ${page + 1})`); return; }
+    if (i === 19) log('front app after icon tap: ' + JSON.stringify(front));
   }
-  await shot('4-no-icon');
-  throw new Error('home-screen icon "deck" not found after install');
+  await shot('4-not-launched');
+  throw new Error(`tapped the "deck" icon (page ${page + 1}, frame ${JSON.stringify(r)}) but the web app did not come to the front`);
 }
