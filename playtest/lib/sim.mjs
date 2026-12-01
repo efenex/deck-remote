@@ -66,9 +66,20 @@ export function startWatchdog(log, onTrip) {
   return { stop: () => clearInterval(iv), peak: () => peak, tripped: () => tripped };
 }
 
+// Every process of the device: launchd_sim for this UDID and all its descendants (most daemons run
+// from the runtime volume, so their command lines do not mention the device directory).
 function simPids(udid) {
-  try { return execFileSync('pgrep', ['-f', `CoreSimulator/Devices/${udid}`], { encoding: 'utf8' }).split('\n').filter(Boolean); } catch { return []; }
+  let ps;
+  try { ps = execFileSync('ps', ['-Ao', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 64 << 20 }); } catch { return []; }
+  const rows = ps.split('\n').map(l => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean);
+  const roots = rows.filter(r => r[3].includes('launchd_sim') && r[3].includes(udid)).map(r => r[1]);
+  const kids = new Map();
+  for (const [, pid, ppid] of rows) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); }
+  const out = new Set(); const stack = [...roots];
+  while (stack.length) { const p = stack.pop(); if (out.has(p)) continue; out.add(p); stack.push(...(kids.get(p) || [])); }
+  return [...out];
 }
+
 // Lower the device's processes (and, via launchd_sim, everything it spawns later).
 function deprioritize(udid, background) {
   const pids = simPids(udid);
