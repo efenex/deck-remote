@@ -96,6 +96,58 @@ function simCpu(udid) {
   return ps.split('\n').map(l => l.trim().split(/\s+/)).filter(([p]) => pids.has(p)).reduce((s, [, c]) => s + Number(c), 0);
 }
 
+// ---- lean device: no crash-looping daemons ---------------------------------------------------
+// On the iOS 27.2 simulator runtime, intelligencetasksd traps (EXC_BREAKPOINT) every 10-20 s and
+// launchd respawns it; other Apple Intelligence / Siri / widget / analysis daemons crash or burn
+// CPU too. Each crash writes ~/Library/Logs/DiagnosticReports/*.ips on the host and macOS shows the
+// operator a crash notice. None of them matter to a web page, so the golden device disables them
+// inside the simulator's own launchd (persisted in the device, inherited by every clone).
+export const LEAN_DISABLE = [
+  'com.apple.intelligencetasksd', 'com.apple.intelligenceplatformd', 'com.apple.intelligenceflowd',
+  'com.apple.intelligencecontextd', 'com.apple.generativeexperiencesd', 'com.apple.callintelligenced',
+  'com.apple.fitnessintelligenced', 'com.apple.siriactionsd', 'com.apple.siriknowledged', 'com.apple.siriinferenced',
+  'com.apple.siri.context.service', 'com.apple.siri.acousticsignature', 'com.apple.sirittsd', 'com.apple.assistant_cdmd',
+  'com.apple.remoteappintentsd', 'com.apple.UsageTrackingAgent', 'com.apple.chronod', 'com.apple.dmd',
+  'com.apple.devicemanagementclient.mdmd', 'com.apple.calaccessd', 'com.apple.knowledgeconstructiond',
+  'com.apple.spotlightknowledged', 'com.apple.photoanalysisd', 'com.apple.mediaanalysisd', 'com.apple.mediaanalysisd.service',
+  'com.apple.Safari.SafeBrowsing.Service', 'com.apple.ScreenTimeAgent', 'com.apple.SettingsSearchReindexService',
+];
+export function leanDevice(udid, log) {
+  let n = 0;
+  for (const label of LEAN_DISABLE) {
+    for (const domain of ['system', 'user/foreground']) {
+      try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'disable', `${domain}/${label}`], { stdio: 'ignore' }); n++; } catch {}
+    }
+    try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'bootout', `system/${label}`], { stdio: 'ignore' }); } catch {}
+  }
+  log(`lean device: ${LEAN_DISABLE.length} daemons disabled (${n} launchctl disables)`);
+}
+
+// Host crash reports written by simulator processes since `sinceMs`.
+export function simCrashReports(sinceMs) {
+  const dir = path.join(os.homedir(), 'Library/Logs/DiagnosticReports');
+  const out = [];
+  for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.ips'))) {
+    const p = path.join(dir, f);
+    const st = fs.statSync(p);
+    if (st.mtimeMs < sinceMs) continue;
+    const head = fs.readFileSync(p, "utf8").split("\n", 1)[0]; // ips header line
+    if (/"platform":7\b|"is_simulated":1/.test(head)) out.push(p);
+  }
+  return out;
+}
+
+// Boot without a load spike: renice (and for the golden, background-QoS) the device's process tree
+// every second while it boots, so every daemon launchd_sim starts is already low priority.
+export async function bootGently(udid, background = false) {
+  const p = spawn('xcrun', ['simctl', 'boot', udid], { stdio: 'ignore' });
+  await new Promise(r => p.once('exit', r));
+  const st = spawn('xcrun', ['simctl', 'bootstatus', udid, '-b'], { stdio: 'ignore' });
+  let done = false; st.once('exit', () => { done = true; });
+  while (!done) { deprioritize(udid, background); await sleep(1000); }
+  deprioritize(udid, background);
+}
+
 function devices(rt) { return JSON.parse(simctl('list', 'devices', '-j')).devices[rt.identifier] || []; }
 
 // One-time: create the golden device, boot it at background priority, wait until its first-boot
@@ -111,7 +163,7 @@ export async function prepareGolden(log, rt = runtimeId()) {
   const t0 = Date.now();
   let trip = '';
   const wd = startWatchdog(log, async (why) => { trip = why; try { simctl('shutdown', dev.udid); } catch {} });
-  simctl('boot', dev.udid);
+  await bootGently(dev.udid, true);
   const end = Date.now() + 20 * 60000; let calm = 0;
   while (Date.now() < end && calm < 4 && !trip) {
     deprioritize(dev.udid, true);
@@ -122,6 +174,7 @@ export async function prepareGolden(log, rt = runtimeId()) {
   }
   wd.stop();
   if (trip) throw new Error(`golden settle aborted by watchdog after ${((Date.now() - t0) / 60000).toFixed(1)} min: ${trip}; peak load ${wd.peak().toFixed(0)}`);
+  leanDevice(dev.udid, log); // before the snapshot every clone inherits
   simctl('shutdown', dev.udid);
   log(`golden settle took ${((Date.now() - t0) / 60000).toFixed(1)} min; peak 1-min load ${wd.peak().toFixed(0)}`);
   fs.writeFileSync(path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', dev.udid, '.playtest-settled'), new Date().toISOString());
@@ -137,8 +190,7 @@ export async function freshDevice(log) {
   for (const d of devices(rt).filter(d => d.name === DEVICE_NAME)) { try { simctl('delete', d.udid); } catch {} }
   await waitForLoad(log, 'booting the simulator');
   const udid = simctl('clone', golden, DEVICE_NAME).trim();
-  simctl('boot', udid);
-  simctl('bootstatus', udid, '-b');
+  await bootGently(udid);
   const n = deprioritize(udid, false);
   log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced`);
   return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, false) };
