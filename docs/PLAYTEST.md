@@ -113,12 +113,34 @@ fake agent-deck's key and send log.
   `playtest_fakedeck_test.go`. Each session gets an `askSim`, a static pane, or
   idle.
 
+## Laptop load
+
+The simulator runs on the same laptop as the live deck-remote. On 2026-12-01 a
+fresh device's first boot pushed the load to about 250 and stalled the
+operator's phone. Since then:
+
+- **Refusal at start.** `make playtest` refuses to start while the 1-minute
+  load is above `PLAYTEST_MAX_LOAD` (default 20), and exits with status 3.
+- **Pauses between scenarios.** Between scenarios the runner waits for the load
+  to come back under the limit. After 10 minutes over the limit, it aborts.
+- **Golden device.** First-boot work happens once, on the `deck-playtest-golden`
+  device. That boot runs at background priority (`taskpolicy -b`, `renice 15`)
+  until the device's CPU stays under 25% for a minute.
+- **Clone per run.** Every run boots `deck-playtest`, an APFS clone of the
+  golden device. The clone has no first-boot indexing and no old PWA or
+  service-worker state. It is reniced, Appium and WebDriverAgent run under
+  `nice 10`, and the clone is replaced by the next run.
+- **Shutdown.** There is at most one booted simulator, and `xcrun simctl
+  shutdown all` runs on exit even after a failure.
+- **No parallel suites.** Don't start a playtest while `make test` or
+  `make e2e` is running.
+
 ## Toolchain (why these)
 
 - **Xcode 27.2 `simctl` and the iOS 27.2 simulator runtime.** These come from
-  `xcodebuild -downloadPlatform iOS`, about 8 GB. The runner erases and boots one
-  dedicated device, `deck-playtest` (iPhone 16 Pro), and shuts every simulator
-  down on exit.
+  `xcodebuild -downloadPlatform iOS`, about 8 GB. The runner boots one
+  iPhone 16 Pro, cloned per run from a settled golden device (see Laptop load
+  above), and shuts every simulator down on exit.
 - **Appium 3 with the XCUITest driver, plus WebdriverIO.** These are installed
   into `playtest/node_modules` and `playtest/.appium` with no sudo. One protocol
   covers native touches, keyboard, the accessibility tree, the home screen and
