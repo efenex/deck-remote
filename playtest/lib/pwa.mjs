@@ -36,7 +36,12 @@ export async function installPWA(d, dir, log) {
   // Home-screen icon frames are in page-layout coordinates (page 2 starts at x = screen width), and
   // WDA neither reports them visible nor scrolls to them. Swipe to the icon's page, tap x mod width.
   const W = 402;
-  const icon = (await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")'))[0];
+  // The icon appears asynchronously after Add (slow on a reniced device): poll for it.
+  let icon;
+  for (let i = 0; i < 30 && !icon; i++) {
+    icon = (await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")'))[0];
+    if (!icon) await sleep(1000);
+  }
   if (!icon) { await shot('4-no-icon'); throw new Error('home-screen icon "deck" not in the springboard tree'); }
   const r = await d.b.getElementRect(icon.elementId);
   const page = Math.max(0, Math.floor(r.x / W));

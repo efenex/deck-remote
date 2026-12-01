@@ -19,7 +19,8 @@ const oldRef = opt('--old-ref', process.env.PLAYTEST_OLD_REF || '5d480ba');
 const noSw = flag('--no-sw');
 const newRef = opt('--new-ref', process.env.PLAYTEST_NEW_REF || 'WORKTREE');
 const goldenOnly = flag('--golden-only');
-const picked = argv.length ? argv : Object.keys(scenarios);
+const hold = flag('--hold');
+const picked = argv.length ? argv : (hold ? [] : Object.keys(scenarios));
 for (const n of picked) if (!scenarios[n]) { console.error(`unknown scenario ${n}; known: ${Object.keys(scenarios).join(', ')}`); process.exit(2); }
 const lanes = lane === 'both' ? ['pwa', 'safari'] : [lane];
 const doSw = !noSw;
@@ -45,6 +46,8 @@ const disk = () => {
 const results = [];
 // A scenario context: named screenshots, video, checks, notes.
 function ctx(laneName, name, d, stack, udid) {
+  const prior = results.filter(x => x.lane === laneName && x.name.split('#')[0] === name).length;
+  if (prior) name = `${name}#${prior + 1}`;
   const dir = path.join(out, laneName, name); fs.mkdirSync(dir, { recursive: true });
   let n = 0;
   const r = { lane: laneName, name, checks: [], notes: [], shots: [], videos: [], error: null };
@@ -54,9 +57,45 @@ function ctx(laneName, name, d, stack, udid) {
     shot: async (label) => { const f = path.join(dir, `${String(++n).padStart(2, '0')}-${label}.png`); await d.shot(f); r.shots.push(path.relative(out, f)); return f; },
     video: (label) => { const f = path.join(dir, `${label}.mp4`); r.videos.push(path.relative(out, f)); return startVideo(udid, f); },
     check: (what, ok, detail) => { r.checks.push({ what, ok: !!ok, detail: detail === undefined ? '' : String(detail) }); log(`  ${ok ? 'PASS' : 'FAIL'} ${what}${ok ? '' : ' — ' + detail}`); },
+    inconclusive: (what, detail) => { r.checks.push({ what, ok: null, detail: String(detail) }); log(`  INCONCLUSIVE ${what} — ${detail}`); },
     note: (m) => { r.notes.push(m); log('  note: ' + m); },
   };
 }
+// --hold: keep this one booted device and serve scenario runs from a command file, so fixing a
+// scenario does not cost another boot. Each command line: [pwa|safari] scenario... | quit.
+// scenarios.mjs is re-imported per command (edits apply); lib/ changes need a new run.
+async function holdLoop(d, aport) {
+  const cmdFile = path.join(out, 'hold.cmd');
+  log(`HOLD: write "[pwa|safari] <scenario...>" or "quit" to ${cmdFile} (max 45 min)`);
+  const end = Date.now() + 45 * 60000;
+  while (Date.now() < end) {
+    alive();
+    if (fs.existsSync(cmdFile)) {
+      const words = fs.readFileSync(cmdFile, 'utf8').trim().split(/\s+/).filter(Boolean);
+      fs.unlinkSync(cmdFile);
+      if (words[0] === 'quit') break;
+      const want = ['pwa', 'safari'].includes(words[0]) ? words.shift() : d.lane;
+      if (want !== d.lane) {
+        await d.close();
+        d = await session(aport, udid, want);
+        if (want === 'safari') await d.b.url(stack.origin + '/');
+        else await d.b.execute('mobile: activateApp', { bundleId: 'com.apple.webapp' }).catch(() => {});
+        await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, `deck in ${want}`, 60000);
+      }
+      const mod = await import('./scenarios.mjs?v=' + Date.now());
+      for (const n of words) {
+        if (!mod.scenarios[n]) { log('HOLD: unknown scenario ' + n); continue; }
+        await run(d.lane, n, mod.scenarios[n], d, stack, udid);
+      }
+      log('HOLD: done ' + words.join(' '));
+      writeSummary(false);
+    }
+    await sleep(2000);
+  }
+  log('HOLD: released');
+  return d;
+}
+
 const alive = () => { if (watchdog?.tripped()) throw new Error('watchdog tripped: ' + env.watchdog + ' (device shut down; run aborted)'); };
 async function run(laneName, name, fn, d, stack, udid) {
   alive();
@@ -120,6 +159,7 @@ try {
       await run('pwa', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v67'), d, stack, udid);
     }
     for (const n of picked) await run('pwa', n, scenarios[n], d, stack, udid);
+    if (hold) d = await holdLoop(d, aport);
     await d.close();
   } else if (doSw) await stack.swap(newBuild);
 
@@ -158,8 +198,9 @@ try {
   process.exit(process.exitCode ?? 0); // never linger: a stale run's watchdog would act on the next run's device
 }
 
-function writeSummary() {
-  const pass = (r) => r.checks.length && r.checks.every(c => c.ok);
+function writeSummary(final = true) {
+  const pass = (r) => r.checks.length && r.checks.every(c => c.ok !== false);
+  const verdict = (r) => !pass(r) ? 'FAIL' : r.checks.some(c => c.ok === null) ? 'PASS (some checks inconclusive)' : 'PASS';
   const lines = [`# Playtest ${ts}`, '',
     `- Simulator: ${udid || '?'} ${runtime || ''} (${process.env.PLAYTEST_DEVICE_TYPE || 'iPhone 16 Pro'})`,
     `- Lanes: ${lanes.join(', ')}; scenarios: ${picked.join(', ')}; SW update path: ${doSw ? `from ${oldRef}` : 'skipped'}`,
@@ -169,10 +210,10 @@ function writeSummary() {
     `- Simulator crash reports written on the host during the run: ${env.crashes?.length ?? '?'}${env.crashes?.length ? ' (' + env.crashes.join(', ') + ')' : ''}`,
     ...(env.watchdog ? [`- **WATCHDOG TRIPPED, device shut down mid-run:** ${env.watchdog}`] : []), '',
     '| Lane | Scenario | Result | Checks |', '| --- | --- | --- | --- |',
-    ...results.map(r => `| ${r.lane} | ${r.name} | ${pass(r) ? 'PASS' : 'FAIL'} | ${r.checks.filter(c => c.ok).length}/${r.checks.length} |`), ''];
+    ...results.map(r => `| ${r.lane} | ${r.name} | ${verdict(r)} | ${r.checks.filter(c => c.ok).length}/${r.checks.length} |`), ''];
   for (const r of results) {
-    lines.push(`## ${r.lane} / ${r.name}: ${pass(r) ? 'PASS' : 'FAIL'}`, '');
-    for (const c of r.checks) lines.push(`- ${c.ok ? '✅' : '❌'} ${c.what}${c.detail ? ` — \`${c.detail.slice(0, 300).replace(/`/g, "'")}\`` : ''}`);
+    lines.push(`## ${r.lane} / ${r.name}: ${verdict(r)}`, '');
+    for (const c of r.checks) lines.push(`- ${c.ok ? '✅' : c.ok === null ? '⚠️ inconclusive:' : '❌'} ${c.what}${c.detail ? ` — \`${c.detail.slice(0, 300).replace(/`/g, "'")}\`` : ''}`);
     for (const n of r.notes) lines.push(`- note: ${n}`);
     if (r.shots.length) lines.push('', 'Screenshots: ' + r.shots.map(s => `[${path.basename(s)}](${s})`).join(', '));
     if (r.videos.length) lines.push('', 'Video: ' + r.videos.map(s => `[${path.basename(s)}](${s})`).join(', '));

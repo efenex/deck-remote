@@ -127,9 +127,24 @@ operator's phone. Since then:
   device. That boot runs at background priority (`taskpolicy -b`, `renice 15`)
   until the device's CPU stays under 25% for a minute.
 - **Clone per run.** Every run boots `deck-playtest`, an APFS clone of the
-  golden device. The clone has no first-boot indexing and no old PWA or
-  service-worker state. It is reniced, Appium and WebDriverAgent run under
-  `nice 10`, and the clone is replaced by the next run.
+  golden device. The clone has no old PWA or service-worker state, and the
+  golden's one-time data setup is already done.
+- **The clone's boot is still heavy.** It takes about 4–12 minutes and drives
+  the load to about 20–90.
+- **How the boot is throttled.** The device's process tree is reniced until its
+  launchd answers. The lean daemon set is then disabled (`launchctl disable`
+  lasts only for the current boot, so it is reapplied on every boot), and the
+  tree is switched to background QoS. Apps launched later, plus Appium and
+  WebDriverAgent, are only reniced (`nice 10`): iOS kills an app that launches
+  too slowly under background QoS. The next run replaces the clone.
+- **Watchdog.** The device is shut down if the 1-minute load stays above 40 for
+  2 minutes, or if the live server's root takes more than 1 s twice in a row.
+- **Crash reports.** Simulator crash reports (`.ips` with platform 7) written
+  during a run, including ones written up to 60 s after shutdown, are moved
+  into the run's `sim-crash-reports/`.
+- **Iterate on one boot.** Use `scripts/playtest.sh --hold`. Write
+  `[pwa|safari] <scenario…>` or `quit` to `artifacts/playtest/<ts>/hold.cmd`.
+  Scenarios are re-imported for each command.
 - **Shutdown.** There is at most one booted simulator, and `xcrun simctl
   shutdown all` runs on exit even after a failure.
 - **No parallel suites.** Don't start a playtest while `make test` or

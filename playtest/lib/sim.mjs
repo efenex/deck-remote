@@ -101,7 +101,8 @@ function simCpu(udid) {
 // launchd respawns it; other Apple Intelligence / Siri / widget / analysis daemons crash or burn
 // CPU too. Each crash writes ~/Library/Logs/DiagnosticReports/*.ips on the host and macOS shows the
 // operator a crash notice. None of them matter to a web page, so the golden device disables them
-// inside the simulator's own launchd (persisted in the device, inherited by every clone).
+// inside the simulator's own launchd. launchd_sim keeps `disable` in memory only, so this is
+// applied on every boot, as early as the device's launchd answers (bootGently).
 export const LEAN_DISABLE = [
   'com.apple.intelligencetasksd', 'com.apple.intelligenceplatformd', 'com.apple.intelligenceflowd',
   'com.apple.intelligencecontextd', 'com.apple.generativeexperiencesd', 'com.apple.callintelligenced',
@@ -151,9 +152,9 @@ export async function bootGently(udid, log = () => {}) {
   let done = false; st.once('exit', () => { done = true; });
   let leaned = false;
   while (!done) {
-    // renice only until the lean set is in (a throttled launchd answers spawn minutes late, and the
-    // crash-loopers run meanwhile); background QoS after that.
-    deprioritize(udid, true); // background QoS from the first second: a renice-only start peaked at load 86
+    // renice only until the lean set is in, then background QoS: throttling from the first second
+    // stretched boots to 11-12 min (session timeouts); renice-first peaked at load ~86 for ~2 min.
+    deprioritize(udid, leaned);
     // launchd_sim keeps `disable` in memory only (nothing persists into a clone), so cut the
     // crash-looping daemons as soon as the device's launchd answers, not after the boot.
     if (!leaned) { try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'version'], { stdio: 'ignore', timeout: 3000 }); leanDevice(udid, log); leaned = true; } catch {} }
@@ -206,7 +207,9 @@ export async function freshDevice(log) {
   await waitForLoad(log, 'booting the simulator');
   const udid = simctl('clone', golden, DEVICE_NAME).trim();
   await bootGently(udid, log); // background QoS while booting (no load spike)...
-  const n = deprioritize(udid, false); // ...renice only afterwards: iOS kills apps that launch too slowly
+  // Processes started during boot keep background QoS; anything launched later (Safari, the web app,
+  // WDA) is only reniced: iOS kills apps that launch too slowly under background QoS.
+  const n = deprioritize(udid, false);
   log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced (booted at background QoS)`);
   return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, false) };
 }
@@ -347,7 +350,8 @@ export class Driver {
   // Type through the software keyboard into whatever has focus. One key per call: batched keys
   // drop repeated characters ("ee" -> "e") on the simulator keyboard.
   async type(text) {
-    if (!(await this.keyboardShown())) throw new Error('type(): software keyboard is not up');
+    // Do not gate on keyboard detection (it has missed a visible keyboard); callers assert on the
+    // field's value instead.
     await this.native();
     for (const ch of text) { await this.b.execute('mobile: keys', { keys: [ch] }); }
     await sleep(300);
@@ -408,8 +412,8 @@ export async function blinkBox(udid, dir, tag, { scale = 3, within = null, frame
     }
     if (changed) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   }
+  if (x1 < 0) return { none: true, frames: files };
   for (const f of files.slice(1)) fs.rmSync(f, { force: true });
-  if (x1 < 0) return null;
   return { x: x0 / scale, y: y0 / scale, width: (x1 - x0 + 1) / scale, height: (y1 - y0 + 1) / scale, pixels: n, frame: files[0] };
 }
 
