@@ -144,13 +144,21 @@ export function simCrashReports(sinceMs) {
 
 // Boot without a load spike: renice (and for the golden, background-QoS) the device's process tree
 // every second while it boots, so every daemon launchd_sim starts is already low priority.
-export async function bootGently(udid, background = false) {
+export async function bootGently(udid, log = () => {}) {
   const p = spawn('xcrun', ['simctl', 'boot', udid], { stdio: 'ignore' });
   await new Promise(r => p.once('exit', r));
   const st = spawn('xcrun', ['simctl', 'bootstatus', udid, '-b'], { stdio: 'ignore' });
   let done = false; st.once('exit', () => { done = true; });
-  while (!done) { deprioritize(udid, background); await sleep(1000); }
-  deprioritize(udid, background);
+  let leaned = false;
+  while (!done) {
+    deprioritize(udid, true);
+    // launchd_sim keeps `disable` in memory only (nothing persists into a clone), so cut the
+    // crash-looping daemons as soon as the device's launchd answers, not after the boot.
+    if (!leaned) { try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'version'], { stdio: 'ignore', timeout: 3000 }); leanDevice(udid, log); leaned = true; } catch {} }
+    await sleep(1000);
+  }
+  if (!leaned) leanDevice(udid, log);
+  deprioritize(udid, true);
 }
 
 function devices(rt) { return JSON.parse(simctl('list', 'devices', '-j')).devices[rt.identifier] || []; }
@@ -168,7 +176,7 @@ export async function prepareGolden(log, rt = runtimeId()) {
   const t0 = Date.now();
   let trip = '';
   const wd = startWatchdog(log, async (why) => { trip = why; try { simctl('shutdown', dev.udid); } catch {} });
-  await bootGently(dev.udid, true);
+  await bootGently(dev.udid, log);
   const end = Date.now() + 20 * 60000; let calm = 0;
   while (Date.now() < end && calm < 4 && !trip) {
     deprioritize(dev.udid, true);
@@ -195,11 +203,10 @@ export async function freshDevice(log) {
   for (const d of devices(rt).filter(d => d.name === DEVICE_NAME)) { try { simctl('delete', d.udid); } catch {} }
   await waitForLoad(log, 'booting the simulator');
   const udid = simctl('clone', golden, DEVICE_NAME).trim();
-  await bootGently(udid);
-  leanDevice(udid, log); // idempotent; picks up labels added since the golden was made
-  const n = deprioritize(udid, false);
-  log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced`);
-  return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, false) };
+  await bootGently(udid, log);
+  const n = deprioritize(udid, true);
+  log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced + background QoS`);
+  return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, true) };
 }
 
 export function shutdownAll() { try { simctl('shutdown', 'all'); } catch {} }

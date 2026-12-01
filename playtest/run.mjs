@@ -57,7 +57,9 @@ function ctx(laneName, name, d, stack, udid) {
     note: (m) => { r.notes.push(m); log('  note: ' + m); },
   };
 }
+const alive = () => { if (watchdog?.tripped()) throw new Error('watchdog tripped: ' + env.watchdog + ' (device shut down; run aborted)'); };
 async function run(laneName, name, fn, d, stack, udid) {
+  alive();
   await waitForLoad(log, `${laneName}/${name}`); // pause, don't pile on, if the laptop is busy
   log(`== ${laneName} / ${name} (load ${load1().toFixed(0)})`);
   const t = ctx(laneName, name, d, stack, udid);
@@ -74,8 +76,12 @@ const t0 = Date.now();
 const env = { started: new Date().toISOString(), diskBefore: disk() };
 try {
   if (goldenOnly) { await prepareGolden(log); log('golden ready'); process.exit(0); }
-  ({ udid, runtime } = await freshDevice(log));
+  const dev = await freshDevice(log);
+  ({ udid, runtime } = dev);
   watchdog = startWatchdog(log, async (why) => { env.watchdog = why; shutdownAll(); });
+  // keep the whole device tree at background QoS: anything launchd_sim starts later included
+  const keepLow = setInterval(() => { if (!watchdog.tripped()) dev.deprioritize(); }, 15000);
+  process.on('exit', () => clearInterval(keepLow));
   const aport = await freePort();
   stopAppium = await startAppium(aport, path.join(out, 'appium.log'));
   log('appium up on ' + aport);
@@ -83,6 +89,7 @@ try {
   env.initialBuild = stack.sha;
 
   // Safari: load (old) shell; install the PWA from here.
+  alive();
   let d = await session(aport, udid, 'safari');
   await d.b.url(stack.phoneURL);
   await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
@@ -92,6 +99,7 @@ try {
 
   const newBuild = doSw ? stack.buildAt(newRef) : null;
   if (lanes.includes('pwa')) {
+    alive();
     d = await session(aport, udid, 'pwa');
     // The installed app has its own storage (no token): provision it like a paste of the token.
     await d.waitWeb(() => document.readyState === 'complete' ? 1 : null, 'PWA page', 60000);
@@ -114,6 +122,7 @@ try {
   } else if (doSw) await stack.swap(newBuild);
 
   if (lanes.includes('safari')) {
+    alive();
     d = await session(aport, udid, 'safari');
     await d.b.url(stack.origin + '/');
     await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
