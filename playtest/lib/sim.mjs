@@ -203,10 +203,10 @@ export async function freshDevice(log) {
   for (const d of devices(rt).filter(d => d.name === DEVICE_NAME)) { try { simctl('delete', d.udid); } catch {} }
   await waitForLoad(log, 'booting the simulator');
   const udid = simctl('clone', golden, DEVICE_NAME).trim();
-  await bootGently(udid, log);
-  const n = deprioritize(udid, true);
-  log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced + background QoS`);
-  return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, true) };
+  await bootGently(udid, log); // background QoS while booting (no load spike)...
+  const n = deprioritize(udid, false); // ...renice only afterwards: iOS kills apps that launch too slowly
+  log(`booted clone ${DEVICE_NAME} ${udid} on ${rt.name} (${rt.buildversion}); ${n} processes reniced (booted at background QoS)`);
+  return { udid, runtime: `${rt.name} (${rt.buildversion})`, deprioritize: () => deprioritize(udid, false) };
 }
 
 export function shutdownAll() { try { simctl('shutdown', 'all'); } catch {} }
