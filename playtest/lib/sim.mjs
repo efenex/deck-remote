@@ -114,6 +114,11 @@ export const LEAN_DISABLE = [
 ];
 export function leanDevice(udid, log) {
   let n = 0;
+  try {
+    const dis = execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'print-disabled', 'system'], { encoding: 'utf8' });
+    const already = LEAN_DISABLE.filter(l => new RegExp(`"${l.replace(/\./g, '\\.')}" => (true|disabled)`).test(dis)).length;
+    log(`lean device: ${already}/${LEAN_DISABLE.length} already disabled before (re)applying`);
+  } catch {}
   for (const label of LEAN_DISABLE) {
     for (const domain of ['system', 'user/foreground']) {
       try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'disable', `${domain}/${label}`], { stdio: 'ignore' }); n++; } catch {}
@@ -275,6 +280,7 @@ export class Driver {
   async webAsync(fn, ...args) {
     if (!this.webCtx) await this.web(() => 1);
     await this.b.switchContext(this.webCtx);
+    await this.b.setTimeout({ script: 15000 }).catch(() => {});
     try { return await this.b.executeAsync(fn, ...args); } finally { await this.native(); }
   }
 
@@ -321,17 +327,22 @@ export class Driver {
   async tapAt(x, y) { await this.native(); await this.b.execute('mobile: tap', { x: Math.round(x), y: Math.round(y) }); }
   async tap(label, opts) { return this.tapEl(await this.el(label, opts)); }
 
-  // Type through the software keyboard into whatever has focus.
+  // Type through the software keyboard into whatever has focus. One key per call: batched keys
+  // drop repeated characters ("ee" -> "e") on the simulator keyboard.
   async type(text) {
+    if (!(await this.keyboardShown())) throw new Error('type(): software keyboard is not up');
     await this.native();
-    const kb = await this.keyboardShown();
-    if (!kb) throw new Error('type(): software keyboard is not up');
-    const focused = await this.b.$('-ios predicate string:hasKeyboardFocus == 1');
-    if (await focused.isExisting()) await focused.addValue(text);
-    else await this.b.execute('mobile: keys', { keys: [...text] });
+    for (const ch of text) { await this.b.execute('mobile: keys', { keys: [ch] }); }
+    await sleep(300);
   }
 
-  async keyboardShown() { await this.native(); return this.b.isKeyboardShown().catch(() => false); }
+  // The keyboard lives in another process; in the installed web app WDA cannot see it. The page can:
+  // the visual viewport shrinks by the keyboard height.
+  async keyboardShown() {
+    const vv = await this.web(() => ({ vv: visualViewport.height, ih: innerHeight, focus: document.activeElement?.tagName })).catch(() => null);
+    if (vv && vv.ih - vv.vv > 150) return true;
+    await this.native(); return this.b.isKeyboardShown().catch(() => false);
+  }
   async hideKeyboard() {
     await this.native();
     // the input accessory bar's ✓ (Done) is what a user taps in a PWA

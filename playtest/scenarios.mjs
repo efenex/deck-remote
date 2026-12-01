@@ -16,7 +16,15 @@ export async function toDeck(t) {
   await t.d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? document.querySelectorAll('.card').length : null, 'all fixture cards', 30000);
 }
 
+// Bring an element into the middle of the viewport (scrolling is not under test), then tap it natively.
+async function reveal(t, js, arg) {
+  await t.d.web(new Function('arg', `const e = (${js})(arg); if (e) e.scrollIntoView({ block: 'center' }); return !!e;`), arg);
+  await sleep(600);
+}
+const byText = `(txt) => [...document.querySelectorAll('.card, .question-option, button, label')].find(e => e.textContent.trim().startsWith(txt))`;
+
 async function openCard(t, title) {
+  await reveal(t, `(txt) => [...document.querySelectorAll('.card')].find(c => c.textContent.includes(txt))`, title);
   await t.d.tap(title, { type: 'StaticText' });
   await t.d.waitWeb(() => document.querySelector('#composerInput')?.offsetParent ? 1 : null, 'session sheet', 15000);
   await sleep(900); // sheet animation
@@ -79,8 +87,8 @@ export const scenarios = {
   async 'review-two'(t) {
     await toDeck(t); await openCard(t, 'two-question review');
     await t.shot('form');
-    await t.d.tapEl(await t.d.el('Orange', { prefix: true }));
-    await t.d.tapEl(await t.d.el('Roomy', { prefix: true }));
+    for (const opt of ['Orange', 'Roomy']) { await reveal(t, byText, opt); await t.d.tapEl(await t.d.el(opt, { prefix: true })); }
+    t.check('choosing options sent no keys (no accidental Dismiss)', !(await sess(t, 'pt-review')).keys?.length, JSON.stringify((await sess(t, 'pt-review')).keys));
     const submit = await t.d.el('Submit answers', { type: 'Button' });
     const r = await t.d.rect(submit);
     const vis = await t.d.web(() => { const b = [...document.querySelectorAll('button')].find(x => /Submit answers/.test(x.textContent)); const x = b.getBoundingClientRect();

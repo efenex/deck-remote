@@ -17,6 +17,7 @@ const flag = (k) => { const i = argv.indexOf(k); if (i < 0) return false; argv.s
 const lane = opt('--lane', process.env.PLAYTEST_LANE || 'both');
 const oldRef = opt('--old-ref', process.env.PLAYTEST_OLD_REF || '5d480ba');
 const noSw = flag('--no-sw');
+const newRef = opt('--new-ref', process.env.PLAYTEST_NEW_REF || 'WORKTREE');
 const goldenOnly = flag('--golden-only');
 const picked = argv.length ? argv : Object.keys(scenarios);
 for (const n of picked) if (!scenarios[n]) { console.error(`unknown scenario ${n}; known: ${Object.keys(scenarios).join(', ')}`); process.exit(2); }
@@ -78,7 +79,7 @@ try {
   const aport = await freePort();
   stopAppium = await startAppium(aport, path.join(out, 'appium.log'));
   log('appium up on ' + aport);
-  stack = await startStack({ dir: path.join(out, 'stack'), ref: doSw ? oldRef : 'WORKTREE', log });
+  stack = await startStack({ dir: path.join(out, 'stack'), ref: doSw ? oldRef : newRef, log });
   env.initialBuild = stack.sha;
 
   // Safari: load (old) shell; install the PWA from here.
@@ -89,7 +90,7 @@ try {
   if (lanes.includes('pwa')) await run('pwa', 'install', async (t) => { await installPWA(d, t.dir, log); t.check('Add to Home Screen + launch', true); }, d, stack, udid);
   await d.close();
 
-  const newBuild = doSw ? stack.buildAt('WORKTREE') : null;
+  const newBuild = doSw ? stack.buildAt(newRef) : null;
   if (lanes.includes('pwa')) {
     d = await session(aport, udid, 'pwa');
     // The installed app has its own storage (no token): provision it like a paste of the token.
