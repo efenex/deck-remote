@@ -183,6 +183,7 @@ type askPane struct {
 	Options         []string // numbered rows as displayed, trailing " ✔" removed (question pages)
 	Cursor          int      // index in Options of the row with the ❯ cursor, -1 when none
 	Answers         []string // "→ answer" lines (review)
+	DisplayText     string   // exact review or single-page body, including descriptions, bound to the card
 }
 
 // alnumKey folds text to lowercase letters and digits, so markdown the TUI renders (backticks,
@@ -239,23 +240,18 @@ func parseTabRow(line string) (tabs []askTab, ok bool) {
 func parseAskPane(pane string) (askPane, bool) {
 	lines := cleanPaneLines(pane)
 	row := -1
+	ap := askPane{Cursor: -1}
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-claudeMenuMax; i-- {
-		if _, ok := parseTabRow(lines[i]); ok {
-			row = i
+		// Pick the newest header of either kind; an older tab row in the capture
+		// does not turn a single question below it into a tabbed menu.
+		if tabs, ok := parseTabRow(lines[i]); ok {
+			row, ap.Tabs = i, tabs
 			break
 		}
-	}
-	ap := askPane{Cursor: -1}
-	if row >= 0 {
-		ap.Tabs, _ = parseTabRow(lines[row])
-	} else {
-		// No tab row: a single question under its "☐ Header" line.
-		for i := len(lines) - 1; i >= 0 && i >= len(lines)-claudeMenuMax; i-- {
-			if m := claudeMenuHeader.FindStringSubmatch(lines[i]); m != nil {
-				row, ap.Single = i, true
-				ap.Tabs = []askTab{{Header: strings.TrimSpace(m[1])}}
-				break
-			}
+		if m := claudeMenuHeader.FindStringSubmatch(lines[i]); m != nil {
+			row, ap.Single = i, true
+			ap.Tabs = []askTab{{Header: strings.TrimSpace(m[1])}}
+			break
 		}
 	}
 	if row < 0 {
@@ -272,23 +268,34 @@ func parseAskPane(pane string) (askPane, bool) {
 	}
 	review := false
 	for _, l := range body {
-		if !ap.Single && strings.Contains(l, "Review your answers") {
+		if !ap.Single && strings.TrimSpace(l) == "Review your answers" {
 			review = true
 		}
 	}
 	switch {
 	case review:
 		// No footer on the review screen: it ends at "2. Cancel" and must be at the bottom.
-		ready := false
-		for _, l := range body {
-			if strings.Contains(l, "Ready to submit your answers?") {
-				ready = true
+		ready := -1
+		for i, l := range body {
+			if strings.TrimSpace(l) == "Ready to submit your answers?" {
+				ready = i
 			}
 		}
-		if !ready || len(body) > claudeMenuMax || !lastRowsInclude(body, "Submit answers") {
+		if ready < 0 || ready+2 >= len(body) || !liveMenuTail(body[ready+3:]) {
+			return askPane{}, false
+		}
+		choices := body[ready+1 : ready+3]
+		for i, want := range []string{"1. Submit answers", "2. Cancel"} {
+			row := strings.TrimSpace(choices[i])
+			if strings.TrimSpace(strings.TrimPrefix(row, "❯")) != want {
+				return askPane{}, false
+			}
+		}
+		if !claudeMenuSelected.MatchString(strings.Join(choices, "\n")) {
 			return askPane{}, false
 		}
 		ap.Review = true
+		ap.DisplayText = strings.TrimSpace(strings.Join(body[:ready], "\n"))
 		inAnswers, inQuestion := false, false
 		for _, l := range body {
 			switch {
@@ -307,7 +314,7 @@ func parseAskPane(pane string) (askPane, bool) {
 			}
 		}
 		return ap, true
-	case footer < 0 || footer < len(body)-claudeMenuTail:
+	case footer < 0 || !liveMenuTail(body[footer+1:]):
 		return askPane{}, false
 	}
 	var text []string
@@ -345,6 +352,9 @@ func parseAskPane(pane string) (askPane, bool) {
 		}
 	}
 	ap.Question = strings.Join(text, " ")
+	if ap.Single && !ap.MultiSelect {
+		ap.DisplayText = strings.Join(body[:footer], "\n")
+	}
 	if ap.MultiSelect {
 		ap.Editing = ap.Cursor == len(ap.Checked)-1
 	}
@@ -356,13 +366,20 @@ func (ap askPane) state() string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
-func lastRowsInclude(body []string, s string) bool {
-	for i := len(body) - 1; i >= 0 && i >= len(body)-6; i-- {
-		if strings.Contains(body[i], s) {
-			return true
+// Captures include scrollback. A recent menu immediately above an idle prompt
+// is not live; allow only known TUI chrome after its footer/Cancel row.
+var askStatusLine = regexp.MustCompile(`^(?:[─━]{6,}.*|⏵⏵ .*|\d+ background tasks?\b.*|\? for shortcuts.*)$`)
+
+func liveMenuTail(tail []string) bool {
+	if len(tail) >= claudeMenuTail {
+		return false
+	}
+	for _, l := range tail {
+		if !askStatusLine.MatchString(strings.TrimSpace(l)) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // headersMatch: the tab row is this transcript question set, in order.
@@ -417,20 +434,38 @@ func (ap askPane) optionsMatch(q askQuestion) bool {
 	return true
 }
 
+// Single-select answers arrive as labels, not row indices. Never resolve a
+// duplicate to the first row when the operator might have tapped the second.
+func distinctOptionLabels(options []attentionOption) bool {
+	seen := make(map[string]bool, len(options))
+	for _, o := range options {
+		if o.Label == "" || o.Label != strings.TrimSpace(o.Label) || seen[o.Label] {
+			return false
+		}
+		seen[o.Label] = true
+	}
+	return true
+}
+
 // --- the card ----------------------------------------------------------------------------------
 
 // askMenuInfo builds the answerable card for a live tabbed menu, or ok=false when the pane and
 // transcript do not describe the same menu (the caller falls back to the read-only pane view).
 func askMenuInfo(pane string, ask pendingAsk) (attentionInfo, bool) {
 	ap, ok := parseAskPane(pane)
-	if !ok || !ap.headersMatch(ask) {
+	if !ok || !ap.headersMatch(ask) || (ap.Single && (ap.focus(ask) != 0 || !ap.optionsMatch(ask.Questions[0]))) {
 		return attentionInfo{}, false
 	}
 	info := attentionInfo{Pending: true, Kind: "question", ID: "claude-askq-" + ask.ToolUseID}
+	if ap.Review {
+		return reviewInfo(ap, info.ID), true
+	}
 	answerable, reason := true, ""
 	var text []string
 	for i, q := range ask.Questions {
 		switch {
+		case !q.MultiSelect && !distinctOptionLabels(q.Options):
+			answerable, reason = false, "These rows cannot be distinguished by label; answer in the terminal or dismiss."
 		case len(q.Options) < 1 || len(q.Options)+1 > 9:
 			answerable, reason = false, "This menu has too many rows for a key press; answer it in the terminal." // key semantics unverified
 		}
@@ -444,11 +479,25 @@ func askMenuInfo(pane string, ask pendingAsk) (attentionInfo, bool) {
 	}
 	info.Text = strings.Join(text, "\n")
 	if answerable {
-		info.Actions = []string{"answer"}
+		info.Actions = []string{"answer", "dismiss"}
 	} else {
+		info.Actions = []string{"dismiss"}
 		info.ReadOnly, info.ReadOnlyReason = true, reason
 	}
 	return info, true
+}
+
+// A fresh phone can finish a walk without reconstructing the original form:
+// display the terminal's review verbatim and bind Submit to that exact snapshot.
+func reviewInfo(ap askPane, id string) attentionInfo {
+	info := attentionInfo{Pending: true, Kind: "question", ID: id, MenuState: ap.state(), Text: ap.DisplayText}
+	if len(ap.Answers) == len(ap.Tabs) && answeredBefore(ap, len(ap.Tabs)) {
+		info.Actions = []string{"submit", "dismiss"}
+	} else {
+		info.ReadOnly, info.ReadOnlyReason = true, "The review is incomplete; finish it in the terminal or dismiss it."
+		info.Actions = []string{"dismiss"}
+	}
+	return info
 }
 
 // --- answering ---------------------------------------------------------------------------------
@@ -577,7 +626,7 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 		}
 		ap, ok := parseAskPane(pane)
 		if !ok {
-			if goneOK {
+			if goneOK && menuExitVisible(pane) {
 				return true, nil
 			}
 			continue
@@ -590,6 +639,37 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 		}
 	}
 	return false, nil
+}
+
+var askReturnedPrompt = regexp.MustCompile(`^[\s│]*[❯>]\s*[│]?\s*$`)
+
+// A parser miss alone isn't a closed menu: an empty redraw or new footer /
+// status row could hide a still-live question. Require the returning prompt,
+// answered-tool acknowledgement, or fresh working indicator instead.
+func menuExitVisible(pane string) bool {
+	lines := cleanPaneLines(pane)
+	working := false
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-claudeMenuMax; i-- {
+		line := strings.TrimSpace(lines[i])
+		if claudeMenuFooter.MatchString(line) || claudeMenuHeader.MatchString(line) || askTabRow.MatchString(line) || line == "Review your answers" || claudeMenuSelected.MatchString(line) {
+			return false
+		}
+		if askReturnedPrompt.MatchString(line) || strings.HasPrefix(line, "⏺ User answered Claude's questions:") {
+			return true
+		}
+		if i >= len(lines)-liveTailLines && (spinnerLineRe.MatchString(line) || strings.Contains(strings.ToLower(line), "esc to interrupt")) {
+			working = true
+		}
+	}
+	return working
+}
+
+func (io askIO) waitClosed(ctx context.Context, ask pendingAsk) (bool, error) {
+	closed, err := io.until(ctx, ask, true, func(askPane) bool { return false })
+	if !closed && err == nil {
+		err = fmt.Errorf("the key was sent but the menu is still open; check the current menu")
+	}
+	return closed, err
 }
 
 // answerAsk walks the menu: back to the first tab, per question (re-verify, press, wait for the
@@ -696,7 +776,7 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 		done = i + 1
 		if ap.Single { // no review screen: the press submitted it
 			io.report("submitting", n, n)
-			cleared, err = io.until(ctx, ask, true, func(askPane) bool { return false })
+			cleared, err = io.waitClosed(ctx, ask)
 			return done, cleared, err
 		}
 		ok, err := io.until(ctx, ask, false, func(p askPane) bool {
@@ -734,7 +814,7 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 	if err := io.text(ctx, "1"); err != nil {
 		return done, false, err
 	}
-	cleared, err = io.until(ctx, ask, true, func(askPane) bool { return false })
+	cleared, err = io.waitClosed(ctx, ask)
 	return done, cleared, err
 }
 

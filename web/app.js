@@ -2120,10 +2120,11 @@
     const was = document.documentElement.classList.contains('kb');
     document.documentElement.classList.toggle('kb', kb);
     if (!sheet) return;
-    // top is clamped at 0: iOS pans the layout viewport to reveal the focused
-    // input and can report a negative offsetTop, which would slide the sheet
-    // header above the screen.
-    sheet.style.top = kb ? Math.max(0, vv.offsetTop) + 'px' : '';
+    // Keyboard-up .sheet is document-positioned, not a separately panned
+    // fixed layer. Seed it at pageTop; subsequent pans start from the actual
+    // position rather than moving the focused field away and back every time.
+    if (!kb) sheet.style.top = '';
+    else if (!sheet.style.top) sheet.style.top = Math.max(0, vv.pageTop ?? vv.offsetTop) + 'px';
     sheet.style.height = kb ? Math.max(0, vv.height) + 'px' : '';
     sheet.style.bottom = kb ? 'auto' : '';
     // The inline top above is only right while iOS's pan and the last
@@ -2147,19 +2148,13 @@
   }
   // iOS pans/resizes in stages and does not always fire a final visualViewport
   // event once the keyboard has settled, so re-derive the geometry a few times
-  // after every trigger, then re-seat the caret (WebKit draws it from its own
-  // geometry; after a late pan it sat one line below the text).
+  // after every trigger. Leave the native selection (including its direction
+  // and any active IME composition) alone while adjusting the sheet.
   let settleTimers = [];
   function settleViewport() {
     applyViewport();
     settleTimers.forEach(clearTimeout);
-    settleTimers = [100, 300, 600].map((ms) => setTimeout(() => {
-      applyViewport();
-      const ta = document.activeElement;
-      if (ms === 600 && ta && ta.id === 'composerInput' && document.documentElement.classList.contains('kb')) {
-        try { ta.setSelectionRange(ta.selectionStart, ta.selectionEnd); } catch (e) { /* not a text field */ }
-      }
-    }, ms));
+    settleTimers = [100, 300, 600].map(ms => setTimeout(applyViewport, ms));
   }
   document.addEventListener('focusout', () => setTimeout(applyViewport, 0));
   document.addEventListener('focusin', settleViewport);
@@ -2453,8 +2448,10 @@
     function updateComposer() {
       const busy = photos.preparing || photos.sending;
       ta.readOnly = photos.sending;
-      slashBtn.disabled = ta.disabled || busy || !structuredAsk || photos.items.length > 0;
-      send.disabled = ta.disabled || busy || (!photos.items.length && (!structuredAsk || !ta.value.trim()));
+      // Drafting is safe during a dialog. Sending text/photos into its pane isn't.
+      const inMenu = !!approveMount.querySelector('.approve-card');
+      slashBtn.disabled = ta.disabled || inMenu || busy || !structuredAsk || photos.items.length > 0;
+      send.disabled = ta.disabled || inMenu || busy || (!photos.items.length && (!structuredAsk || !ta.value.trim()));
       photoButtons.forEach(b => { b.disabled = ta.disabled || busy; });
       preview.querySelectorAll('button').forEach(b => { b.disabled = ta.disabled || busy; });
       send.classList.toggle('busy', photos.sending);
@@ -2629,7 +2626,7 @@
     if (!pop) return;
     const v = ta.value;
     // Only a single leading-slash token (no space yet) triggers suggestions.
-    if (v[0] !== '/' || /\s/.test(v)) { hideSlashPop(); return; }
+    if (v[0] !== '/' || /\s/.test(v) || $('#approveMount .approve-card')) { hideSlashPop(); return; }
     const q = v.toLowerCase();
     const session = state.sessions.get(id);
     const advertised = session && session.capabilities && session.capabilities.slashCommands;
@@ -3238,7 +3235,8 @@
     const bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent' };
     conv.push(bubble);
     // Non-blocking pending state shown immediately.
-    state.pending.set(id, { ctx: slash ? text : 'thinking' });
+    const pending = { ctx: slash ? text : 'thinking' };
+    state.pending.set(id, pending);
     renderConvo(id, { stick: true }); // own send: show it
     renderDeck();
 
@@ -3246,10 +3244,9 @@
       const path = slash ? '/api/rc/slash' : '/api/rc/ask';
       const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto' });
       if (r && r.requestId) {
-        // tag the pending row so the matching reply event resolves it
-        const pend = state.pending.get(id) || {};
-        pend.requestId = r.requestId;
-        state.pending.set(id, pend);
+        // SSE can settle a fast follow-up before its HTTP receipt. Tag only
+        // this send; never recreate a finished spinner or tag a newer turn.
+        pending.requestId = r.requestId;
         if (!bubble.requestId) bubble.requestId = r.requestId;
       }
     } catch (e) {
@@ -3342,11 +3339,14 @@
     if (!mount || state.openSheetId !== s.id) return;
 
     const btn = $('#sheetCheckPerm');
-    if (btn && btn.disabled) return;
+    if (btn?.disabled && !refreshSnapshot) return;
+    // A post-send refresh supersedes a poll that started before the response.
+    const read = mount.attnRead = (mount.attnRead || 0) + 1;
+    const current = () => $('#approveMount') === mount && state.openSheetId === s.id && mount.attnRead === read;
     if (btn) { btn.classList.add('busy'); btn.disabled = true; }
     try {
       const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(s.id));
-      if (state.openSheetId !== s.id) return;
+      if (!current()) return;
       if (r && r.pending) {
         s.needsAttention = true;
         s.attentionKind = r.kind;
@@ -3355,7 +3355,11 @@
         // An explicit check or a refused send takes the pane's current menu snapshot, so a stale-card
         // refusal is answered by sending again, not by closing and reopening the sheet.
         const docked = mount.querySelector('.approve-card');
-        if (docked && docked.dataset.attnId === r.id) {
+        // A request can keep its ID while switching from questions to review,
+        // or from pane-only fallback to an answerable form. Don't keep an obsolete UI.
+        if (docked?.classList.contains('sending') && !refreshSnapshot) return;
+        if (docked && docked.dataset.attnId === r.id &&
+            (r.kind !== 'question' || docked.dataset.view === questionView(r))) {
           const fresh = (userInitiated || refreshSnapshot) && docked.attnInfo;
           if (fresh) docked.attnInfo.menuState = r.menuState;
           renderDeck(); return !!fresh;
@@ -3374,12 +3378,12 @@
       }
       renderDeck();
     } catch (e) {
-      if (state.openSheetId !== s.id) return;
+      if (!current()) return;
       if (!mount.querySelector('.approve-card')) mount.innerHTML = '';
       mount.appendChild(approveNote('Couldn\'t check attention: ' + e.message));
       if (userInitiated) toast('Attention refresh failed', e.message);
     } finally {
-      if (btn) { btn.classList.remove('busy'); btn.disabled = false; }
+      if (btn && mount.attnRead === read) { btn.classList.remove('busy'); btn.disabled = false; }
       syncComposerLock();
     }
   }
@@ -3390,29 +3394,12 @@
     return n;
   }
 
-  // While a request is docked the composer is locked: typed text would land in
-  // the live dialog, not the composer.
+  // Never disable editing for a menu. Keep the draft and existing capabilities;
+  // updateSend gates delivery until a fresh attention read clears the dialog.
   function syncComposerLock() {
     const ta = $('#composerInput');
-    const mount = $('#approveMount');
-    if (!ta) return;
-    const locked = !!(mount && mount.querySelector('.approve-card'));
-    const send = ta.parentElement && ta.parentElement.querySelector('.send-btn');
-    if (send) send.disabled = locked || !ta.value.trim();
-    const slash = ta.parentElement && ta.parentElement.querySelector('.slash-btn');
-    if (locked && !ta.dataset.lockPlaceholder) {
-      ta.dataset.lockPlaceholder = ta.placeholder;
-      ta.dataset.lockDisabled = ta.disabled ? '1' : '';
-      ta.placeholder = 'Answer the request above first';
-      ta.disabled = true;
-    } else if (!locked && ta.dataset.lockPlaceholder) {
-      ta.placeholder = ta.dataset.lockPlaceholder;
-      ta.disabled = ta.dataset.lockDisabled === '1';
-      delete ta.dataset.lockPlaceholder;
-      delete ta.dataset.lockDisabled;
-    }
-    if (slash) slash.disabled = ta.disabled;
-    if (ta.parentElement && ta.parentElement.updateSend) ta.parentElement.updateSend();
+    if ($('#approveMount .approve-card')) hideSlashPop();
+    ta?.parentElement?.updateSend?.();
   }
 
   // "Bash command" / "git push origin main": the dialog's first two lines, as
@@ -3487,8 +3474,22 @@
       rest.forEach((a) => more.appendChild(button(a)));
       actions.appendChild(more);
     }
-    if (!acts.length) actions.appendChild(approveNote('This live dialog is not unambiguous enough for remote approval. Use the terminal.'));
+    if (!acts.includes('decline')) actions.appendChild(terminalAnswerLink());
     syncComposerLock();
+  }
+
+  function terminalAnswerLink() {
+    // Reuse the header's session- and profile-checked, same-window destination.
+    const href = $('.sheet-term')?.getAttribute('href');
+    if (!href) return approveNote('Answer in this session’s host terminal (phone terminal unavailable for this profile).');
+    const link = el('a', 'menu-terminal', 'Answer in terminal');
+    link.href = href;
+    return link;
+  }
+
+  function questionView(info) {
+    const review = info.actions?.includes('submit');
+    return JSON.stringify([!!info.readOnly, info.readOnlyReason, info.questions, info.actions, review && info.text, review && info.menuState]);
   }
 
   function renderQuestionPanel(s, info) {
@@ -3496,13 +3497,43 @@
     if (!mount) return;
     const wrap = el('div', 'approve-card question-card');
     wrap.dataset.attnId = info.id || '';
-    if (info.readOnly) { renderQuestionReadOnly(s, info, wrap, mount); return; }
-    wrap.attnInfo = info; // checkAttention refreshes info.menuState on the kept form
-    wrap.innerHTML = '<div class="approve-head"><span class="dot"></span> ' + esc(s.tool === 'codex' ? 'Codex' : s.tool === 'claude' ? 'Claude' : 'Agent') + ' needs input' + ((info.questions || []).length > 1 ? ' · ' + info.questions.length + ' questions' : '') + '</div><div class="approve-body"><form id="questionForm"></form><div class="approve-foot" id="approveFoot">Answers are sent only while this exact request is still live.</div></div>';
+    wrap.dataset.view = questionView(info);
+    wrap.attnInfo = info; // refresh the snapshot only while keeping exactly this form
+    const actions = info.actions || [];
+    const review = actions.includes('submit');
+    const direct = s.tool === 'claude' && info.questions?.length === 1 && !info.questions[0].multiSelect;
+    const title = review ? 'Review your answers' : info.readOnly ? 'Waiting for your choice' :
+      (s.tool === 'codex' ? 'Codex' : s.tool === 'claude' ? 'Claude' : 'Agent') + ' needs input' + (info.questions?.length > 1 ? ' · ' + info.questions.length + ' questions' : '');
+    wrap.innerHTML = '<div class="approve-head"><span class="dot"></span>' + esc(title) + '</div>' +
+      '<div class="approve-body"><form id="questionForm"></form><div class="approve-foot" id="approveFoot"></div></div><div class="menu-actions"></div>';
     mount.innerHTML = '';
     mount.appendChild(wrap);
     syncComposerLock();
     const form = $('#questionForm', wrap);
+    const bar = $('.menu-actions', wrap);
+    const foot = $('#approveFoot', wrap);
+    if (actions.includes('dismiss')) {
+      const dismiss = el('button', 'attention-action', 'Dismiss (Esc)');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => respondAttention(s, info, 'dismiss', []));
+      bar.appendChild(dismiss);
+    } else bar.appendChild(terminalAnswerLink());
+    if (review || info.readOnly) {
+      if (review) {
+        form.appendChild(el('pre', 'perm-text', info.text));
+        const submit = el('button', 'question-submit', 'Submit answers');
+        submit.type = 'button';
+        submit.addEventListener('click', () => respondAttention(s, info, 'submit', []));
+        bar.appendChild(submit);
+        foot.textContent = 'Check the answers above before submitting.';
+      } else {
+        renderQuestionReadOnly(info, form);
+        foot.textContent = info.readOnlyReason || 'These choices could not be verified. Answer in the terminal or draft a message below.';
+        if (actions.includes('dismiss')) bar.appendChild(terminalAnswerLink());
+      }
+      return;
+    }
+    foot.textContent = direct ? 'Tap a choice to send it, or enter your own answer.' : 'Answers are sent only while this exact request is still live.';
     const fields = [];
     (info.questions || []).forEach((q) => {
       const field = el('fieldset', 'question-field');
@@ -3512,11 +3543,16 @@
       if (q.multiSelect) field.appendChild(el('div', 'approve-foot', 'Select one or more choices.'));
       const inputs = [];
       (q.options || []).forEach((opt, i) => {
-        const label = el('label', 'question-option' + (/\((rec\.?|recommended)\)/i.test(opt.label) ? ' rec' : ''));
-        const input = document.createElement('input');
-        input.type = q.multiSelect ? 'checkbox' : 'radio'; input.name = q.id; input.value = opt.label; input.required = !q.multiSelect;
-        inputs.push(input);
-        label.appendChild(input);
+        const label = el(direct ? 'button' : 'label', 'question-option' + (/\((rec\.?|recommended)\)/i.test(opt.label) ? ' rec' : ''));
+        if (direct) {
+          label.type = 'button';
+          label.addEventListener('click', () => respondAttention(s, info, 'answer', [{ id: q.id, answer: opt.label }]));
+        } else {
+          const input = document.createElement('input');
+          input.type = q.multiSelect ? 'checkbox' : 'radio'; input.name = q.id; input.value = opt.label; input.required = !q.multiSelect;
+          inputs.push(input);
+          label.appendChild(input);
+        }
         const copy = el('span');
         copy.innerHTML = '<b>' + esc(opt.label) + '</b>' + (opt.description ? '<small>' + esc(opt.description) + '</small>' : '');
         label.appendChild(copy); field.appendChild(label);
@@ -3538,8 +3574,10 @@
       form.appendChild(field);
       fields.push({ q, inputs, radio, text });
     });
-    const submit = el('button', 'question-submit', 'Submit answers');
-    submit.type = 'submit'; form.appendChild(submit);
+    // Native form association preserves validation/keyboard submit; keep the
+    // button outside the scrollable choices so it is reachable on the phone.
+    const submit = el('button', 'question-submit', direct ? 'Send other answer' : 'Submit answers');
+    submit.type = 'submit'; submit.setAttribute('form', form.id); bar.appendChild(submit);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const answers = [];
@@ -3566,32 +3604,21 @@
         }
         answers.push({ id: q.id, answer });
       }
-      submit.disabled = true;
       respondAttention(s, info, 'answer', answers);
     });
   }
 
-  // A question menu the agent is parked on (Claude AskUserQuestion): shown so
-  // the session does not read as idle, answered in the terminal.
-  function renderQuestionReadOnly(s, info, wrap, mount) {
-    wrap.innerHTML = '<div class="approve-head"><span class="dot"></span> Waiting for your choice</div><div class="approve-body"><div id="roQuestions"></div><div class="approve-foot" id="roReason"></div></div>';
-    mount.innerHTML = '';
-    mount.appendChild(wrap);
-    $('#roReason', wrap).textContent = info.readOnlyReason || 'Answer it in the terminal; it cannot be answered from here.';
-    const box = $('#roQuestions', wrap);
+  // Unsupported pane: present a list, not inert cards that look tappable.
+  function renderQuestionReadOnly(info, box) {
     (info.questions || []).forEach((q) => {
       const field = el('fieldset', 'question-field');
       field.appendChild(el('legend', null, q.header || 'Question'));
       field.appendChild(el('div', 'question-text', q.question || ''));
-      (q.options || []).forEach((opt, i) => {
-        const row = el('div', 'question-option');
-        const copy = el('span');
-        copy.innerHTML = '<b>' + (i + 1) + '. ' + esc(opt.label) + '</b>' + (opt.description ? '<small>' + esc(opt.description) + '</small>' : '');
-        row.appendChild(copy); field.appendChild(row);
-      });
+      const list = el('ol');
+      (q.options || []).forEach((opt) => list.appendChild(el('li', '', opt.label + (opt.description ? ' — ' + opt.description : ''))));
+      field.appendChild(list);
       box.appendChild(field);
     });
-    syncComposerLock();
   }
 
   function wireHoldAction(button, action) {
@@ -3620,6 +3647,8 @@
   }
 
   function attnSendTick() {
+    const card = $('#approveMount .approve-card');
+    if (!card || attnSend.key !== state.openSheetId + '|' + card.dataset.attnId) return;
     const sec = Math.floor((Date.now() - attnSend.t0) / 1000);
     attnFoot(attnSend.label + (sec >= 2 ? ' ' + sec + ' s' : ''));
   }
@@ -3632,6 +3661,9 @@
   }
 
   async function respondAttention(s, info, action, answers) {
+    const card = $('#approveMount .approve-card');
+    const current = () => state.openSheetId === s.id && $('#approveMount .approve-card') === card;
+    if (attnSend.key) { toast('Please wait', 'Another menu response is still being checked.'); return; }
     attnSend.key = s.id + '|' + info.id;
     attnSend.t0 = Date.now();
     attnSend.label = action === 'answer' ? 'Sending your answers…' : 'Sending…';
@@ -3644,17 +3676,27 @@
         sessionId: s.id, profile: CURRENT_PROFILE, attentionId: info.id, menuState: info.menuState, action, answers: answers || [],
       }, false, action === 'answer' ? DeckNetwork.answerBudget((info.questions || []).length) : undefined);
       if (r && r.responded) {
-        s.needsAttention = false;
-        const mount = $('#approveMount'); if (mount) mount.innerHTML = '';
-        syncComposerLock();
+        if (current()) {
+          if (r.cleared) {
+            s.needsAttention = false;
+            $('#approveMount').innerHTML = '';
+            syncComposerLock();
+            // Supersede any pre-response poll and surface a following dialog.
+            await checkAttention(s, false, true);
+          } else {
+            attnLock(false);
+            await checkAttention(s, false, true);
+          }
+        }
         const secs = ((Date.now() - attnSend.t0) / 1000).toFixed(1);
-        ensureConvo(s.id).push({ role: 'note', content: (action === 'answer' ? '✓ answers submitted' : '✓ response sent') + ' · ' + secs + ' s' + (r.cleared ? '' : ' · confirming…'), ts: Date.now() / 1000 });
+        const label = !r.cleared ? 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
+          ['answer', 'submit'].includes(action) ? '✓ answers submitted' : '✓ response sent';
+        ensureConvo(s.id).push({ role: 'note', content: label + ' · ' + secs + ' s', ts: Date.now() / 1000 });
         renderConvo(s.id); renderDeck();
       }
     } catch (e) {
       const msg = e.status === 403 ? e.message : DeckThread.answerFailureLabel(e);
-      attnLock(false);
-      attnFoot(msg, true);
+      if (current()) { attnLock(false); attnFoot(msg, true); }
       if (e.status === 403) toast('Not sent', e.message);
       else {
         ensureConvo(s.id).push({ role: 'error', content: /^Not sent/.test(msg) ? 'Answer ' + msg.charAt(0).toLowerCase() + msg.slice(1) : msg, ts: Date.now() / 1000 });

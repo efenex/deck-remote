@@ -366,8 +366,8 @@ test('a failed photo bubble cannot retry as a text-only message', () => {
 
 test('answerFailureLabel says how far a multi-question submit got, never "Not sent" for a partial one', () => {
   const partial = answerFailureLabel({ status: 409, message: '3 of 4 answers are entered: x', data: { done: 3, total: 4 } });
-  assert.strictEqual(partial, '3 of 4 answers sent; tap Submit answers to finish.');
-  assert.match(answerFailureLabel({ status: 409, message: 'x', data: { done: 4, total: 4 } }), /All 4 answers are entered but not submitted/);
+  assert.strictEqual(partial, '3 of 4 answers entered. Check the current menu before continuing.');
+  assert.match(answerFailureLabel({ status: 409, message: 'x', data: { done: 4, total: 4 } }), /All 4 answers are entered; submission is not confirmed/);
   const mismatch = answerFailureLabel({ status: 409, message: '4 of 4 answers are entered: review shows "Beta 1" for question 1, not the answer sent; not submitted', data: { done: 4, total: 4 } });
   assert.match(mismatch, /nothing was submitted/);
   assert.doesNotMatch(mismatch, /tap Submit answers to finish/);

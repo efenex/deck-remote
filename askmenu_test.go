@@ -57,7 +57,7 @@ func TestTabbedMenuCardFromFixtures(t *testing.T) {
 		t.Errorf("options = %q", ap.Options)
 	}
 	info, ok := askMenuInfo(pane, ask)
-	if !ok || !info.Pending || info.Kind != "question" || info.ReadOnly || strings.Join(info.Actions, ",") != "answer" {
+	if !ok || !info.Pending || info.Kind != "question" || info.ReadOnly || strings.Join(info.Actions, ",") != "answer,dismiss" {
 		t.Fatalf("card = %+v ok=%v", info, ok)
 	}
 	if info.ID != "claude-askq-toolu_018wyfyM59T6cyD6GSftuUeb" || len(info.Questions) != 3 {
@@ -552,7 +552,7 @@ func TestChangedMenuRefused(t *testing.T) {
 		if _, _, err := answerAsk(context.Background(), s.io(), m, picks); err == nil || len(s.keys) != 0 {
 			t.Errorf("err=%v keys=%q", err, s.keys)
 		}
-		if info, ok := askMenuInfo(askFixturePane(t), m); !ok || info.ReadOnly || len(info.Actions) != 1 {
+		if info, ok := askMenuInfo(askFixturePane(t), m); !ok || info.ReadOnly || strings.Join(info.Actions, ",") != "answer,dismiss" {
 			t.Errorf("a multiSelect menu must be answerable: %+v", info)
 		}
 	})

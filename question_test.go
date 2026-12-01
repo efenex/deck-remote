@@ -35,11 +35,11 @@ func TestClaudeQuestionMenuDetected(t *testing.T) {
 	if q.Header != "Plan" || !strings.Contains(q.Question, "Which do I follow?") {
 		t.Errorf("header/question = %q / %q", q.Header, q.Question)
 	}
-	if len(q.Options) != 5 || q.Options[0].Label != "Relayed plan (Recommended)" || !strings.Contains(q.Options[0].Description, "fresh context") {
+	if len(q.Options) != 3 || q.Options[0].Label != "Relayed plan (Recommended)" || !strings.Contains(q.Options[0].Description, "fresh context") {
 		t.Errorf("options = %+v", q.Options)
 	}
-	if len(info.Actions) != 0 {
-		t.Errorf("a menu is read-only here, got actions %v", info.Actions)
+	if info.ReadOnly || strings.Join(info.Actions, ",") != "answer,dismiss" || info.MenuState == "" {
+		t.Errorf("no answer or escape on the pane-only menu: %+v", info)
 	}
 }
 
@@ -138,26 +138,103 @@ esac`)
 	}
 }
 
-// A single-question menu stays read-only: "answer" against it is refused before any key (the
-// bogus agent-deck binary would fail loudly with a different error if a key were attempted).
-func TestSingleQuestionMenuNotAnswerable(t *testing.T) {
-	menu := filepath.Join(t.TempDir(), "menu.txt")
-	if err := os.WriteFile(menu, []byte(menuFixture(t)), 0o644); err != nil {
-		t.Fatal(err)
+// No transcript, no real pane. Verify the adapter down through the actual
+// agent-deck argv boundary; the fixture records the key and closes the menu.
+func TestPaneOnlyMenuActions(t *testing.T) {
+	ctx := context.Background()
+	menu := filepath.Join(t.TempDir(), "pane")
+	t.Setenv("FAKE_ADECK_PANE", menu)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	bin, log := fakeAdeckBinary(t)
+	s := testServer(t, config{bin: bin, tmuxBin: "/nonexistent", homeDir: t.TempDir()})
+	se := sessionInfo{ID: "m1", Title: "menu", Tool: "claude"}
+	s.lists.m["default"] = listCacheEntry{sessions: []sessionInfo{se}, at: time.Now().Add(time.Hour)}
+	a := claudeAdapter{s}
+	review := claudeFixture(t, "askq-multi-review.txt")
+	for _, tc := range []struct{ name, pane, action, want string }{
+		{"single answer", menuFixture(t), "answer", "--text 3"},
+		{"escape without transcript", askFixturePane(t), "dismiss", "--named-key Escape"},
+		{"finish two questions without transcript", review, "submit", "--text 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mustWrite(t, menu, tc.pane)
+			mustWrite(t, log, "")
+			info, _ := a.Attention(ctx, se, tc.pane, true)
+			req := attentionResponseRequest{AttentionID: info.ID, Action: tc.action, MenuState: info.MenuState}
+			if tc.action == "answer" {
+				req.Answers = []attentionAnswer{{ID: "q0", Answer: "Remaining work only"}}
+			}
+			if tc.action == "submit" && !strings.Contains(info.Text, "→") {
+				t.Fatal("operator cannot see the choices they would submit")
+			}
+			bad := req
+			bad.MenuState = "stale"
+			if _, err := a.RespondAttention(ctx, se, bad); err == nil || mustRead(t, log) != "" {
+				t.Fatal("stale snapshot reached the pane")
+			}
+			result, err := a.RespondAttention(ctx, se, req)
+			if err != nil || !result.Cleared || !result.Responded {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			keys := strings.TrimSpace(mustRead(t, log))
+			if !strings.Contains(keys, tc.want) || strings.Contains(keys, "\n") {
+				t.Fatalf("wrong or extra keys: %q", keys)
+			}
+			if _, err := a.RespondAttention(ctx, se, req); err == nil || strings.TrimSpace(mustRead(t, log)) != keys {
+				t.Fatal("replay sent a key to the next prompt")
+			}
+		})
 	}
-	bin, _ := fakeTmux(t, `case "$*" in
-  *list-panes*) echo menu-sess;;
-  *capture-pane*) cat `+menu+`;;
-  *) exit 1;;
-esac`)
-	s := testServer(t, config{token: "tok", tmuxBin: bin, bin: "/nonexistent"})
-	se := sessionInfo{ID: "m1", Title: "menu", Tool: "claude", TmuxSession: "menu-sess"}
-	s.lists.mu.Lock()
-	s.lists.m["default"] = listCacheEntry{sessions: []sessionInfo{se}, at: time.Now()}
-	s.lists.mu.Unlock()
-	info, _ := claudeAdapter{s}.Attention(context.Background(), se, menuFixture(t), true)
-	_, err := claudeAdapter{s}.RespondAttention(context.Background(), se, attentionResponseRequest{AttentionID: info.ID, Action: "answer"})
-	if err == nil || !strings.Contains(err.Error(), "terminal") {
-		t.Errorf("answer on a read-only menu = %v", err)
+}
+
+func TestPaneOnlyMenuRejectsScrollbackAndBadRows(t *testing.T) {
+	pane := menuFixture(t)
+	if info, _ := claudeQuestionInfo(pane + idlePrompt); info.Pending {
+		t.Fatal("stale menu above prompt is still actionable")
+	}
+	for _, bad := range []string{
+		strings.Replace(pane, "3. Remaining", "7. Remaining", 1),
+		strings.Replace(pane, "Type something.", "Something unknown", 1),
+		strings.Replace(pane, "Remaining work only", "Branch, then rest here", 1),
+	} {
+		if info, _ := claudeQuestionInfo(bad); !info.ReadOnly {
+			t.Fatal("guessed at malformed rows")
+		}
+	}
+	if ap, ok := parseAskPane(askFixturePane(t) + pane); !ok || !ap.Single {
+		t.Fatal("old tab row in scrollback stole the current single question")
+	}
+	if _, ok := parseAskPane(claudeFixture(t, "askq-review.txt") + idlePrompt); ok {
+		t.Fatal("stale review above prompt can still submit")
+	}
+}
+
+func TestReviewSubmitIsBoundToVisibleAnswers(t *testing.T) {
+	ask := fourQuestionAsk()
+	ask.Questions = ask.Questions[:2]
+	sim := newAskSim(ask).pressDigit(1).pressDigit(2)
+	pane := sim.render()
+	info, ok := askMenuInfo(pane, ask)
+	if !ok || strings.Join(info.Actions, ",") != "submit,dismiss" || !strings.Contains(info.Text, "Beta 2") || info.MenuState == "" {
+		t.Fatalf("no actionable review: %+v", info)
+	}
+	changed, _ := askMenuInfo(strings.Replace(pane, "Beta 2", "different answer", 1), ask)
+	if changed.ID != info.ID || changed.MenuState == info.MenuState {
+		t.Fatal("edited answers did not invalidate Submit")
+	}
+	incomplete, _ := claudeAdapter{}.Attention(context.Background(), sessionInfo{}, claudeFixture(t, "askq-multi-empty-review.txt"), true)
+	if !incomplete.ReadOnly || strings.Join(incomplete.Actions, ",") != "dismiss" {
+		t.Fatalf("incomplete review: %+v", incomplete)
+	}
+}
+
+func TestMenuKeyWithoutClosureIsNotSuccess(t *testing.T) {
+	pane := menuFixture(t)
+	io := askIO{polls: 2, pane: func(context.Context) (string, error) { return pane, nil }}
+	for _, p := range []string{pane, pane + "unknown host status\n", claudeFixture(t, "askq-review.txt") + "unknown host status\n", "rendering…", ""} {
+		pane = p
+		if cleared, err := io.waitClosed(context.Background(), pendingAsk{Questions: []askQuestion{{Header: "Plan"}}}); cleared || err == nil {
+			t.Fatalf("cleared=%v err=%v", cleared, err)
+		}
 	}
 }

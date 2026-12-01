@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 // Execute the actual renderer with a small DOM; no mirrored rendering logic.
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const renderer = source.slice(source.indexOf('  function renderQuestionPanel('), source.indexOf('  // A question menu the agent is parked on'));
+const renderer = between('  function questionView(', '  function wireHoldAction(');
 function setup(questions, tool = 'claude') {
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.listeners = {}; this.value = ''; this.checked = false; }
@@ -16,6 +16,8 @@ function setup(questions, tool = 'claude') {
     fire(event) { for (const fn of this.listeners[event] || []) fn({ preventDefault() {} }); }
     setCustomValidity(message) { this.validationMessage = message; }
     reportValidity() { this.reported = true; }
+    classList = { contains: () => false };
+    setAttribute(k, v) { this[k] = v; }
     all() { return [this, ...this.children.flatMap(c => c.all())]; }
     querySelector(selector) {
       if (selector === '.question-freeform') return this.all().find(e => e.className === 'question-freeform');
@@ -23,18 +25,20 @@ function setup(questions, tool = 'claude') {
       return this.all().find(e => e.tag === 'input' && e.type === 'radio' && e.name === name && e.checked);
     }
   }
-  const mount = new Element('div'), form = new Element('form'), sent = [];
+  const mount = new Element('div'), form = new Element('form'), bar = new Element('div'), foot = new Element('div'), sent = [];
+  form.id = 'questionForm';
   const info = { id: 'ask1', menuState: 'snapshot1', questions };
   const ctx = {
     document: { createElement: tag => new Element(tag) },
     el: (tag, cls, text) => Object.assign(new Element(tag), { className: cls, textContent: text }),
-    $: selector => selector === '#approveMount' ? mount : form,
+    $: selector => ({ '#approveMount': mount, '.menu-actions': bar, '#questionForm': form, '#approveFoot': foot })[selector],
+    terminalAnswerLink: () => new Element('a'),
     esc: s => s, CSS: { escape: s => s }, syncComposerLock() {},
     respondAttention: (...args) => sent.push(JSON.parse(JSON.stringify(args))),
   };
   vm.runInNewContext(renderer + '\nthis.render = renderQuestionPanel;', ctx);
   ctx.render({ id: 's1', tool }, info);
-  return { form, sent, card: mount.children[0], inputs: form.all().filter(e => e.tag === 'input'), submit: form.all().find(e => e.tag === 'button') };
+  return { form, sent, card: mount.children[0], inputs: form.all().filter(e => e.tag === 'input'), submit: bar.all().find(e => e.type === 'submit') };
 }
 const question = (multiSelect = true, id = 'q0') => ({ id, header: 'Multi', question: 'Pick several?', multiSelect, options: [{ label: 'One' }, { label: 'Two' }, { label: 'Three' }] });
 
@@ -47,7 +51,7 @@ test('multi-select renders checkboxes and sends several row indices on Submit', 
   env.form.fire('submit');
   assert.deepEqual(env.sent[0][3], [{ id: 'q0', options: [1, 3], answer: '' }]);
   assert.equal(env.sent[0][1].menuState, 'snapshot1');
-  assert.equal(env.submit.disabled, true);
+  assert.equal(env.submit.form, 'questionForm');
 });
 
 test('multi-select supports Other alongside options, and rejects empty selection or Other', () => {
@@ -121,8 +125,8 @@ test('OpenCode fields with explicit custom support retain free-text submission',
 test('Claude single-select retains Other regardless of the OpenCode capability flag', () => {
   for (const capability of [{}, { allowCustom: false }]) {
     const env = setup([{ ...question(false), ...capability }]);
-    assert.deepEqual(env.inputs.map(e => e.type), ['radio', 'radio', 'radio', 'radio', 'text']);
-    const text = env.inputs[4];
+    assert.deepEqual(env.inputs.map(e => e.type), ['radio', 'text']);
+    const text = env.inputs[1];
     text.value = 'Claude custom answer';
     text.fire('focus');
     env.form.fire('submit');
@@ -142,7 +146,7 @@ function between(start, end) {
   assert.ok(i >= 0 && j > i, start);
   return source.slice(i, j);
 }
-const attention = between('  async function checkAttention(', '  function approveNote(') +
+const attention = between('  function questionView(', '  function renderQuestionPanel(') + between('  async function checkAttention(', '  function approveNote(') +
   between('  const attnSend = {', '  function attnSendTick(') +
   between('  async function respondAttention(', '  // SSE streams');
 function refreshEnv(serverState, postError) {
@@ -178,6 +182,16 @@ test('a refused send refreshes the kept card snapshot and the next Submit sends 
   assert.equal(env.sent[0][1].menuState, 'snapshot2'); // the form's own Submit uses the fresh snapshot
 });
 
+test('a fast follow-up delivery is not put back in progress by its HTTP receipt', async () => {
+  const pending = new Map(), conv = [];
+  const ctx = { state: { pending }, CURRENT_PROFILE: 'default', ensureConvo: () => conv, renderConvo() {}, renderDeck() {},
+    api: async () => { pending.delete('s1'); return { requestId: 'follow' }; } };
+  vm.runInNewContext(between('  async function doSend(', '  async function sendPhotos(') + '\nthis.send = doSend;', ctx);
+  await ctx.send('s1', 'after the menu', false);
+  assert.equal(pending.has('s1'), false);
+  assert.equal(conv[0].requestId, 'follow');
+});
+
 test('a passive re-check keeps the snapshot; the check button refreshes it', async () => {
   const env = refreshEnv('snapshot2');
   assert.equal(await env.ctx.check({ id: 's1' }, false), false);
@@ -196,7 +210,7 @@ test('a partly entered walk says "3 of 4 answers sent", and the answer POST gets
   const origApi = env.ctx.api;
   env.ctx.api = async (method, url, body, raw, timeout) => { if (method === 'POST') budget = timeout; return origApi(method, url, body); };
   await env.ctx.respond({ id: 's1' }, env.card.attnInfo, 'answer', [{ id: 'q0', options: [1], answer: '' }]);
-  assert.match(env.foot.textContent, /^3 of 4 answers sent; tap Submit answers to finish\./);
+  assert.match(env.foot.textContent, /^3 of 4 answers entered\./);
   assert.doesNotMatch(env.foot.textContent, /Not sent/);
   assert.ok(budget > 12000, 'answer budget ' + budget);
 });

@@ -41,7 +41,7 @@ func TestSingleQuestionCardIsAnswerable(t *testing.T) {
 		t.Errorf("focus/options/cursor: %+v", ap)
 	}
 	info, ok := askMenuInfo(pane, ask)
-	if !ok || info.ReadOnly || strings.Join(info.Actions, ",") != "answer" || info.ID != "claude-askq-toolu_solo" || len(info.Questions) != 1 {
+	if !ok || info.ReadOnly || strings.Join(info.Actions, ",") != "answer,dismiss" || info.ID != "claude-askq-toolu_solo" || len(info.Questions) != 1 {
 		t.Fatalf("card = %+v ok=%v", info, ok)
 	}
 	// a different transcript question is not this menu
@@ -63,7 +63,7 @@ func TestMultiSelectIsAnswerableWithState(t *testing.T) {
 		Options: []attentionOption{{Label: "One"}, {Label: "Two"}, {Label: "Three"}},
 	}}}
 	info, ok := askMenuInfo(claudeFixture(t, "askq-multi-single-pane.txt"), ask)
-	if !ok || info.ReadOnly || len(info.Actions) != 1 || info.MenuState == "" || !info.Questions[0].MultiSelect {
+	if !ok || info.ReadOnly || strings.Join(info.Actions, ",") != "answer,dismiss" || info.MenuState == "" || !info.Questions[0].MultiSelect {
 		t.Fatalf("card = %+v ok=%v", info, ok)
 	}
 }
@@ -174,14 +174,17 @@ func TestAttentionEventOnlyOnChange(t *testing.T) {
 	defer s.hub.unsubscribe(ch)
 	q := attentionInfo{Pending: true, Kind: "question", ID: "a", Questions: make([]attentionQuestion, 2)}
 	s.noteAttention("s1", q)
-	s.noteAttention("s1", q) // same request: silent
+	s.noteAttention("s1", q)                  // same request: silent
+	q.Actions = []string{"submit", "dismiss"} // review of the same request must refresh the card
+	s.noteAttention("s1", q)
+	s.noteAttention("s1", q)
 	s.noteAttention("s1", attentionInfo{})
 	s.noteAttention("s1", attentionInfo{}) // still none: silent
 	var got []string
 	for len(ch) > 0 {
 		got = append(got, string(<-ch))
 	}
-	if len(got) != 2 || !strings.Contains(got[0], `"pending":true`) || !strings.Contains(got[0], `"n":2`) || !strings.Contains(got[1], `"pending":false`) {
+	if len(got) != 3 || !strings.Contains(got[0], `"pending":true`) || !strings.Contains(got[0], `"n":2`) || !strings.Contains(got[1], `"pending":true`) || !strings.Contains(got[2], `"pending":false`) {
 		t.Errorf("events = %q", got)
 	}
 }

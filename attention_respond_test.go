@@ -60,6 +60,18 @@ func TestFakeAdeckHelper(t *testing.T) {
 		}
 	}
 	joined := " " + strings.Join(args, " ") + " "
+	if p := os.Getenv("FAKE_ADECK_PANE"); p != "" {
+		switch {
+		case strings.Contains(joined, " output "):
+			fmt.Print(mustRead(t, p))
+		case strings.Contains(joined, " send-keys "):
+			mustWrite(t, state, mustRead(t, state)+joined+"\n")
+			mustWrite(t, p, idlePrompt)
+		default:
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	b, _ := os.ReadFile(state)
 	k, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	switch {

@@ -5,7 +5,7 @@
   "scripts": {
     "test": "npm run test:chromium",
     "test:chromium": "E2E_BROWSER=chromium node --test --test-reporter=tap --test-concurrency=1 *.e2e.mjs",
-    "test:fixtures": "node --test --test-reporter=tap --test-concurrency=1 offline.e2e.mjs recovery.e2e.mjs photos.e2e.mjs composer.e2e.mjs tower-navigation.e2e.mjs tower-draft.e2e.mjs redeliver.e2e.mjs subagents.e2e.mjs",
+    "test:fixtures": "node --test --test-reporter=tap --test-concurrency=1 offline.e2e.mjs recovery.e2e.mjs photos.e2e.mjs composer.e2e.mjs menu.e2e.mjs tower-navigation.e2e.mjs tower-draft.e2e.mjs redeliver.e2e.mjs subagents.e2e.mjs",
     "test:webkit": "PLAYWRIGHT_BROWSERS_PATH=0 E2E_BROWSER=webkit npm run test:fixtures",
     "install:webkit": "PLAYWRIGHT_BROWSERS_PATH=0 playwright-core install webkit"
   },

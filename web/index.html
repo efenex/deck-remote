@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=66"></script>
+<script src="/theme.js?v=67"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -257,6 +257,10 @@
   /* During a swipe-down/edge drag we follow the finger; suppress the entry
      animation and add a snap-back transition managed in JS via .dragging. */
   .sheet.dragging{animation:none;transition:none}
+  /* Keep the native insertion caret in the same document coordinate system as
+     the input. WebKit pans fixed layers separately while the keyboard is up:
+     the card can look right while the editing overlay sits on the Camera row. */
+  html.kb .sheet{position:absolute}
   .sheet.snapback{animation:none;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
   @keyframes slideup{from{transform:translateY(100%)}to{transform:translateY(0)}}
   /* grabber + header form the swipe-down handle region (NOT the convo). */
@@ -517,13 +521,17 @@
   .question-field{border:0;padding:0;margin:0 0 18px}
   .question-field legend{color:var(--st-needs);font-size:13px;font-weight:700}
   .question-text{margin:5px 0 10px;line-height:1.45}
-  .question-option{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--border);
+  .menu-actions{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:6px 16px;border-top:1px solid var(--border)}
+  .menu-actions>*{flex:1;min-width:0}
+  .menu-terminal{display:grid;place-items:center;min-height:var(--tap);text-align:center;color:var(--accent);font-size:14px}
+  .question-option{display:flex;width:100%;min-height:var(--tap);text-align:left;color:inherit;font:inherit;cursor:pointer;
+    -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--border);
     border-radius:calc(9px*var(--round));margin:6px 0;background:var(--bg)}
   .question-option input[type=radio],.question-option input[type=checkbox]{margin-top:3px}
   .question-option span{display:flex;flex-direction:column;gap:2px}
   .question-option.rec{border-color:var(--st-needs)}
   .question-option small{color:var(--muted);font-size:12px}
-  .question-freeform{flex:1;min-width:0;background:transparent;color:var(--text);border:0;border-bottom:1px solid var(--border);padding:6px 4px;font-size:16px}
+  .question-freeform{-webkit-user-select:text;user-select:text;flex:1;min-width:0;background:transparent;color:var(--text);border:0;border-bottom:1px solid var(--border);padding:6px 4px;font-size:16px}
   .question-submit{width:100%;background:var(--green);color:var(--on-accent)}
 
   /* approved confirmation strip */
@@ -1020,23 +1028,23 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=66"></script>
-<script src="/viewport.js?v=66"></script>
-<script src="/pulse.js?v=66"></script>
-<script src="/runbang.js?v=66"></script>
-<script src="/runner.js?v=66"></script>
-<script src="/armdiag.js?v=66"></script>
-<script src="/pair.js?v=66"></script>
-<script src="/thread.js?v=66"></script>
-<script src="/subagents.js?v=66"></script>
-<script src="/markdown.js?v=66"></script>
-<script src="/gestures.js?v=66"></script>
-<script src="/photos.js?v=66"></script>
-<script src="/network.js?v=66"></script>
-<script src="/backlog.js?v=66"></script>
-<script src="/gatodo.js?v=66"></script>
-<script src="/recovery.js?v=66"></script>
-<script src="/towerdraft.js?v=66"></script>
-<script src="/app.js?v=66"></script>
+<script src="/version.js?v=67"></script>
+<script src="/viewport.js?v=67"></script>
+<script src="/pulse.js?v=67"></script>
+<script src="/runbang.js?v=67"></script>
+<script src="/runner.js?v=67"></script>
+<script src="/armdiag.js?v=67"></script>
+<script src="/pair.js?v=67"></script>
+<script src="/thread.js?v=67"></script>
+<script src="/subagents.js?v=67"></script>
+<script src="/markdown.js?v=67"></script>
+<script src="/gestures.js?v=67"></script>
+<script src="/photos.js?v=67"></script>
+<script src="/network.js?v=67"></script>
+<script src="/backlog.js?v=67"></script>
+<script src="/gatodo.js?v=67"></script>
+<script src="/recovery.js?v=67"></script>
+<script src="/towerdraft.js?v=67"></script>
+<script src="/app.js?v=67"></script>
 </body>
 </html>

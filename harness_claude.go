@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,11 +69,14 @@ func (a claudeAdapter) Attention(_ context.Context, se sessionInfo, pane string,
 	}
 	if !isClaudePermissionPrompt(pane) {
 		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
-		if _, tabbed := parseAskPane(pane); tabbed {
+		if ap, parsed := parseAskPane(pane); parsed {
 			if ask, ok := a.pendingAsk(se); ok {
 				if info, ok := askMenuInfo(pane, ask); ok {
 					return info, nil
 				}
+			}
+			if ap.Review {
+				return reviewInfo(ap, "claude-review-"+ap.state()), nil
 			}
 		}
 		if info, ok := claudeQuestionInfo(pane); ok {
@@ -103,7 +108,7 @@ func (a claudeAdapter) Interrupt(context.Context, sessionInfo, string, bool) (bo
 }
 
 func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req attentionResponseRequest) (attentionResponseResult, error) {
-	if req.Action == "answer" {
+	if req.Action == "answer" || req.Action == "submit" || req.Action == "dismiss" {
 		return a.answerQuestion(ctx, se, req)
 	}
 	if req.Action != "approve-once" {
@@ -177,19 +182,11 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 	if !info.Pending || info.Kind != "question" || info.ID != req.AttentionID {
 		return attentionResponseResult{}, fmt.Errorf("question menu changed or cleared")
 	}
-	if info.ReadOnly || len(info.Actions) == 0 {
-		return attentionResponseResult{}, fmt.Errorf("this menu cannot be answered from here; use the terminal")
+	if !slices.Contains(info.Actions, req.Action) {
+		return attentionResponseResult{}, fmt.Errorf("this menu does not offer that action; refresh it or use the terminal")
 	}
 	if info.MenuState != "" && req.MenuState != info.MenuState {
 		return attentionResponseResult{}, askChanged("stale card; refresh the question before answering")
-	}
-	ask, ok := a.pendingAsk(se)
-	if !ok || "claude-askq-"+ask.ToolUseID != req.AttentionID {
-		return attentionResponseResult{}, fmt.Errorf("question menu changed or cleared")
-	}
-	picks, err := askPicks(ask, req.Answers)
-	if err != nil {
-		return attentionResponseResult{}, err
 	}
 	if _, busy := askRunning.LoadOrStore(se.ID, true); busy {
 		return attentionResponseResult{}, errAskBusy
@@ -213,6 +210,50 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 				"step": p.Step, "n": p.N, "total": p.Total, "ts": time.Now().Unix(),
 			})
 		},
+	}
+	if req.Action != "answer" {
+		// Check the exact card *again* under the walk lock, immediately before
+		// Esc or the review's Submit key. Neither key may reach the next prompt.
+		live, err := io.pane(ctx)
+		if err != nil {
+			return attentionResponseResult{}, err
+		}
+		cur, _ := a.Attention(ctx, se, live, true)
+		ap, ok := parseAskPane(live)
+		if !ok || cur.ID != req.AttentionID || cur.MenuState != req.MenuState || !slices.Contains(cur.Actions, req.Action) {
+			return attentionResponseResult{}, askChanged("refresh the menu before acting")
+		}
+		if req.Action == "dismiss" {
+			err = io.named(ctx, "Escape")
+		} else {
+			err = io.text(ctx, "1") // verified review row: digit selects and submits
+		}
+		if err != nil {
+			return attentionResponseResult{}, err
+		}
+		var ask pendingAsk
+		for _, tab := range ap.Tabs {
+			ask.Questions = append(ask.Questions, askQuestion{Header: tab.Header})
+		}
+		cleared, err := io.waitClosed(ctx, ask)
+		return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: err == nil, Cleared: cleared}, err
+	}
+	var ask pendingAsk
+	if strings.HasPrefix(info.ID, "claude-question-") {
+		// The fallback card already excluded the two TUI controls. Drive the
+		// same verified single-question walk, including its inline Other field.
+		q := info.Questions[0]
+		ask.Questions = []askQuestion{{Header: q.Header, Question: q.Question, Options: q.Options}}
+	} else {
+		var ok bool
+		ask, ok = a.pendingAsk(se)
+		if !ok || "claude-askq-"+ask.ToolUseID != req.AttentionID {
+			return attentionResponseResult{}, errAskChanged
+		}
+	}
+	picks, err := askPicks(ask, req.Answers)
+	if err != nil {
+		return attentionResponseResult{}, err
 	}
 	done, cleared, err := answerAsk(ctx, io, ask, picks)
 	log.Printf("answer walk %s: %d question(s), %d pane read(s), %d key send(s), %s, err=%v", se.ID, len(ask.Questions), panes, keys, time.Since(t0).Round(time.Millisecond), err)
