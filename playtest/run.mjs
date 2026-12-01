@@ -139,7 +139,7 @@ try {
     try { fs.writeFileSync(path.join(out, 'fakedeck-state.json'), JSON.stringify(await stack.state(), null, 1)); } catch {}
     await stack.stop();
   }
-  if (stopAppium) stopAppium();
+  if (stopAppium) { stopAppium(); await sleep(3000); } // let WDA/dtdeviceinfod detach before shutdown
   if (watchdog) { watchdog.stop(); env.peakLoad = watchdog.peak().toFixed(0); }
   shutdownAll(); // one booted device at most, and none after a run
   env.diskAfter = disk();

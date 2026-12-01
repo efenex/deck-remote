@@ -31,14 +31,14 @@ export async function installPWA(d, dir, log) {
   await d.b.execute('mobile: activateApp', { bundleId: 'com.apple.springboard' }).catch(() => {});
   // Home-screen icons report visible=false through WDA; go by their frame instead.
   for (let page = 0; page < 3; page++) {
+    // Frames are in page-layout coordinates, so let WDA hit-test: click, then check what is in front.
     for (const i of await d.b.$$('-ios predicate string:type == "XCUIElementTypeIcon" AND (name == "deck" OR label == "deck")')) {
-      const r = await d.b.getElementRect(i.elementId).catch(() => null);
-      if (r && r.width > 0 && r.x >= 0 && r.x + r.width <= 402) {
-        await d.tapAt(r.x + r.width / 2, r.y + r.height / 3); await sleep(5000); await shot('4-launched');
-        log('PWA installed and launched from its icon'); return;
-      }
+      await i.click().catch(() => {});
+      await sleep(4000);
+      const front = await d.b.execute('mobile: activeAppInfo').catch(() => ({}));
+      if (front.bundleId === 'com.apple.webapp') { await shot('4-launched'); log('PWA installed and launched from its icon'); return; }
     }
-    if (page < 2) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(1200); }
+    if (page < 1) { await d.b.execute('mobile: swipe', { direction: 'left' }); await sleep(1200); } // page 3 is the App Library
   }
   await shot('4-no-icon');
   throw new Error('home-screen icon "deck" not found after install');

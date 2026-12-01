@@ -151,11 +151,13 @@ export async function bootGently(udid, log = () => {}) {
   let done = false; st.once('exit', () => { done = true; });
   let leaned = false;
   while (!done) {
-    deprioritize(udid, true);
+    // renice only until the lean set is in (a throttled launchd answers spawn minutes late, and the
+    // crash-loopers run meanwhile); background QoS after that.
+    deprioritize(udid, leaned);
     // launchd_sim keeps `disable` in memory only (nothing persists into a clone), so cut the
     // crash-looping daemons as soon as the device's launchd answers, not after the boot.
     if (!leaned) { try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'version'], { stdio: 'ignore', timeout: 3000 }); leanDevice(udid, log); leaned = true; } catch {} }
-    await sleep(1000);
+    await sleep(leaned ? 1000 : 250);
   }
   if (!leaned) leanDevice(udid, log);
   deprioritize(udid, true);
