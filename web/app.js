@@ -11,7 +11,7 @@
  * Contract (same-origin, bearer-token auth):
  *   GET  /api/rc/sessions    -> {sessions:[{id,title,path,group,tool,lastReply,working,activity,currentTool,ctx:{pct,tokens,window,model,asOf},...}],
  *                               quota:[{groups,fiveHour:{pct,resetsAt},sevenDay,asOf}]}
- *   GET  /api/rc/activity?id -> {working:bool, activity?:string, currentTool?:string} (live probe)
+ *   GET  /api/rc/activity?id -> {working:bool, activity?:string, currentTool?:string, promptSuggestion?:string} (live probe)
  *   GET  /api/rc/reply?id    -> {claude_session_id,content,role,timestamp}
  *   GET  /api/rc/attention?id -> {pending,kind,id,text?,questions?,actions?}
  *   POST /api/rc/attention/respond {sessionId,attentionId,action,answers}
@@ -2318,6 +2318,54 @@
     );
   }
 
+  // A hint belongs to one sheet and one live pane observation, never to the draft.
+  function wirePromptSuggestion(wrap, tool, ta, canSuggest) {
+    if (tool !== 'claude') return null;
+    const chip = el('button', 'prompt-suggestion');
+    chip.type = 'button';
+    chip.title = 'Insert suggested prompt for editing';
+    chip.hidden = true;
+    // Like Send: a tap must not blur an already-focused composer (keyboard bounce).
+    chip.addEventListener('mousedown', (e) => { if (e.button === 0 && document.activeElement === ta) e.preventDefault(); });
+    wrap.appendChild(chip);
+    let candidate = '', dismissed = '', revision = 0, expires = 0;
+    function refresh() {
+      if (Date.now() >= expires) candidate = '';
+      if (ta.value && candidate) dismissed = candidate;
+      const text = !ta.value && canSuggest() && candidate !== dismissed ? candidate : '';
+      chip.hidden = !text;
+      if (chip.textContent !== text) chip.textContent = text;
+    }
+    function dismiss() {
+      revision++;
+      if (candidate) dismissed = candidate;
+      candidate = '';
+      refresh();
+    }
+    ta.addEventListener('input', dismiss);
+    chip.addEventListener('click', () => {
+      refresh(); // Recheck the draft, menu and age at activation, including after device sleep.
+      if (chip.hidden) return;
+      ta.value = candidate;
+      ta.dispatchEvent(new Event('input'));
+      ta.focus();
+    });
+    function beginPoll() {
+      refresh();
+      const before = revision, deadline = Date.now() + 2 * ACTIVITY_MS;
+      return (activity) => {
+        if (revision !== before) return; // typed or sent while this request was in flight
+        expires = deadline;
+        const raw = activity?.promptSuggestion;
+        candidate = typeof raw === 'string' && raw.trim() ? raw : '';
+        if (activity && Date.now() < deadline && candidate !== dismissed) dismissed = ''; // fresh change or disappearance
+        if (activity?.attentionId || activity?.working) candidate = '';
+        refresh();
+      };
+    }
+    return { refresh, dismiss, beginPoll };
+  }
+
   // ----- detail sheet (ask + last reply + async pending + gated approve) -----
   function buildDetailSheet(sheet, s) {
     // DOM order top→bottom: handle (already in sheet.innerHTML) → convo (flex:1)
@@ -2441,21 +2489,24 @@
       ta.placeholder = s.degradedReason || 'Structured controls unavailable — open terminal';
     }
     if (!structuredAsk && photoCapable) ta.placeholder = 'Add photos and an optional caption…';
-    const photos = { items: [], preparing: false, sending: false };
+    const photos = { items: [], preparing: false };
+    let sending = false;
+    const suggestion = wirePromptSuggestion(composerWrap, s.tool, ta, () => structuredAsk && !ta.disabled &&
+      !photos.items.length && !photos.preparing && !sending && !approveMount.querySelector('.approve-card'));
     const photoButtons = [];
     const preview = el('div', 'photo-previews');
     preview.hidden = true;
     function updateComposer() {
-      const busy = photos.preparing || photos.sending;
-      ta.readOnly = photos.sending;
+      suggestion?.refresh();
+      const busy = photos.preparing || sending;
       // Drafting is safe during a dialog. Sending text/photos into its pane isn't.
       const inMenu = !!approveMount.querySelector('.approve-card');
       slashBtn.disabled = ta.disabled || inMenu || busy || !structuredAsk || photos.items.length > 0;
       send.disabled = ta.disabled || inMenu || busy || (!photos.items.length && (!structuredAsk || !ta.value.trim()));
       photoButtons.forEach(b => { b.disabled = ta.disabled || busy; });
       preview.querySelectorAll('button').forEach(b => { b.disabled = ta.disabled || busy; });
-      send.classList.toggle('busy', photos.sending);
-      send.setAttribute('aria-busy', String(photos.sending));
+      send.classList.toggle('busy', sending);
+      send.setAttribute('aria-busy', String(sending));
     }
     composer.updateSend = updateComposer;
     // One line by default, growing to ~40% of the visible viewport while
@@ -2472,7 +2523,7 @@
     ta.addEventListener('input', () => {
       autosize();
       updateComposer();
-      if (structuredAsk && !photos.items.length) updateSlashPop(s.id, ta); else hideSlashPop();
+      if (structuredAsk && !photos.items.length && !sending) updateSlashPop(s.id, ta, cmd => submit(cmd, 'auto')); else hideSlashPop();
     });
     ta.addEventListener('focus', () => { if (ta.value) autosize(); });
     ta.addEventListener('blur', () => {
@@ -2494,26 +2545,24 @@
     send.addEventListener('mousedown', (e) => {
       if (e.button === 0 && document.activeElement === ta) e.preventDefault();
     });
-    send.addEventListener('click', async () => {
-      if (ta.disabled || photos.preparing || photos.sending) return;
-      const text = ta.value.trim();
-      if (photos.items.length) {
-        if (text.startsWith('/')) { toast('Photos not sent', 'Use a message, not a slash command, with photos.'); return; }
-        photos.sending = true; updateComposer();
-        try {
-          if (await sendPhotos(s.id, text, photos.items)) { photos.items = []; ta.value = ''; ta.style.height = ''; renderPhotos(); }
-        } finally { photos.sending = false; updateComposer(); }
-        return;
-      }
-      if (!structuredAsk || !text) return;
-      ta.value = '';
-      ta.style.height = '';
-      send.disabled = true;
-      hideSlashPop();
-      // A leading-slash message is a slash command; otherwise a normal ask.
-      if (text[0] === '/') sendSlash(s.id, text, delivery);
-      else sendAsk(s.id, text, delivery);
-    });
+    send.addEventListener('click', () => submit(ta.value.trim(), delivery));
+    async function submit(text, mode) {
+      if (send.disabled) return;
+      const draft = ta.value;
+      const withPhotos = photos.items.length > 0;
+      if (withPhotos && text.startsWith('/')) { toast('Photos not sent', 'Use a message, not a slash command, with photos.'); return; }
+      suggestion?.dismiss(); // a poll in flight must not re-offer the hint for this turn
+      sending = true; updateComposer(); hideSlashPop();
+      try {
+        const accepted = withPhotos ? await sendPhotos(s.id, text, photos.items) : await doSend(s.id, text, text[0] === '/', mode);
+        if (!accepted) return;
+        if (withPhotos) { photos.items = []; renderPhotos(); }
+        // A slow receipt must not erase a newer draft or interrupt its author.
+        if (ta.value === draft) {
+          ta.value = ''; ta.style.height = ''; ta.blur();
+        }
+      } finally { sending = false; updateComposer(); }
+    }
     // Visible entry to the slash commands (the list used to be discoverable
     // only by typing '/').
     const slashBtn = el('button', 'slash-btn', '/');
@@ -2526,7 +2575,7 @@
       if (ta.value[0] !== '/') ta.value = '/' + ta.value;
       ta.focus();
       updateComposer();
-      if (structuredAsk && !photos.items.length) updateSlashPop(s.id, ta); else hideSlashPop();
+      if (structuredAsk && !photos.items.length && !sending) updateSlashPop(s.id, ta, cmd => submit(cmd, 'auto')); else hideSlashPop();
     });
     // In-card control row (Claude-remote style): / commands on the left, send
     // at the right end. The dismiss-keyboard pill (visible only while the
@@ -2560,7 +2609,7 @@
         button.addEventListener('click', () => input.click()); photoButtons.push(button);
         input.addEventListener('change', async () => {
           const selected = Array.from(input.files || []); input.value = '';
-          if (!selected.length || photos.preparing || photos.sending) return;
+          if (!selected.length || photos.preparing || sending) return;
           if (photos.items.length + selected.length > DeckPhotos.MAX_COUNT) { toast('Too many photos', 'Attach up to four photos.'); return; }
           photos.preparing = true; button.classList.add('busy'); updateComposer();
           try {
@@ -2587,7 +2636,7 @@
 
     // Seed the live area from the list snapshot, then poll for fresh state.
     renderLiveActivity(s.id, { working: s.working, activity: s.activity, currentTool: s.currentTool, stalled: s.stalled });
-    startActivityPoll(s.id);
+    startActivityPoll(s.id, suggestion);
 
     renderConvo(s.id);
     loadHistory(s.id);
@@ -2606,7 +2655,7 @@
 
   // ----- dynamic slash-command popup -----
   // The known slash commands (label + short hint). Tapping or sending one
-  // routes through the existing /api/rc/slash path (sendSlash).
+  // routes through the existing /api/rc/slash path.
   const FALLBACK_SLASH_COMMANDS = [
     { cmd: '/compact', desc: 'condense the conversation' },
     { cmd: '/context', desc: 'show context usage' },
@@ -2621,7 +2670,7 @@
 
   // Show a suggestion popup when the input starts with '/', filtered by the
   // typed prefix. Tapping a suggestion sends it; hides otherwise.
-  function updateSlashPop(id, ta) {
+  function updateSlashPop(id, ta, select) {
     const pop = $('#slashPop');
     if (!pop) return;
     const v = ta.value;
@@ -2643,21 +2692,11 @@
       // isn't lost to the deferred blur-hide.
       opt.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        selectSlash(id, ta, c.cmd);
+        select(c.cmd);
       });
       pop.appendChild(opt);
     });
     pop.hidden = false;
-  }
-
-  // A picked slash command: clear the input, hide the popup, and send it.
-  function selectSlash(id, ta, cmd) {
-    ta.value = '';
-    ta.style.height = '';
-    const send = ta.parentElement && ta.parentElement.querySelector('.send-btn');
-    if (send) send.disabled = true;
-    hideSlashPop();
-    sendSlash(id, cmd, 'auto');
   }
 
   // ----- live activity (detail sheet) -----
@@ -2720,8 +2759,13 @@
     ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach((ev) => button.addEventListener(ev, cancel));
   }
 
-  function startActivityPoll(id) {
+  function startActivityPoll(id, suggestion) {
     stopActivityPoll();
+    let issued = 0, applied = 0;
+    function current(seq) {
+      return timer === state.activityTimer && state.openSheetId === id &&
+        CURRENT_PROFILE === childProfile && seq >= applied;
+    }
     state.lastWorking.set(id, undefined); // unknown until the first probe lands
 	let childBusy = false, childData = null;
 	const childProfile = CURRENT_PROFILE;
@@ -2743,11 +2787,15 @@
 	  } finally { childBusy = false; }
 	}
     async function probe() {
+      if (timer !== state.activityTimer) return;
       if (state.openSheetId !== id) { stopActivityPoll(); return; }
-	  probeChildren();
+      probeChildren();
+      const seq = ++issued, receiveHint = suggestion?.beginPoll();
       try {
         const a = await api('GET', '/api/rc/activity?id=' + encodeURIComponent(id));
-        if (state.openSheetId !== id) return;
+        if (!current(seq)) return;
+        applied = seq;
+        receiveHint?.(a);
         renderLiveActivity(id, a || { working: false });
         // Keep the list snapshot in sync so the card reflects the same state.
         const s = state.sessions.get(id);
@@ -2770,11 +2818,15 @@
         reconcileTranscriptTail(id);
       } catch (_) {
         // Graceful: on error just fall back to idle, don't spam.
-        if (state.openSheetId === id) renderLiveActivity(id, { working: false });
+        if (!current(seq)) return;
+        applied = seq;
+        receiveHint?.(null);
+        renderLiveActivity(id, { working: false });
       }
     }
+    const timer = setInterval(probe, ACTIVITY_MS);
+    state.activityTimer = timer;
     probe();
-    state.activityTimer = setInterval(probe, ACTIVITY_MS);
   }
 
   // The probe carries the id of the pending request (from the sweep's cache): when it is not the one
@@ -3227,9 +3279,6 @@
   }
 
   // ----- ask / slash -----
-  async function sendAsk(id, text, delivery) { await doSend(id, text, false, delivery); }
-  async function sendSlash(id, text, delivery) { await doSend(id, text, true, delivery); }
-
   async function doSend(id, text, slash, delivery) {
     const conv = ensureConvo(id);
     const bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent' };
@@ -3249,6 +3298,7 @@
         pending.requestId = r.requestId;
         if (!bubble.requestId) bubble.requestId = r.requestId;
       }
+      return true;
     } catch (e) {
       state.pending.delete(id);
       // 403 = the typed-input gate (typed.go): this token cannot type into sessions.
@@ -3256,6 +3306,7 @@
       bubble.queued = false; bubble.status = 'failed'; bubble.error = 'Send failed: ' + e.message; bubble.retryable = e.status !== 403;
       renderConvo(id);
       renderDeck();
+      return false;
     }
   }
 

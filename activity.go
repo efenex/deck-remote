@@ -14,9 +14,10 @@ import (
 // "⏺ Bash(…)" / "⏺ Task(…)" with "⎿ Running…". A Task(…) tool IS a subagent.
 
 type activityInfo struct {
-	Working     bool   `json:"working"`
-	Activity    string `json:"activity,omitempty"`
-	CurrentTool string `json:"currentTool,omitempty"`
+	Working          bool   `json:"working"`
+	Activity         string `json:"activity,omitempty"`
+	CurrentTool      string `json:"currentTool,omitempty"`
+	PromptSuggestion string `json:"promptSuggestion,omitempty"`
 	// Stalled is set by the watcher's stall detection (NOT by parseActivity): the
 	// agent still reports working=true, but the spinner label has been frozen
 	// across consecutive polls — a "frozen/stalled spinner", not live work.
@@ -75,7 +76,7 @@ var leadingGlyphRe = regexp.MustCompile(`^[^\p{L}\p{N}]+`)
 // calls, message text, docs) and must NOT be read as live activity.
 const liveTailLines = 12
 
-func parseActivity(pane string) activityInfo {
+func (se sessionInfo) parseActivity(pane string) activityInfo {
 	clean := stripANSI(pane)
 	lines := strings.Split(clean, "\n")
 
@@ -107,6 +108,9 @@ func parseActivity(pane string) activityInfo {
 		}
 	}
 	if !a.Working {
+		if se.plainClaude {
+			a.PromptSuggestion = claudePromptSuggestion(pane, lines)
+		}
 		return a // idle: no live activity, and a "current tool" would be meaningless
 	}
 
@@ -142,19 +146,21 @@ const activityFreshFor = 10 * time.Second
 // at read time. The on-demand path reseeds the cache so stall detection keeps
 // accumulating. A scrape failure falls back to the last cached value (stale beats
 // empty) rather than blanking the session.
-func (s *server) liveActivity(ctx context.Context, id string) activityInfo {
-	if st, ok := s.acts.get(id); ok && time.Since(st.updatedAt) < activityFreshFor {
+func (s *server) liveActivity(ctx context.Context, se sessionInfo) activityInfo {
+	if st, ok := s.acts.get(se.ID); ok && time.Since(st.updatedAt) < activityFreshFor {
 		return st.info()
 	}
-	pane, err := s.sessionPane(ctx, id)
+	pane, err := s.paneFor(ctx, se)
 	if err != nil {
-		if st, ok := s.acts.get(id); ok {
-			return st.info()
+		if st, ok := s.acts.get(se.ID); ok {
+			a := st.info()
+			a.PromptSuggestion = "" // no fresh pane: do not offer a stale draft
+			return a
 		}
 		return activityInfo{}
 	}
-	parsed := parseActivity(pane)
-	st := s.acts.update(id, parsed)
+	parsed := se.parseActivity(pane)
+	st := s.acts.update(se.ID, parsed)
 	parsed.Stalled = st.Stalled
 	return parsed
 }
@@ -181,10 +187,15 @@ func (s *server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	if se.Tool == "claude" {
 		// The sheet polls this every 3 s: it also carries the pending request's id (from the
 		// sweep's cache, no exec), so a card that appears while the sheet is open is fetched.
-		a := activityWithAttention{activityInfo: s.liveActivity(ctx, se.ID)}
+		a := activityWithAttention{activityInfo: s.liveActivity(ctx, se)}
+		// A cached capture may predate a launcher switch.
+		if !se.plainClaude {
+			a.PromptSuggestion = ""
+		}
 		a.Subagents = s.childSummary(ctx, se)
 		if attn, ok := s.attn.get(se.ID); ok && attn.Pending {
 			a.AttentionID, a.AttentionKind = attn.ID, attn.Kind
+			a.PromptSuggestion = ""
 		}
 		writeJSON(w, http.StatusOK, a)
 		return

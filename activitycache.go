@@ -11,15 +11,16 @@ import (
 // their own capture (fresh-wins-over-stale becomes automatic, and we drop the
 // redundant per-request capture-pane).
 type activityState struct {
-	Working      bool
-	Activity     string
-	CurrentTool  string
-	Stalled      bool      // working, but the activity string hasn't moved for >=2 polls
-	lastActivity string    // last parsed activity string, for stall comparison
-	sameCount    int       // consecutive polls with an unchanged activity string while working
-	lastChangeAt time.Time // when the activity string last changed
-	updatedAt    time.Time // when this entry was last refreshed (freshness)
-	observedAt   time.Time // when a real observation (pane read) last fed this entry; replays of the cache do not move it
+	Working          bool
+	Activity         string
+	PromptSuggestion string
+	CurrentTool      string
+	Stalled          bool      // working, but the activity string hasn't moved for >=2 polls
+	lastActivity     string    // last parsed activity string, for stall comparison
+	sameCount        int       // consecutive polls with an unchanged activity string while working
+	lastChangeAt     time.Time // when the activity string last changed
+	updatedAt        time.Time // when this entry was last refreshed (freshness)
+	observedAt       time.Time // when a real observation (pane read) last fed this entry; replays of the cache do not move it
 }
 
 // activityCache is a concurrency-safe per-session store of parsed activity.
@@ -44,11 +45,12 @@ var stallThreshold = 2
 // so it can be unit-tested without a pane or a clock.
 func stepStall(prev activityState, parsed activityInfo, now time.Time) activityState {
 	next := activityState{
-		Working:     parsed.Working,
-		Activity:    parsed.Activity,
-		CurrentTool: parsed.CurrentTool,
-		updatedAt:   now,
-		observedAt:  now,
+		Working:          parsed.Working,
+		Activity:         parsed.Activity,
+		CurrentTool:      parsed.CurrentTool,
+		PromptSuggestion: parsed.PromptSuggestion,
+		updatedAt:        now,
+		observedAt:       now,
 	}
 	if parsed.replayed {
 		next.observedAt = prev.observedAt
@@ -104,9 +106,10 @@ func (c *activityCache) get(id string) (activityState, bool) {
 // info projects the cached state onto the wire shape the endpoints return.
 func (st activityState) info() activityInfo {
 	return activityInfo{
-		Working:     st.Working,
-		Activity:    st.Activity,
-		CurrentTool: st.CurrentTool,
-		Stalled:     st.Stalled,
+		Working:          st.Working,
+		Activity:         st.Activity,
+		CurrentTool:      st.CurrentTool,
+		PromptSuggestion: st.PromptSuggestion,
+		Stalled:          st.Stalled,
 	}
 }

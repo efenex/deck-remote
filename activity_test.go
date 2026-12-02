@@ -11,6 +11,7 @@ import (
 // real spinner line (with a numeric token count) in the bottom live region, and a
 // "current tool" is only meaningful while working.
 func TestParseActivity(t *testing.T) {
+	parseActivity := (sessionInfo{plainClaude: true}).parseActivity
 	t.Run("doc text mentioning markers is idle, not working", func(t *testing.T) {
 		// The exact shape that tripped it: a TODO bullet documenting the markers.
 		pane := "some earlier output\n" +

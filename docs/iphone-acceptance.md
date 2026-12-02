@@ -43,7 +43,8 @@ Repeat core typing/send checks in Safari and the installed PWA; record both resu
 - [ ] Open a synthetic session, focus the composer, type multiline text and scroll
   the transcript. Keyboard, caret, photo controls and Send remain reachable.
 - [ ] Tap Send once with the keyboard open: one request/one bubble, input clears
-  after acceptance, typing focus remains and the button does not move mid-tap.
+  after acceptance, the keyboard closes and the button does not move mid-tap. A
+  refused send keeps the text and the keyboard.
 - [ ] Press then drag away from Send: no send and draft retained. Test dictation,
   emoji, selection/paste and hardware-keyboard/accessibility activation if available.
 - [ ] Dismiss the keyboard with Done, tap a photo control, and close/reopen the
