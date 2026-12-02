@@ -87,7 +87,7 @@ fake agent-deck's key and send log.
 - **`sw-update-old` / `sw-update-new`.** Load the old build's shell (cache
   `deck-remote-v66`) in Safari and in the installed PWA. Swap the server to the
   new build on the same origin, then relaunch or reload. The checks require
-  exactly `deck-remote-v67`, with the old cache deleted, and a working deck.
+  exactly `deck-remote-v68`, with the old cache deleted, and a working deck.
 
 ## Using it for a UI change
 

@@ -32,9 +32,9 @@ func (a claudeAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string
 		}
 	}
 	if paneOK {
-		snap.Activity = a.s.acts.update(se.ID, parseActivity(pane)).info()
+		snap.Activity = a.s.acts.update(se.ID, se.parseActivity(pane)).info()
 	} else {
-		snap.Activity = a.s.liveActivity(ctx, se.ID)
+		snap.Activity = a.s.liveActivity(ctx, se)
 	}
 	if snap.Activity.Working {
 		snap.State = "working"

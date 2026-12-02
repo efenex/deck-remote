@@ -49,6 +49,8 @@ type menuSessionWire struct {
 	ID              string `json:"id"`
 	Title           string `json:"title"`
 	Tool            string `json:"tool"`
+	Command         string `json:"command"`
+	Wrapper         string `json:"wrapper"`
 	Status          string `json:"status"`
 	GroupPath       string `json:"groupPath"`
 	ProjectPath     string `json:"projectPath"`
@@ -75,6 +77,7 @@ func mapMenuSession(m menuSessionWire, profile string) sessionInfo {
 		Path:              m.ProjectPath,
 		Group:             m.GroupPath,
 		Tool:              m.Tool,
+		plainClaude:       directClaude(m.Tool, m.Command, m.Wrapper),
 		Status:            m.Status,
 		TmuxSession:       m.TmuxSession,
 		TmuxSocket:        m.TmuxSocketName,
