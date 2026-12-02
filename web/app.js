@@ -2325,6 +2325,8 @@
     chip.type = 'button';
     chip.title = 'Insert suggested prompt for editing';
     chip.hidden = true;
+    // Like Send: a tap must not blur an already-focused composer (keyboard bounce).
+    chip.addEventListener('mousedown', (e) => { if (e.button === 0 && document.activeElement === ta) e.preventDefault(); });
     wrap.appendChild(chip);
     let candidate = '', dismissed = '', revision = 0, expires = 0;
     function refresh() {
