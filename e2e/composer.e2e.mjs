@@ -56,7 +56,7 @@ test('composer: keyboard geometry survives focus transfer and sends once per tap
   await firstResponse;
   await page.waitForFunction(() => document.querySelector('#composerInput').value === '');
   assert.equal(sends.length, 1);
-  assert.equal(await page.locator('#composerInput').evaluate(el => el === document.activeElement), true, 'send keeps typing focus');
+  assert.equal(await page.locator('#composerInput').evaluate(el => el === document.activeElement), false, 'accepted send dismisses the keyboard');
 
   // A native touch tap uses the same click path, without a duplicate send.
   await page.fill('#composerInput', 'second');
@@ -65,7 +65,7 @@ test('composer: keyboard geometry survives focus transfer and sends once per tap
   await secondResponse;
   await page.waitForFunction(() => document.querySelector('#composerInput').value === '');
   assert.equal(sends.length, 2);
-  assert.equal(await page.locator('#composerInput').evaluate(el => el === document.activeElement), true, 'touch send keeps typing focus');
+  assert.equal(await page.locator('#composerInput').evaluate(el => el === document.activeElement), false, 'accepted touch send dismisses the keyboard');
   await page.fill('#composerInput', 'cancelled gesture');
   const target = await page.locator('.send-btn').boundingBox();
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2);
@@ -97,4 +97,25 @@ test('composer: keyboard geometry survives focus transfer and sends once per tap
   assert.equal(await page.locator('html').evaluate(el => el.classList.contains('kb')), false);
   assert.equal(await page.locator('.tabbar').isVisible(), true);
   assert.deepEqual(errors, []);
+});
+
+test('composer: a refused send leaves the draft focused and ready to retry', { timeout: 60000 }, async t => {
+  const base = await startMockApi(t);
+  const browser = await launchBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  withDefaults(page.context());
+  await page.route('**/api/rc/attention?*', r => r.fulfill({ json: { pending: false } }));
+  const { promise: request, resolve: capture } = Promise.withResolvers();
+  await page.route('**/api/rc/ask*', r => capture(r));
+  await openApp(page, base + '/?token=fake'); await page.click('.card[data-id="s1"]');
+  const editor = page.locator('#composerInput');
+  const draft = '  keep this draft  ';
+  await editor.fill(draft);
+  await page.locator('.send-btn').tap();
+  const route = await request;
+  const readDraft = () => editor.evaluate(el => [el.value, document.activeElement === el]);
+  assert.deepEqual(await readDraft(), [draft, true], 'pending send must not clear or blur');
+  await route.fulfill({ status: 403, json: { error: 'Typed input refused' } });
+  await page.waitForFunction(() => !document.querySelector('.send-btn').disabled);
+  assert.deepEqual(await readDraft(), [draft, true], 'refused send must not clear or blur');
 });
