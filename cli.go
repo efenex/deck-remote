@@ -134,6 +134,7 @@ type sessionInfo struct {
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
 	TmuxSocket      string `json:"-"`
 	SSHHost         string `json:"-"`
+	plainClaude     bool   // launch metadata only; never expose the upstream command/arguments
 	// LastReply is a short preview of the session's last assistant message,
 	// read from the transcript (reliable regardless of tmux/registry state).
 	// Populated best-effort by handleSessions. The PWA is detail-first: it shows
@@ -209,9 +210,18 @@ func (s *server) cliListSessions(ctx context.Context) ([]sessionInfo, error) {
 			return []sessionInfo{}, nil
 		}
 	}
-	var out []sessionInfo
-	if err := json.Unmarshal(trimmed, &out); err != nil {
+	var rows []struct {
+		sessionInfo
+		Command string `json:"command"`
+		Wrapper string `json:"wrapper"`
+	}
+	if err := json.Unmarshal(trimmed, &rows); err != nil {
 		return nil, fmt.Errorf("decode JSON from %q: %w", "list --json", err)
+	}
+	out := make([]sessionInfo, 0, len(rows))
+	for _, row := range rows {
+		row.plainClaude = directClaude(row.Tool, row.Command, row.Wrapper)
+		out = append(out, row.sessionInfo)
 	}
 	return out, nil
 }

@@ -11,7 +11,7 @@
  * Contract (same-origin, bearer-token auth):
  *   GET  /api/rc/sessions    -> {sessions:[{id,title,path,group,tool,lastReply,working,activity,currentTool,ctx:{pct,tokens,window,model,asOf},...}],
  *                               quota:[{groups,fiveHour:{pct,resetsAt},sevenDay,asOf}]}
- *   GET  /api/rc/activity?id -> {working:bool, activity?:string, currentTool?:string} (live probe)
+ *   GET  /api/rc/activity?id -> {working:bool, activity?:string, currentTool?:string, promptSuggestion?:string} (live probe)
  *   GET  /api/rc/reply?id    -> {claude_session_id,content,role,timestamp}
  *   GET  /api/rc/attention?id -> {pending,kind,id,text?,questions?,actions?}
  *   POST /api/rc/attention/respond {sessionId,attentionId,action,answers}
@@ -2318,6 +2318,52 @@
     );
   }
 
+  // A hint belongs to one sheet and one live pane observation, never to the draft.
+  function wirePromptSuggestion(wrap, tool, ta, canSuggest) {
+    if (tool !== 'claude') return null;
+    const chip = el('button', 'prompt-suggestion');
+    chip.type = 'button';
+    chip.title = 'Insert suggested prompt for editing';
+    chip.hidden = true;
+    wrap.appendChild(chip);
+    let candidate = '', dismissed = '', revision = 0, expires = 0;
+    function refresh() {
+      if (Date.now() >= expires) candidate = '';
+      if (ta.value && candidate) dismissed = candidate;
+      const text = !ta.value && canSuggest() && candidate !== dismissed ? candidate : '';
+      chip.hidden = !text;
+      if (chip.textContent !== text) chip.textContent = text;
+    }
+    function dismiss() {
+      revision++;
+      if (candidate) dismissed = candidate;
+      candidate = '';
+      refresh();
+    }
+    ta.addEventListener('input', dismiss);
+    chip.addEventListener('click', () => {
+      refresh(); // Recheck the draft, menu and age at activation, including after device sleep.
+      if (chip.hidden) return;
+      ta.value = candidate;
+      ta.dispatchEvent(new Event('input'));
+      ta.focus();
+    });
+    function beginPoll() {
+      refresh();
+      const before = revision, deadline = Date.now() + 2 * ACTIVITY_MS;
+      return (activity) => {
+        if (revision !== before) return; // typed or sent while this request was in flight
+        expires = deadline;
+        const raw = activity?.promptSuggestion;
+        candidate = typeof raw === 'string' && raw.trim() ? raw : '';
+        if (activity && Date.now() < deadline && candidate !== dismissed) dismissed = ''; // fresh change or disappearance
+        if (activity?.attentionId || activity?.working) candidate = '';
+        refresh();
+      };
+    }
+    return { refresh, dismiss, beginPoll };
+  }
+
   // ----- detail sheet (ask + last reply + async pending + gated approve) -----
   function buildDetailSheet(sheet, s) {
     // DOM order top→bottom: handle (already in sheet.innerHTML) → convo (flex:1)
@@ -2442,10 +2488,13 @@
     }
     if (!structuredAsk && photoCapable) ta.placeholder = 'Add photos and an optional caption…';
     const photos = { items: [], preparing: false, sending: false };
+    const suggestion = wirePromptSuggestion(composerWrap, s.tool, ta, () => structuredAsk && !ta.disabled &&
+      !photos.items.length && !photos.preparing && !photos.sending && !approveMount.querySelector('.approve-card'));
     const photoButtons = [];
     const preview = el('div', 'photo-previews');
     preview.hidden = true;
     function updateComposer() {
+      suggestion?.refresh();
       const busy = photos.preparing || photos.sending;
       ta.readOnly = photos.sending;
       // Drafting is safe during a dialog. Sending text/photos into its pane isn't.
@@ -2496,6 +2545,7 @@
     });
     send.addEventListener('click', async () => {
       if (ta.disabled || photos.preparing || photos.sending) return;
+      suggestion?.dismiss();
       const text = ta.value.trim();
       if (photos.items.length) {
         if (text.startsWith('/')) { toast('Photos not sent', 'Use a message, not a slash command, with photos.'); return; }
@@ -2587,7 +2637,7 @@
 
     // Seed the live area from the list snapshot, then poll for fresh state.
     renderLiveActivity(s.id, { working: s.working, activity: s.activity, currentTool: s.currentTool, stalled: s.stalled });
-    startActivityPoll(s.id);
+    startActivityPoll(s.id, suggestion);
 
     renderConvo(s.id);
     loadHistory(s.id);
@@ -2653,10 +2703,8 @@
   // A picked slash command: clear the input, hide the popup, and send it.
   function selectSlash(id, ta, cmd) {
     ta.value = '';
+    ta.dispatchEvent(new Event('input'));
     ta.style.height = '';
-    const send = ta.parentElement && ta.parentElement.querySelector('.send-btn');
-    if (send) send.disabled = true;
-    hideSlashPop();
     sendSlash(id, cmd, 'auto');
   }
 
@@ -2720,8 +2768,13 @@
     ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach((ev) => button.addEventListener(ev, cancel));
   }
 
-  function startActivityPoll(id) {
+  function startActivityPoll(id, suggestion) {
     stopActivityPoll();
+    let issued = 0, applied = 0;
+    function current(seq) {
+      return timer === state.activityTimer && state.openSheetId === id &&
+        CURRENT_PROFILE === childProfile && seq >= applied;
+    }
     state.lastWorking.set(id, undefined); // unknown until the first probe lands
 	let childBusy = false, childData = null;
 	const childProfile = CURRENT_PROFILE;
@@ -2743,11 +2796,15 @@
 	  } finally { childBusy = false; }
 	}
     async function probe() {
+      if (timer !== state.activityTimer) return;
       if (state.openSheetId !== id) { stopActivityPoll(); return; }
-	  probeChildren();
+      probeChildren();
+      const seq = ++issued, receiveHint = suggestion?.beginPoll();
       try {
         const a = await api('GET', '/api/rc/activity?id=' + encodeURIComponent(id));
-        if (state.openSheetId !== id) return;
+        if (!current(seq)) return;
+        applied = seq;
+        receiveHint?.(a);
         renderLiveActivity(id, a || { working: false });
         // Keep the list snapshot in sync so the card reflects the same state.
         const s = state.sessions.get(id);
@@ -2770,11 +2827,15 @@
         reconcileTranscriptTail(id);
       } catch (_) {
         // Graceful: on error just fall back to idle, don't spam.
-        if (state.openSheetId === id) renderLiveActivity(id, { working: false });
+        if (!current(seq)) return;
+        applied = seq;
+        receiveHint?.(null);
+        renderLiveActivity(id, { working: false });
       }
     }
+    const timer = setInterval(probe, ACTIVITY_MS);
+    state.activityTimer = timer;
     probe();
-    state.activityTimer = setInterval(probe, ACTIVITY_MS);
   }
 
   // The probe carries the id of the pending request (from the sweep's cache): when it is not the one
