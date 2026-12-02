@@ -162,7 +162,7 @@ try {
       await sleep(1500);
       await d.b.execute('mobile: activateApp', { bundleId: 'com.apple.webapp' }).catch(() => {});
       d.webCtx = null; await sleep(4000);
-      await run('pwa', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v68'), d, stack, udid);
+      await run('pwa', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v69'), d, stack, udid);
     }
     for (const n of picked) await run('pwa', n, scenarios[n], d, stack, udid);
     if (hold) d = await holdLoop(d, aport);
@@ -174,7 +174,7 @@ try {
     d = await session(aport, udid, 'safari');
     await d.b.url(stack.origin + '/');
     await d.waitWeb(() => document.querySelectorAll('.card').length >= 7 ? 1 : null, 'deck in Safari', 60000);
-    if (doSw) await run('safari', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v68'), d, stack, udid);
+    if (doSw) await run('safari', 'sw-update-new', t => swCheck(t, 'new', 'deck-remote-v69'), d, stack, udid);
     for (const n of picked) await run('safari', n, scenarios[n], d, stack, udid);
     if (hold && env.pwaSkipped) d = await holdLoop(d, aport);
     await d.close();
