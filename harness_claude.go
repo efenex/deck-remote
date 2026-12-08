@@ -212,6 +212,14 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 		},
 	}
 	if req.Action != "answer" {
+		var ask pendingAsk
+		if req.Action == "submit" && strings.HasPrefix(req.AttentionID, "claude-askq-") {
+			var ok bool
+			ask, ok = a.pendingAsk(se)
+			if !ok || "claude-askq-"+ask.ToolUseID != req.AttentionID {
+				return attentionResponseResult{}, errAskChanged
+			}
+		}
 		// Check the exact card *again* under the walk lock, immediately before
 		// Esc or the review's Submit key. Neither key may reach the next prompt.
 		live, err := io.pane(ctx)
@@ -226,14 +234,22 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 		if req.Action == "dismiss" {
 			err = io.named(ctx, "Escape")
 		} else {
+			if ask.transcript != "" {
+				picks := make([]askPick, len(ap.Answers))
+				for i, answer := range ap.Answers {
+					picks[i].Text = answer
+				}
+				io.answersRecorded = ask.recordedAnswers(picks)
+			}
 			err = io.text(ctx, "1") // verified review row: digit selects and submits
 		}
 		if err != nil {
 			return attentionResponseResult{}, err
 		}
-		var ask pendingAsk
-		for _, tab := range ap.Tabs {
-			ask.Questions = append(ask.Questions, askQuestion{Header: tab.Header})
+		if len(ask.Questions) == 0 {
+			for _, tab := range ap.Tabs {
+				ask.Questions = append(ask.Questions, askQuestion{Header: tab.Header})
+			}
 		}
 		cleared, err := io.waitClosed(ctx, ask)
 		return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: err == nil, Cleared: cleared}, err

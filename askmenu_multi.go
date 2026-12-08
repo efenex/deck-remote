@@ -149,10 +149,10 @@ func (io askIO) multiSelect(ctx context.Context, ask pendingAsk, i int, ap askPa
 	return nil
 }
 
-// Claude reviews multi-select labels in toggle order, not row order. Match all
-// chosen labels exactly, with their comma separators, without splitting labels
-// that themselves contain commas. At most nine rows are remotely answerable.
-func multiReviewMatches(answer string, q askQuestion, p askPick) bool {
+func (p askPick) labels(q askQuestion) []string {
+	if p.Option > 0 {
+		return []string{q.Options[p.Option-1].Label}
+	}
 	var labels []string
 	for _, row := range p.Options {
 		labels = append(labels, q.Options[row-1].Label)
@@ -160,6 +160,14 @@ func multiReviewMatches(answer string, q askQuestion, p askPick) bool {
 	if p.Text != "" {
 		labels = append(labels, p.Text)
 	}
+	return labels
+}
+
+// Claude reviews multi-select labels in toggle order, not row order. Match all
+// chosen labels exactly, with their comma separators, without splitting labels
+// that themselves contain commas. At most nine rows are remotely answerable.
+func multiReviewMatches(answer string, q askQuestion, p askPick) bool {
+	labels := p.labels(q)
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	for i := range labels {
 		labels[i] = norm(labels[i])
