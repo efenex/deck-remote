@@ -51,8 +51,10 @@ type askQuestion struct {
 
 // pendingAsk is an AskUserQuestion tool_use the transcript has no tool_result for yet.
 type pendingAsk struct {
-	ToolUseID string
-	Questions []askQuestion
+	ToolUseID  string
+	Questions  []askQuestion
+	transcript string
+	offset     int64 // end of the transcript when this request was pending
 }
 
 // askTailBytes bounds how much of the transcript tail is read: a pending question is the last
@@ -85,6 +87,9 @@ func pendingAskFromTranscript(path string) (pendingAsk, bool) {
 		return e.ask, e.ok
 	}
 	ask, ok := scanPendingAsk(path, st.Size())
+	if ok {
+		ask.transcript, ask.offset = path, st.Size()
+	}
 	askCache.mu.Lock()
 	if len(askCache.m) > 64 {
 		askCache.m = map[string]askCacheEntry{}
@@ -559,11 +564,12 @@ func askPicks(ask pendingAsk, answers []attentionAnswer) ([]askPick, error) {
 
 // askIO is the pane and key access the answer run needs; tests fake it.
 type askIO struct {
-	initialState string // the phone's parsed menu snapshot, checked again before any keys
-	pane         func(ctx context.Context) (string, error)
-	text         func(ctx context.Context, s string) error
-	named        func(ctx context.Context, key string) error
-	enter        func(ctx context.Context) error
+	initialState    string      // the phone's parsed menu snapshot, checked again before any keys
+	answersRecorded func() bool // positive transcript evidence for this submission
+	pane            func(ctx context.Context) (string, error)
+	text            func(ctx context.Context, s string) error
+	named           func(ctx context.Context, key string) error
+	enter           func(ctx context.Context) error
 	// wait/polls bound how long a key may take to show on screen.
 	wait  time.Duration
 	polls int
@@ -612,6 +618,7 @@ func (io askIO) read(ctx context.Context, ask pendingAsk) (askPane, error) {
 // until polls until cond holds on the parsed pane (or the menu is gone, when goneOK).
 func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond func(askPane) bool) (bool, error) {
 	start := time.Now()
+	var lastErr error
 	for i := 0; i == 0 || (io.stepTimeout > 0 && time.Since(start) < io.stepTimeout) || (io.stepTimeout <= 0 && i < io.polls); i++ {
 		if i > 0 {
 			select {
@@ -621,9 +628,17 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 			}
 		}
 		pane, err := io.pane(ctx)
+		if goneOK && io.answersRecorded != nil && io.answersRecorded() {
+			return true, nil
+		}
 		if err != nil {
+			if goneOK && io.answersRecorded != nil && ctx.Err() == nil {
+				lastErr = err
+				continue // the transcript may still record the answer during this step
+			}
 			return false, err
 		}
+		lastErr = nil
 		ap, ok := parseAskPane(pane)
 		if !ok {
 			if goneOK && menuExitVisible(pane) {
@@ -632,13 +647,17 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 			continue
 		}
 		if !ap.headersMatch(ask) {
-			return false, askChanged("tabs changed while waiting for a key")
+			lastErr = askChanged("tabs changed while waiting for a key")
+			if goneOK && io.answersRecorded != nil {
+				continue // the next menu can appear before the receipt is flushed
+			}
+			return false, lastErr
 		}
 		if cond(ap) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, lastErr
 }
 
 var askReturnedPrompt = regexp.MustCompile(`^[\s│]*[❯>]\s*[│]?\s*$`)
@@ -654,7 +673,8 @@ func menuExitVisible(pane string) bool {
 		if claudeMenuFooter.MatchString(line) || claudeMenuHeader.MatchString(line) || askTabRow.MatchString(line) || line == "Review your answers" || claudeMenuSelected.MatchString(line) {
 			return false
 		}
-		if askReturnedPrompt.MatchString(line) || strings.HasPrefix(line, "⏺ User answered Claude's questions:") {
+		ack, bullet := strings.CutPrefix(line, "⏺")
+		if askReturnedPrompt.MatchString(line) || (bullet && strings.HasPrefix(strings.TrimSpace(ack), "User answered Claude's questions:")) {
 			return true
 		}
 		if i >= len(lines)-liveTailLines && (spinnerLineRe.MatchString(line) || strings.Contains(strings.ToLower(line), "esc to interrupt")) {
@@ -695,6 +715,9 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 		}
 	}
 	io.report("checking", 0, n)
+	if ask.transcript != "" {
+		io.answersRecorded = ask.recordedAnswers(picks)
+	}
 	ap, err := io.read(ctx, ask)
 	if err != nil {
 		return 0, false, err
@@ -779,8 +802,12 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 			cleared, err = io.waitClosed(ctx, ask)
 			return done, cleared, err
 		}
-		ok, err := io.until(ctx, ask, false, func(p askPane) bool {
+		// The last answer can submit directly. Only send the review key if
+		// we actually observed the review and verified every displayed answer.
+		advanced := false
+		ok, err := io.until(ctx, ask, done == n, func(p askPane) bool {
 			if !p.Editing && p.focus(ask) == i+1 {
+				advanced = true
 				expectedState = p.state()
 				return true
 			}
@@ -789,11 +816,21 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 		if err != nil || !ok {
 			return done, false, orChanged(err, "the menu did not advance")
 		}
+		if !advanced {
+			return done, true, nil
+		}
 	}
 	io.report("verifying", n, n)
-	ap, err = io.read(ctx, ask)
-	if err != nil {
-		return done, false, err
+	observedMenu := false
+	ok, err := io.until(ctx, ask, start < n, func(p askPane) bool {
+		ap, observedMenu = p, true
+		return true
+	})
+	if err != nil || !ok {
+		return done, false, orChanged(err, "could not confirm the review or submission")
+	}
+	if !observedMenu {
+		return done, true, nil
 	}
 	if ap.state() != expectedState {
 		return done, false, askChanged("review changed before submitting")
