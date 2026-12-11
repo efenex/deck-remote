@@ -39,7 +39,7 @@
        look is unchanged; the preview options below re-point them. */
     --title:#fff; --on-accent:#0b0f1a; --code-bg:#0c0d14; --grabber:#3a3f59;
     --btn-off-bg:#2c3350; --btn-off-fg:#565f89; --toast-bg:rgba(36,40,59,.96); --vbanner-info-bg:#3b4261;
-    --appbar-fade:rgba(26,27,38,0); --tabbar-fade:rgba(22,22,30,0);
+    --tabbar-fade:rgba(22,22,30,0);
     --round:1; /* multiplies every fixed border-radius; flat sets it near 0 */
     --pad-card:13px 14px; --gap-card:10px; --gap-card-in:6px; --min-card:64px; --gap-section:14px;
     --pad-msg:8px 2px 8px 8px; --font-msg:14px; --lh-msg:1.55; --pad-convo:14px 16px 8px;
@@ -69,10 +69,14 @@
   [hidden]{display:none !important}
 
   /* ---------- top app bar ---------- */
-  .appbar{position:sticky;top:0;z-index:40;background:linear-gradient(180deg,var(--bg) 70%,var(--appbar-fade));
+  .appbar{position:sticky;top:0;z-index:40;background:var(--bg);
     padding:calc(6px + var(--safe-top)) 18px 12px}
-  .appbar-row{display:flex;align-items:center;justify-content:space-between}
+  .appbar-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .appbar-heading{min-width:0}
+  .appbar-heading + .icon-btn{flex-shrink:0}
   .appbar-title{font-size:var(--title-size);font-weight:800;color:var(--title);letter-spacing:-.5px}
+  .appbar-sub{font-size:13px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
+  .appbar-sub.stale{color:var(--red)}
   .appbar-title .dot{color:var(--accent)}
   .title-led{display:inline-block;width:9px;height:9px;border-radius:50%;margin-left:8px;vertical-align:middle;background:var(--muted)}
   .title-led.live{background:var(--green)}
@@ -778,7 +782,7 @@ html[data-theme=opencode]{
   --purple:#9d7cd8; --orange:#f5a742; --cyan:#56b6c2;
   --title:#eeeeee; --code-bg:#141414; --grabber:#3a3a3a; --btn-off-bg:#1e1e1e; --btn-off-fg:#5c5c5c;
   --toast-bg:rgba(30,30,30,.96); --vbanner-info-bg:#262626;
-  --appbar-fade:rgba(10,10,10,0); --tabbar-fade:rgba(10,10,10,0);
+  --tabbar-fade:rgba(10,10,10,0);
   --turn-me-bg:#1e1e1e; --turn-me-edge:#5c9cf5;
 }
 /* colour: light ("paper") — the Tokyo hues darkened to AA on white */
@@ -791,7 +795,7 @@ html[data-theme=light]{
   --purple:#7a4fd0; --orange:#c2540c; --cyan:#0b7aa3;
   --title:#111418; --on-accent:#ffffff; --code-bg:#f0f1f4; --grabber:#c9cdd5;
   --btn-off-bg:#e3e6ec; --btn-off-fg:#9aa1ad; --toast-bg:rgba(255,255,255,.97); --vbanner-info-bg:#e3e8f5;
-  --appbar-fade:rgba(245,245,242,0); --tabbar-fade:rgba(255,255,255,0);
+  --tabbar-fade:rgba(255,255,255,0);
   --glow-wait:0 0 8px rgba(148,98,0,.35);
   --turn-me-bg:#e9edf5; --turn-me-edge:var(--accent);
 }
@@ -1026,11 +1030,13 @@ html[data-turns=block] .ts{margin-left:4px}
 
   <!-- TOWER tab (optional; shown when the server has --tower-overview) -->
   <div class="screen" id="screenTower" hidden>
-    <div class="appbar"><div class="appbar-row"><div class="appbar-title">Tower</div>
-      <div class="appbar-actions">
-        <span class="appbar-sub" id="towerAsOf"></span>
-        <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
-      </div></div></div>
+    <div class="appbar"><div class="appbar-row">
+      <div class="appbar-heading">
+        <div class="appbar-title">Tower</div>
+        <div class="appbar-sub" id="towerAsOf"></div>
+      </div>
+      <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
+    </div></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
 

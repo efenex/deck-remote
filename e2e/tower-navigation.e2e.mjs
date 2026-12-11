@@ -22,6 +22,7 @@ test('Tower reply leaves tab navigation reachable with stale keyboard metrics', 
     }
     if (p.endsWith('/whoami')) return r.fulfill({ json: { actions_enabled: true, act: true } });
     if (p.endsWith('/model')) return r.fulfill({ json: { model: {
+      generated_at: '2026-12-11T17:51:33Z',
       header: 'Fixture tower', sections: [{ id: 'waiting', title: 'WAITING ON YOU', count: 1, items: [
         { kind: 'ask', id: 'fixture-ask', key: 'ask:fixture-ask', status: 'waiting', blocks: [{ k: 'p', t: 'Fixture question' }] },
       ] }],
@@ -37,6 +38,21 @@ test('Tower reply leaves tab navigation reachable with stale keyboard metrics', 
   await page.locator('#tabTower').tap();
   await page.waitForFunction(el => !el.isConnected, initialInput);
   await input.waitFor();
+  const header = page.locator('#screenTower .appbar');
+  const title = await header.locator('.appbar-title').boundingBox();
+  const stamp = await header.locator('#towerAsOf').boundingBox();
+  const refresh = await header.getByRole('button', { name: 'Refresh' }).boundingBox();
+  assert.ok(title && stamp && stamp.y >= title.y + title.height, 'Tower data age must sit below the title');
+  assert.ok(refresh && stamp.x + stamp.width < refresh.x && refresh.x + refresh.width <= 390, 'Refresh must remain clear of the subtitle and on screen');
+  const bars = await page.locator('.screen .appbar').evaluateAll(els => els.map(el => {
+    const css = getComputedStyle(el);
+    return [css.position, css.backgroundImage, css.backgroundColor, getComputedStyle(document.body).backgroundColor];
+  }));
+  for (const [position, image, background, body] of bars) {
+    assert.equal(position, 'sticky');
+    assert.equal(image, 'none');
+    assert.equal(background, body, 'sticky tabs must use the opaque page background');
+  }
   const fontSize = await input.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
   assert.ok(fontSize >= 16, `Tower reply font must not trigger iOS focus zoom (got ${fontSize}px)`);
   for (const outcome of ['cancel', 'success', 'failure']) {
