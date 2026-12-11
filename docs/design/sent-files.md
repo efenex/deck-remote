@@ -10,7 +10,10 @@ phone when that is safe. Code: `sentfile.go`, `web/sentfile.js`.
   `{type:"tool_use", id:"toolu_…", name:"SendUserFile", input:{files:[abs paths], caption?, status, display}}`.
 - Result: a `user` line with `{type:"tool_result", tool_use_id, content:"N files delivered…" | "1 file could NOT be delivered…"}`
   and a top-level `toolUseResult:{caption, display, attachments:[{path, size, media_type, isImage,
-  pathValidated, file_uuid | upload_error + upload_error_code, content_sha256?}]}`.
+  pathValidated, file_uuid?, upload_error?, upload_error_code?, content_sha256?}]}`.
+  A matching attachment counts as delivered unless it has an upload error or code, or the tool
+  result reports failure (`is_error` or `could NOT be delivered`). A successful result can say
+  `1 file delivered to user.` and omit `file_uuid` entirely (observed in 2.1.345).
 - The transcript also carries `api-request-blob` copies of both. They are ignored.
 
 No equivalent was found on this host for Codex or opencode. The feature is Claude only.

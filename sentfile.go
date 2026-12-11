@@ -272,12 +272,12 @@ func (st *sentScan) useLine(line []byte) {
 }
 
 type sentAttachment struct {
-	Path          string `json:"path"`
-	Size          int64  `json:"size"`
-	PathValidated bool   `json:"pathValidated"`
-	FileUUID      string `json:"file_uuid"`
-	UploadError   string `json:"upload_error"`
-	SHA256        string `json:"content_sha256"`
+	Path            string `json:"path"`
+	Size            int64  `json:"size"`
+	PathValidated   bool   `json:"pathValidated"`
+	UploadError     string `json:"upload_error"`
+	UploadErrorCode string `json:"upload_error_code"`
+	SHA256          string `json:"content_sha256"`
 }
 
 func (st *sentScan) resultLine(line []byte) {
@@ -322,6 +322,15 @@ func (st *sentScan) resultLine(line []byte) {
 		if b.IsError {
 			card.Error = firstLine(text)
 		}
+		failure := card.Error
+		if failure == "" {
+			switch {
+			case strings.Contains(strings.ToLower(text), "could not be delivered"):
+				failure = firstLine(text)
+			case b.IsError:
+				failure = "tool reported an error"
+			}
+		}
 		for _, p := range u.files {
 			sf := sentFile{Name: filepath.Base(p), Path: p}
 			found := false
@@ -336,17 +345,19 @@ func (st *sentScan) resultLine(line []byte) {
 				switch {
 				case a.UploadError != "":
 					sf.Reason = a.UploadError
-				case a.FileUUID != "":
-					sf.Delivered = true
+				case a.UploadErrorCode != "":
+					sf.Reason = a.UploadErrorCode
+				case failure != "":
+					sf.Reason = failure
 				default:
-					sf.Reason = "no upload id in the result"
+					sf.Delivered = true // Successful attachments need not include file_uuid.
 				}
 				break
 			}
 			if !found {
 				sf.Reason = "not in the tool result"
-				if card.Error != "" {
-					sf.Reason = card.Error
+				if failure != "" {
+					sf.Reason = failure
 				} else if len(res.Attachments) == 0 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
 					sf.Delivered, sf.Reason = true, ""
 				}

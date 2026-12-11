@@ -94,6 +94,34 @@ func TestSentScanDeliveredNotDeliveredMultiCaptionless(t *testing.T) {
 	}
 }
 
+func TestSentScanAttachmentDeliveryStatus(t *testing.T) {
+	const path = "/Users/example/report.md"
+	for _, tc := range []struct {
+		name, text, attachmentFields, reason string
+	}{
+		{name: "without_uuid", text: "1 file delivered to user."},
+		{name: "failure_text", text: "1 file could NOT be delivered to the user: upload unavailable", attachmentFields: `,"file_uuid":"u1"`, reason: "1 file could NOT be delivered to the user: upload unavailable"},
+		{name: "error_message", text: "1 file delivered to user.", attachmentFields: `,"upload_error":"upload unavailable"`, reason: "upload unavailable"},
+		{name: "error_code", text: "1 file delivered to user.", attachmentFields: `,"upload_error_code":"upload_failed"`, reason: "upload_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transcript := filepath.Join(t.TempDir(), "t.jsonl")
+			text, _ := json.Marshal(tc.text)
+			writeSentTranscript(t, transcript, sufUse("toolu_report", "Report", path),
+				`{"type":"user","timestamp":"2026-12-11T17:53:17Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_report","content":`+string(text)+`}]},`+
+					`"toolUseResult":{"caption":"Report","display":"attach","attachments":[{"path":"`+path+`","size":22661,"isImage":false,"media_type":"text/markdown","pathValidated":true`+tc.attachmentFields+`}]}}`+"\n")
+			cards, err := scanSentFiles(transcript)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != 1 {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			f := cards[0].Files[0]
+			if f.Delivered != (tc.reason == "") || f.Reason != tc.reason || !f.validated || f.Size != 22661 {
+				t.Fatalf("attachment=%+v, want delivered=%v reason=%q", f, tc.reason == "", tc.reason)
+			}
+		})
+	}
+}
+
 func TestSentScanIgnoresProseBlobsAndForgedResults(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "t.jsonl")
 	prose, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",

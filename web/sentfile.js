@@ -27,9 +27,9 @@
   function where(card, f) { return 'on ' + (card.host || 'the host') + ': ' + f.path; }
 
   function fileStatus(card, f) {
-    if (card.error && !f.delivered) return { ok: false, text: 'not delivered: ' + card.error };
     if (f.delivered) return { ok: true, text: 'delivered' };
-    return { ok: false, text: 'not delivered' + (f.reason ? ': ' + f.reason : '') };
+    const reason = f.reason || card.error;
+    return { ok: false, text: 'not delivered' + (reason ? ': ' + reason : '') };
   }
 
   function summary(card) {
