@@ -366,9 +366,10 @@ func (st *sentScan) resultLine(line []byte) {
 		if b.IsError {
 			card.Error = firstLine(text)
 		}
-		// Two failure sources: is_error fails the whole call, so it reaches every
-		// file. The "could NOT be delivered" text may name only some of the files;
-		// it stands in for per-file outcomes only when no attachment has its own.
+		// Failure sources, per file: the attachment's own error; its line under
+		// "could NOT be delivered", which lists each failed file by path; is_error,
+		// which fails the whole call and so reaches every file. The text as a
+		// whole stands in for per-file outcomes only when no attachment has its own.
 		callFailure := card.Error
 		if callFailure == "" && b.IsError {
 			callFailure = "tool reported an error"
@@ -398,9 +399,16 @@ func (st *sentScan) resultLine(line []byte) {
 				// The attachment's path is the one Claude Code resolved and validated.
 				sf.Path, sf.Name = a.Path, filepath.Base(a.Path)
 				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
-				switch own := a.ownError(); {
+				own := a.ownError()
+				listed, isListed := "", false
+				if own == "" {
+					listed, isListed = listedFailure(text, a.Path)
+				}
+				switch {
 				case own != "":
 					sf.Reason = own
+				case isListed:
+					sf.Reason = listed
 				case failure != "":
 					sf.Reason = failure
 				default:
@@ -420,6 +428,33 @@ func (st *sentScan) resultLine(line []byte) {
 		}
 		st.cards = append(st.cards, card)
 	}
+}
+
+// listedFailure reports whether text lists path as a failed file: a line
+// "  <path>" in the indented block under a "could NOT be delivered" header,
+// the path followed by the end of the line, a space, ":" or "(" (so /r/q.md is
+// not /r/q.mdx). The reason is the text after the first ":" past the path, as
+// in "  /tmp/x.html (31.0 MiB): 31.0 MiB exceeds…"; without one, the line.
+func listedFailure(text, path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	inBlock := false
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			inBlock = strings.Contains(strings.ToLower(line), "could not be delivered")
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "  "+path)
+		if !inBlock || !ok || (rest != "" && !strings.ContainsAny(rest[:1], " :(")) {
+			continue
+		}
+		if _, why, ok := strings.Cut(rest, ":"); ok && strings.TrimSpace(why) != "" {
+			return strings.TrimSpace(why), true
+		}
+		return strings.TrimSpace(line), true
+	}
+	return "", false
 }
 
 // sentPathMatch reports whether attachment path abs is the file the tool_use

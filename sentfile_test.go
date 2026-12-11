@@ -193,6 +193,65 @@ func TestSentScanMixedResultMissingFile(t *testing.T) {
 	}
 }
 
+// In a partly failed send, a file listed under "could NOT be delivered" is not
+// delivered even when its attachment has no error of its own; the reason is
+// the text after its path on that line.
+func TestSentScanMixedResultListedFailure(t *testing.T) {
+	type file struct{ path, own, want string } // want "" = delivered
+	for _, tc := range []struct {
+		name, text string
+		files      []file
+	}{
+		{name: "witness",
+			text:  "1 file delivered to user.\n  /r/a.png\n2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md: quota",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		// /r/q.md is a prefix of the listed /r/q.mdx and is not the same file.
+		{name: "path_prefix",
+			text:  "2 files delivered to user.\n  /r/a.png\n  /r/q.md\n2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.mdx: quota",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", ""}, {"/r/q.mdx", "", "quota"}}},
+		// The real line shape: size in parentheses, then a trailer line.
+		{name: "size_and_trailer",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html (31.0 MiB): too big\n  /r/x.html (31.0 MiB): 31.0 MiB exceeds the 30 MiB upload limit\nTell the user the file was not delivered and why.",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/x.html", "", "31.0 MiB exceeds the 30 MiB upload limit"}}},
+		// A line with only the path: the reason is the path.
+		{name: "bare_path",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "/r/q.md"}}},
+		{name: "colon_in_path",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/c:d.md: quota",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/c:d.md", "", "quota"}}},
+		// Only the indented block under the header counts: a file listed in a
+		// later delivered block stays delivered.
+		{name: "failed_block_first",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md: quota\n1 file delivered to user.\n  /r/a.png",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}, {"/r/a.png", "", ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "t.jsonl")
+			var paths []string
+			var atts []map[string]any
+			for _, f := range tc.files {
+				paths = append(paths, f.path)
+				a := map[string]any{"path": f.path, "size": 5, "pathValidated": true}
+				if f.own != "" {
+					a["upload_error"] = f.own
+				}
+				atts = append(atts, a)
+			}
+			writeSentTranscript(t, p, sufUse("toolu_L", "", paths...), sufMapResult("toolu_L", tc.text, false, atts...))
+			cards, err := scanSentFiles(p)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != len(tc.files) {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			for i, want := range tc.files {
+				if f := cards[0].Files[i]; f.Delivered != (want.want == "") || f.Reason != want.want {
+					t.Errorf("file %d = %+v, want reason %q", i, f, want.want)
+				}
+			}
+		})
+	}
+}
+
 // partial_error (2.1.345: reached only some viewers) is not delivered; its shape
 // is unconfirmed, so any non-empty value counts and null/false/"" do not.
 func TestSentScanPartialError(t *testing.T) {

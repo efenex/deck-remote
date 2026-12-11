@@ -14,8 +14,10 @@ phone when that is safe. Code: `sentfile.go`, `web/sentfile.js`.
   A matching attachment counts as delivered unless it has its own error (`upload_error`,
   `upload_error_code`, or `partial_error`: reached only some viewers, shown as "partly delivered"),
   or the call failed as a whole (`is_error`, applied to every file). The `could NOT be delivered`
-  text applies to every file only when no attachment carries its own error: in a send that partly
-  fails, the attachments say which file failed. A successful result can say
+  header is followed by one indented line per failed file, `  <abs path> (size): reason`; an
+  attachment listed there is not delivered, with that reason, even without an error of its own
+  (the path must match exactly, then a space, `:`, `(` or end of line). The text as a whole
+  applies to every file only when no attachment carries its own error. A successful result can say
   `1 file delivered to user.` and omit `file_uuid` entirely (observed in 2.1.345).
   `partial_error` is known only from the 2.1.345 binary's strings; its shape is unconfirmed, so a
   string, `true` or an object (`message`/`error`) counts, and `null`/`false`/`""` do not.
