@@ -50,7 +50,7 @@
     const url = new URL(location.href);
     const fromUrl = url.searchParams.get('token');
     if (fromUrl) {
-      localStorage.setItem(TOKEN_KEY, fromUrl);
+      lsSet(TOKEN_KEY, fromUrl);
       // Strip the token from the address bar so it isn't left in history.
       url.searchParams.delete('token');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
@@ -162,7 +162,13 @@
     // sortGroupsByActivity ON by default (most-recent/working groups float up).
     return Object.assign({ approve: true, finished: false, stall: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
   }
-  function savePrefs(p) { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); }
+  // The app's own storage writes (token, prefs): a sent file's stores share the
+  // origin quota, so a full quota drops those first (sentfile.js safeSet).
+  function lsSet(k, v) {
+    if (window.DeckSentFile && DeckSentFile.safeSet(localStorage, k, v)) return;
+    localStorage.setItem(k, v); // no sent-file data to drop: fail as before
+  }
+  function savePrefs(p) { lsSet(PREFS_KEY, JSON.stringify(p)); }
   let prefs = loadPrefs();
 
   // Per-group manual collapse overrides. A value here OVERRIDES the stale default
@@ -228,7 +234,7 @@
   $('#tokenSave').addEventListener('click', () => {
     const v = $('#tokenInput').value.trim();
     if (!v) { $('#tokenErr').textContent = 'Enter a token.'; return; }
-    localStorage.setItem(TOKEN_KEY, v);
+    lsSet(TOKEN_KEY, v);
     TOKEN = v;
     tokenScreen.hidden = true;
     appEl.hidden = false;
@@ -243,7 +249,7 @@
   // the 6-digit code.
   let pairScanner = null;
   function enterApp(tok) {
-    localStorage.setItem(TOKEN_KEY, tok);
+    lsSet(TOKEN_KEY, tok);
     TOKEN = tok;
     tokenScreen.hidden = true;
     appEl.hidden = false;
@@ -271,7 +277,7 @@
       pairUI('error', 'Not paired: ' + (e.message || e));
       return;
     }
-    localStorage.setItem(TOKEN_KEY, data.token);
+    lsSet(TOKEN_KEY, data.token);
     TOKEN = data.token;
     const canPasskey = data.passkeyGrant > 0 && window.PublicKeyCredential && navigator.credentials;
     if (!canPasskey) { enterApp(data.token); return; }
@@ -416,6 +422,111 @@
   }
 
   $('#docBack').addEventListener('click', docBack);
+
+  // ---- Sent-file viewer (SendUserFile cards, sentfile.go/sentfile.js) ----
+  // The server finds the path from the session's own transcript; we only send
+  // ids. The returned URL carries a 2-minute ticket for that one file. HTML runs
+  // in a sandboxed frame without allow-same-origin (the response CSP enforces the
+  // same even top-level): it cannot reach this page, its storage or the API.
+  const sfv = { frame: null, path: '', seq: 0, dl: null };
+  function sfCard(sessionId, cardId) {
+    const conv = state.convos && state.convos.get ? state.convos.get(sessionId) : null;
+    const hit = conv && conv.find((t) => t.role === 'file' && t.file && t.file.id === cardId);
+    if (hit) return hit.file;
+    const n = inbox.items.find((x) => x.file && x.file.id === cardId);
+    return n ? n.file : null;
+  }
+  async function openSentFile(sessionId, cardId, index) {
+    const seq = ++sfv.seq;
+    const card = sfCard(sessionId, cardId) || { files: [] };
+    const f = card.files[index] || { name: 'file', path: '' };
+    let r;
+    try { r = await api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }); } catch (e) {
+      if (seq === sfv.seq) toast('Cannot open ' + (f.name || 'file'), (f.path ? DeckSentFile.where(card, f) + ' — ' : '') + (e.message || String(e)));
+      return;
+    }
+    if (seq !== sfv.seq) return;
+    if (r.kind === 'download') {
+      const a = document.createElement('a');
+      a.href = r.url; a.download = r.name || f.name || 'download'; a.rel = 'noopener';
+      document.body.appendChild(a); a.click(); a.remove();
+      return;
+    }
+    const body = $('#sfBody');
+    body.innerHTML = '';
+    $('#sfBar').hidden = true;
+    $('#sfTitle').textContent = r.name || f.name || 'File';
+    $('#sfSub').textContent = DeckSentFile.where(card, f) + (r.size ? ' · ' + DeckSentFile.humanSize(r.size) : '');
+    // "Open in tab" only for passive types: a top-level HTML page could navigate
+    // anywhere carrying its own content (the frame keeps it inside the viewer).
+    const tab = $('#sfTab');
+    tab.href = r.url;
+    tab.hidden = r.kind === 'html';
+    sfv.frame = null; sfv.path = f.path || '';
+    if (r.kind === 'image') {
+      const img = el('img', 'sf-img');
+      img.alt = r.name || '';
+      img.src = r.url;
+      body.appendChild(img);
+    } else {
+      const fr = document.createElement('iframe');
+      fr.className = 'sf-frame';
+      fr.title = r.name || 'file';
+      fr.referrerPolicy = 'no-referrer';
+      if (r.kind === 'html') {
+        fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
+        fr.name = DeckSentFile.seedName(DeckSentFile.loadStore(localStorage, sfv.path));
+      } else if (r.kind !== 'pdf') {
+        fr.setAttribute('sandbox', ''); // text: no script at all
+      }
+      fr.src = r.url;
+      body.appendChild(fr);
+      sfv.frame = fr;
+    }
+    $('#sfView').hidden = false;
+  }
+  function closeSentFile() {
+    $('#sfView').hidden = true;
+    $('#sfBody').innerHTML = '';
+    sfv.frame = null; sfv.seq++; sfv.dl = null;
+  }
+  $('#sfBack').addEventListener('click', closeSentFile);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sfView').hidden) closeSentFile(); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('[data-sf-card]');
+    if (!b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSentFile(b.dataset.sfSession, b.dataset.sfCard, Number(b.dataset.sfIndex) || 0);
+  });
+  window.addEventListener('message', (ev) => {
+    const m = DeckSentFile.checkMessage(ev, sfv.frame && sfv.frame.contentWindow);
+    if (!m) return;
+    if (m.drSentfile === 'store') {
+      const next = DeckSentFile.applyStore(DeckSentFile.loadStore(localStorage, sfv.path), m.key, m.value);
+      if (next) DeckSentFile.saveStore(localStorage, sfv.path, next);
+      return;
+    }
+    // A download from inside the file (e.g. its Export JSON): offer it here,
+    // on a tap of our own, where Save and the share sheet work.
+    sfv.dl = m;
+    $('#sfDlName').textContent = m.name + ' (' + DeckSentFile.humanSize(m.blob.size) + ')';
+    $('#sfShare').hidden = !(navigator.canShare && navigator.canShare({ files: [new File([m.blob], m.name, { type: m.blob.type || 'application/octet-stream' })] }));
+    $('#sfBar').hidden = false;
+  });
+  $('#sfSave').addEventListener('click', () => {
+    if (!sfv.dl) return;
+    const u = URL.createObjectURL(sfv.dl.blob);
+    const a = document.createElement('a');
+    a.href = u; a.download = sfv.dl.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  });
+  $('#sfShare').addEventListener('click', async () => {
+    if (!sfv.dl) return;
+    const file = new File([sfv.dl.blob], sfv.dl.name, { type: sfv.dl.blob.type || 'application/octet-stream' });
+    try { await navigator.share({ files: [file] }); } catch (e) { if (e && e.name !== 'AbortError') toast('Share failed', e.message || String(e)); }
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#docView').hidden) docBack(); });
   document.addEventListener('click', (e) => {
     const a = e.target.closest && e.target.closest('a.doclink');
@@ -1554,6 +1665,7 @@
   const INBOX_KIND = {
     approval: ['Approval', 'k-needs'], question: ['Question', 'k-needs'], stall: ['Stalled', 'k-stall'],
     reply: ['Reply', 'k-reply'], error: ['Error', 'k-err'], test: ['Test', ''],
+    file: ['File', 'k-reply'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
   const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
@@ -1652,12 +1764,14 @@
           '<div class="card-meta">' + esc(fmtWhen(n.at)) + '</div></div>' +
         '<div class="notif-kind"><span class="kind-chip ' + kind[1] + '">' + esc(kind[0]) + '</span>' +
           (handled ? '<span class="kind-chip k-done">handled</span>' : '') + '</div>' +
-        '<div class="notif-body">' + renderMarkdown(n.body || '') + '</div>' +
+        (n.file ? '<div class="notif-file"></div>' : '<div class="notif-body">' + renderMarkdown(n.body || '') + '</div>') +
         (n.sessionId
           ? '<div class="notif-actions"><button class="notif-open" data-open="' + esc(n.sessionId) + '"' + (known ? '' : ' disabled') + '>' +
             (known ? 'Open session ›' : 'Session no longer listed') + '</button></div>'
           : '');
+      if (n.file) $('.notif-file', card).appendChild(DeckSentFile.cardEl(document, n.file, n.sessionId || '', null));
       card.addEventListener('click', (e) => {
+        if (e.target.closest('[data-sf-card]')) return; // the file's own Open (delegated)
         const btn = e.target.closest('[data-open]');
         if (btn) { e.stopPropagation(); openSession(btn.dataset.open); return; }
         if (e.target.closest('[data-act]')) return; // code-block toolbar
@@ -2897,6 +3011,11 @@
     if (m.role === 'boundary') {
       return { role: 'boundary', content: m.content || 'Conversation cleared', ts: m.ts, hist: true };
     }
+    if (m.role === 'file') {
+      // SendUserFile card (sentfile.go). Never a reply bubble, even without a card body.
+      // content: never null, or the tail reconcile (newTailTurns) would re-append it every poll.
+      return { role: 'file', file: m.file || { id: '', files: [] }, content: m.content || '', id: m.id, ts: m.ts, hist: true };
+    }
     const role = m.role === 'user' ? 'me' : 'reply';
     const content = role === 'reply' ? cleanReplyContent(m.content) : (m.content || '');
     const images = m.images || (role === 'me' ? DeckThread.photoCount(content) : 0);
@@ -3165,6 +3284,8 @@
         convo.appendChild(d);
       } else if (e.role === 'boundary') {
         convo.appendChild(el('div', 'boundary', e.content));
+      } else if (e.role === 'file') {
+        convo.appendChild(DeckSentFile.cardEl(document, e.file, id, fmtTime));
       } else if (e.role === 'bash') {
         // Operator's `!` shell line: compact `$ cmd` + output block (escaped).
         const html = DeckThread.bashBlockHTML(e);

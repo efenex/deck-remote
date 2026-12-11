@@ -229,6 +229,8 @@ type pushPayload struct {
 	// ID is the inbox entry this push records; URL deep-links a tap to it.
 	ID  string `json:"id,omitempty"`
 	URL string `json:"url,omitempty"`
+	// File is the SendUserFile card of a "file" push (inbox only, never on the wire).
+	File *sentCard `json:"-"`
 }
 
 // sendResult is the per-subscription outcome of a delivery attempt, surfaced by

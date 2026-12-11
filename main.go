@@ -64,6 +64,10 @@ type config struct {
 
 	docExts  string // comma-separated extensions the doc viewer may read; empty = defaultDocExts
 	docRoots string // comma-separated roots the doc viewer may read (doc.go); empty = defaultDocRoots
+
+	// sentFileRoots are extra roots (on top of the doc roots) a file sent with
+	// SendUserFile may be opened from (sentfile.go); empty = doc roots only.
+	sentFileRoots string
 }
 
 func loadConfig() config {
@@ -97,6 +101,7 @@ func loadConfig() config {
 	flag.StringVar(&c.towerModelScript, "tower-model-script", def("DECK_REMOTE_TOWER_MODEL_SCRIPT", ""), "path to scripts/tower_model.py (default: next to the binary)")
 	flag.StringVar(&c.docRoots, "doc-roots", def("DECK_REMOTE_DOC_ROOTS", ""), "comma-separated directories the doc viewer (GET /api/rc/doc) may read; ~/ expands; default "+defaultDocRoots)
 	flag.StringVar(&c.docExts, "doc-exts", def("DECK_REMOTE_DOC_EXTS", ""), "comma-separated file extensions the doc viewer may read; default "+defaultDocExts+" (add .log knowingly: logs carry tokens and env dumps)")
+	flag.StringVar(&c.sentFileRoots, "sent-file-roots", def("DECK_REMOTE_SENT_FILE_ROOTS", ""), "comma-separated directories, besides the doc roots, that files a session sent with SendUserFile may be opened from (e.g. /tmp); default none")
 	flag.Parse()
 
 	if c.stallPolls < 1 {
@@ -256,6 +261,8 @@ type server struct {
 	typedOK     bool
 	promptOK    bool // --require-input-prompt pins queued children to guarded tmux
 	imageOK     bool
+
+	sentTickets *sentTicketStore // sent-file open tickets (sentfile.go)
 }
 
 func newServer(cfg config, upstream *url.URL) *server {
@@ -313,6 +320,7 @@ func newServer(cfg config, upstream *url.URL) *server {
 	}
 	s.phones = newPhoneLog(home)
 	s.hub.tap = s.phones.tap
+	s.sentTickets = newSentTicketStore()
 	return s
 }
 
@@ -358,6 +366,8 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/rc/tower", s.auth(http.HandlerFunc(s.handleTower)))
 	mux.Handle("GET /api/rc/tower/whoami", s.auth(http.HandlerFunc(s.handleTowerWhoami)))
 	mux.Handle("GET /api/rc/doc", s.authDoc(http.HandlerFunc(s.handleDoc)))
+	mux.Handle("POST /api/rc/sentfile/open", s.authDoc(http.HandlerFunc(s.handleSentFileOpen))) // sentfile.go
+	mux.HandleFunc("GET /api/rc/sentfile/raw/{ticket}/{name}", s.handleSentFileRaw)             // ticket-only (sentfile.go)
 	mux.Handle("GET /api/rc/version", s.auth(http.HandlerFunc(s.handleVersion)))
 	mux.Handle("POST /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagPost))) // arm self-diagnostic from the phone (armdiag.go)
 	mux.Handle("GET /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagGet)))
@@ -489,7 +499,7 @@ func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+		log.Printf("%s %s %s", r.Method, redactSentTicket(r.URL.Path), time.Since(start).Round(time.Millisecond))
 	})
 }
 
