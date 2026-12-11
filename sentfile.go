@@ -13,15 +13,18 @@ package main
 // named SendUserFile on an assistant line, paired with its tool_result) and
 // takes the path from there. The path then passes the doc viewer's policy
 // (roots, fold()ed denylist, symlink resolution, O_NOFOLLOW_ANY open, kernel
-// path re-check, single-link regular file) with a sent-file extension table, a
-// 30 MiB cap and, when the transcript recorded one, the size and sha256 of the
-// bytes that were sent. The bytes are fetched through a short-lived ticket URL
+// path re-check, single-link regular file) with a sent-file extension table
+// (same extension as sent), a 30 MiB cap and the recorded size of the bytes
+// that were sent (sha256 too when recorded; Claude Code 2.1.x does not record
+// it). The bytes are fetched through a short-lived ticket URL
 // (an iframe cannot send the bearer header), minted behind authDoc.
 //
 // Rendering: every served response carries its own Content-Security-Policy.
 // HTML runs with `sandbox allow-scripts` (an opaque origin: no deck-remote
 // storage, cookies or same-origin API reachable even when opened top-level),
-// connect-src 'none', inline script/style and data:/blob: media only.
+// connect-src 'none', inline script/style and data:/blob: media only. That is
+// not a network block: the page can still navigate its own frame anywhere and
+// so send out what it has, its own content (docs/design/sent-files.md).
 
 import (
 	"bufio"
@@ -124,6 +127,7 @@ type sentCard struct {
 
 type sentUse struct {
 	files   []string
+	cwd     string // the assistant line's cwd: what a relative path is relative to
 	caption string
 	status  string
 }
@@ -241,6 +245,7 @@ func (st *sentScan) line(line []byte) {
 func (st *sentScan) useLine(line []byte) {
 	var l struct {
 		Type    string `json:"type"`
+		Cwd     string `json:"cwd"`
 		Message struct {
 			Role    string `json:"role"`
 			Content []struct {
@@ -262,7 +267,7 @@ func (st *sentScan) useLine(line []byte) {
 		if b.Type != "tool_use" || b.Name != "SendUserFile" || b.ID == "" || len(b.Input.Files) == 0 {
 			continue
 		}
-		st.uses[b.ID] = sentUse{files: b.Input.Files, caption: b.Input.Caption, status: b.Input.Status}
+		st.uses[b.ID] = sentUse{files: b.Input.Files, cwd: l.Cwd, caption: b.Input.Caption, status: b.Input.Status}
 	}
 }
 
@@ -321,10 +326,12 @@ func (st *sentScan) resultLine(line []byte) {
 			sf := sentFile{Name: filepath.Base(p), Path: p}
 			found := false
 			for _, a := range res.Attachments {
-				if a.Path != p {
+				if !sentPathMatch(p, u.cwd, a.Path) {
 					continue
 				}
 				found = true
+				// The attachment's path is the one Claude Code resolved and validated.
+				sf.Path, sf.Name = a.Path, filepath.Base(a.Path)
 				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
 				switch {
 				case a.UploadError != "":
@@ -348,6 +355,27 @@ func (st *sentScan) resultLine(line []byte) {
 		}
 		st.cards = append(st.cards, card)
 	}
+}
+
+// sentPathMatch reports whether attachment path abs is the file the tool_use
+// named as p. Claude Code records absolute paths in the result; the input may
+// be relative to the session's cwd. Without a cwd a relative p only matches an
+// attachment that ends in it at a path boundary.
+func sentPathMatch(p, cwd, abs string) bool {
+	if p == abs {
+		return true
+	}
+	if abs == "" || !filepath.IsAbs(abs) || p == "" {
+		return false
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p) == filepath.Clean(abs)
+	}
+	rel := filepath.Clean(p)
+	if cwd != "" {
+		return filepath.Join(cwd, rel) == filepath.Clean(abs)
+	}
+	return !strings.HasPrefix(rel, "..") && strings.HasSuffix(filepath.Clean(abs), string(filepath.Separator)+rel)
 }
 
 func toolResultText(raw json.RawMessage) string {
@@ -395,6 +423,11 @@ func (s *server) sentCfg() docCfg {
 			continue
 		}
 		p = filepath.Clean(p)
+		// The denylist is relative to the root; "/" or the home dir as a root
+		// would expose ~/.ssh-adjacent names the denylist was never meant to carry alone.
+		if p == "/" || p == filepath.Clean(s.cfg.homeDir) {
+			continue
+		}
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			roots = append(roots, docRoot{lex: p, real: real})
 		}
@@ -428,6 +461,8 @@ func annotateSent(cards []sentCard, cfg docCfg, host string) []sentCard {
 				f.Why = "this file type is not served"
 			case f.Size > sentFileMaxBytes:
 				f.Why = "larger than the 30 MiB serve cap"
+			case f.Size <= 0:
+				f.Why = "size unknown: cannot check it is the file that was sent"
 			case !f.validated:
 				f.Why = "Claude Code did not validate this path"
 			default:
@@ -490,7 +525,9 @@ func openSent(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docE
 	if why := docDenied(mustRel(root.real, canon)); why != "" {
 		return fail(docErr(403, why))
 	}
-	if !cfg.extOK(canon) {
+	// The type is chosen from the path as sent; the file actually opened must
+	// carry the same extension (x.html -> notes.txt would render text as HTML).
+	if !cfg.extOK(canon) || !strings.EqualFold(filepath.Ext(canon), filepath.Ext(f.Path)) {
 		return fail(docErr(415, "this file type is not served"))
 	}
 	fi, e := fh.Stat()
@@ -503,7 +540,10 @@ func openSent(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docE
 	if fi.Size() > sentFileMaxBytes {
 		return fail(docErr(413, "larger than the 30 MiB serve cap"))
 	}
-	if f.Size > 0 && fi.Size() != f.Size {
+	if f.Size <= 0 {
+		return fail(docErr(409, "size unknown: cannot check it is the file that was sent"))
+	}
+	if fi.Size() != f.Size {
 		return fail(docErr(409, "the file changed on disk since it was sent"))
 	}
 	if f.sha != "" {
@@ -828,7 +868,7 @@ func urlPathEscape(name string) string {
 // viewers refuse to run in a sandbox); a PDF is served with its fixed type and
 // nosniff, so the bytes cannot be reinterpreted as a document with script.
 const (
-	sentCSPHTML = "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; " +
+	sentCSPHTML = "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; " +
 		"style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; " +
 		"form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
 	sentCSPInert = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'"

@@ -70,13 +70,13 @@ test('the storage bridge accepts bounded string writes only', () => {
   assert.equal(S.applyStore({}, '', 'x'), null);
   assert.equal(S.applyStore({}, 'k', 5), null);
   assert.equal(S.applyStore({}, 'x'.repeat(300), 'v'), null);
-  assert.equal(S.applyStore({}, 'k', 'v'.repeat(S.STORE_MAX)), null);
+  assert.equal(S.applyStore({}, 'k', 'v'.repeat(S.FILE_MAX)), null);
   const ls = new Map();
   const fake = { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) };
   S.saveStore(fake, '/r/sheet.html', { k: 'v' });
   assert.deepEqual(S.loadStore(fake, '/r/sheet.html'), { k: 'v' });
   assert.deepEqual(S.loadStore(fake, '/other'), {});
-  assert.ok([...ls.keys()].every((k) => k.startsWith('dr.sentfile.store:')));
+  assert.ok([...ls.keys()].every((k) => k.startsWith('dr.sentfile.')));
   assert.equal(S.seedName({ k: 'v' }), 'drs:{"k":"v"}');
 });
 
@@ -91,4 +91,69 @@ test('only the viewer frame may message, and only the two shim shapes', () => {
   const m = S.checkMessage({ source: frame, data: { drSentfile: 'download', name: '../x/scores.json', blob } }, frame);
   assert.equal(m.name, '.._x_scores.json'.replace(/^\.+/, ''));
   assert.equal(S.checkMessage({ source: frame, data: { drSentfile: 'download', name: 'a', blob: 'nope' } }, frame), null);
+});
+
+// ---- review round 2 ----
+
+function memLS(quotaChars) {
+  const m = new Map();
+  const used = () => [...m].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  return {
+    m,
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem(k, v) {
+      v = String(v);
+      const prev = m.has(k) ? k.length + m.get(k).length : 0;
+      if (quotaChars && used() - prev + k.length + v.length > quotaChars) { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+      m.set(k, v);
+    },
+    removeItem: (k) => m.delete(k),
+  };
+}
+
+test('sent-file stores share one total budget and evict the least recently used file', () => {
+  const ls = memLS(0);
+  const big = 'x'.repeat(200 * 1024);
+  let now = 1000;
+  for (let i = 0; i < 8; i++) {
+    assert.ok(S.saveStore(ls, '/r/f' + i + '.html', { k: big }, now++), 'save ' + i);
+  }
+  const total = [...ls.m].filter(([k]) => k.startsWith('dr.sentfile.store:')).reduce((n, [, v]) => n + v.length, 0);
+  assert.ok(total <= S.TOTAL_MAX, 'total ' + total + ' within ' + S.TOTAL_MAX);
+  assert.equal(ls.getItem(S.storeKey('/r/f0.html')), null, 'oldest evicted');
+  assert.notEqual(ls.getItem(S.storeKey('/r/f7.html')), null, 'newest kept');
+  // Using a file refreshes it: f3 survives the next save, f4 goes.
+  const survivors = [...ls.m.keys()].filter((k) => k.startsWith('dr.sentfile.store:')).map((k) => k.slice(18)).sort();
+  const oldest = survivors[0];
+  S.loadStore(ls, oldest, now++);
+  S.saveStore(ls, '/r/new.html', { k: big }, now++);
+  assert.notEqual(ls.getItem(S.storeKey(oldest)), null, 'recently loaded kept');
+});
+
+test('a per-file cap, and an empty path is refused', () => {
+  assert.ok(S.FILE_MAX <= 256 * 1024);
+  assert.equal(S.applyStore({}, 'k', 'v'.repeat(S.FILE_MAX)), null);
+  assert.equal(S.saveStore(memLS(0), '', { k: 'v' }), false);
+});
+
+test('the app token write survives a full quota by dropping sent-file stores first', () => {
+  const ls = memLS(4000);
+  ls.setItem('dr.sentfile.store:/r/a.html', 'y'.repeat(3000));
+  ls.setItem('dr.sentfile.index', '{"/r/a.html":1}');
+  assert.throws(() => ls.setItem('deck_remote_token', 't'.repeat(2000)));
+  assert.equal(S.safeSet(ls, 'deck_remote_token', 't'.repeat(2000)), true);
+  assert.equal(ls.getItem('deck_remote_token').length, 2000);
+  assert.equal(ls.getItem('dr.sentfile.store:/r/a.html'), null);
+  // Nothing left to drop: reports failure instead of throwing.
+  assert.equal(S.safeSet(memLS(10), 'deck_remote_token', 'z'.repeat(50)), false);
+});
+
+test('a downloaded blob is re-typed as application/octet-stream', () => {
+  const frame = {};
+  const blob = new Blob(['<script>x</script>'], { type: 'text/html' });
+  const m = S.checkMessage({ source: frame, data: { drSentfile: 'download', name: 'a.html', blob } }, frame);
+  assert.equal(m.blob.type, 'application/octet-stream');
+  assert.equal(m.blob.size, blob.size);
 });

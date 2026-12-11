@@ -37,18 +37,22 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
    path. The route sits behind `authDoc`: a device token with `doc`/`act`, a header-only bearer,
    and the operator via serve.
 2. The server finds the session and its transcript, then the card by `tool_use` id. It takes the
-   path from that call's `input.files`. Claude Code must have validated the path
-   (`pathValidated`).
+   path from that call's `input.files`, matched to the result attachment Claude Code validated
+   (`pathValidated`). A relative input path is resolved against the `cwd` of the tool_use line;
+   the card then carries the attachment's absolute path.
 3. Policy (`openSent`), reusing `doc.go`:
-   - **Roots:** the doc roots plus `--sent-file-roots`. The default adds nothing.
+   - **Roots:** the doc roots plus `--sent-file-roots`. The default adds nothing. `/` and the
+     home directory are refused as extra roots (the denylist is relative to the root).
    - **Denylist:** the `fold()`ed denylist, applied to both spellings.
    - **Symlinks and open:** symlinks are resolved and re-checked. The file is opened with
      `O_NOFOLLOW_ANY` and the kernel path is re-checked.
    - **File checks:** a single-link regular file, at most 30 MiB.
-   - **Unchanged since sent:** the size must match, and so must `content_sha256` when the
-     transcript recorded one.
+   - **Unchanged since sent:** the size must match the recorded one; a file with no recorded size
+     is not served. The `content_sha256` comparison exists, but no real Claude Code 2.1.x
+     transcript on this host carries that field, so in practice the check is size-only.
    - **Type:** a server-side extension table decides the type. The transcript's `media_type` is
-     never trusted.
+     never trusted. The path as sent and the file actually opened must have the same extension
+     (a `x.html` symlink to `notes.txt` is refused).
 4. The response is a URL `/api/rc/sentfile/raw/<ticket>/<name>`.
    - **Ticket:** 256-bit, kept hashed, and valid for 2 minutes, not single-use (PDF viewers send
      Range requests). It is bound to the session, card and index, so a fetch can only reach
@@ -63,7 +67,7 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
 
 | kind | types | response CSP | phone |
 |---|---|---|---|
-| html | .html .htm | `sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'` | iframe `sandbox="allow-scripts allow-downloads allow-modals"` |
+| html | .html .htm | `sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'` | iframe `sandbox="allow-scripts allow-downloads"`, no "Open in tab" |
 | image | .png .jpg .jpeg .gif .webp | `sandbox; default-src 'none'; …` | `<img>` |
 | pdf | .pdf | `default-src 'none'; frame-ancestors 'self'` (browser PDF viewers refuse a sandbox) | iframe, no sandbox |
 | text | .md .txt .json .csv .tsv .yaml .yml | `sandbox; default-src 'none'; …`, served as text/plain | iframe `sandbox=""` |
@@ -82,11 +86,15 @@ The motivating file (the DrawPal blind sheet) is useless without its script: it 
   - deck-remote's `localStorage`, where the bearer lives, or any cookie.
   - The parent DOM.
   - Same-origin API requests: `connect-src 'none'` blocks fetch, XHR and WebSocket.
-  - Forms, popups and top navigation.
-- **Residual risk:** a script can still navigate its own frame to an outside URL and so
-  exfiltrate what it already has, which is the file's own content. That content was already
-  uploaded to Anthropic by the send. `Referrer-Policy: no-referrer` keeps the ticket out of
-  such a request.
+  - Forms, popups, modal dialogs (no `allow-modals`: a native alert/prompt would look as if it
+    came from the deck-remote host) and top navigation.
+- **Network: not closed.** `connect-src 'none'` stops fetch/XHR/WebSocket, but no browser
+  enforces a limit on navigation (`navigate-to` was never shipped). A script can navigate its
+  own frame to an outside URL with data in it, and that is confirmed in Chrome and WebKit.
+  What it can send is what it has: the file's own content, which the send already uploaded to
+  Anthropic. `Referrer-Policy: no-referrer` keeps the ticket out of such a request. The viewer
+  offers no "Open in tab" for HTML, so this stays inside the framed viewer; the raw URL
+  itself, if opened top-level by hand, is still an opaque origin with the same limits.
 
 ### Storage and download bridge
 
@@ -101,13 +109,16 @@ line. The server injects a shim before the page's scripts (after `<head>`). The 
 The parent (`web/sentfile.js` `checkMessage`) accepts only these two message shapes, and only
 from the viewer's own iframe.
 
-- **Writes:** stored under `dr.sentfile.store:<path>`, with keys up to 256 chars and at most
-  1 MiB per file.
-- **Downloads:** up to 10 MiB, shown as a Save/Share bar, so the user's own tap provides the
-  activation that iOS needs.
+- **Writes:** stored under `dr.sentfile.store:<path>`, keys up to 256 chars, at most 256 K chars
+  per file and 1 M chars across all files (the least recently used file is evicted first;
+  `dr.sentfile.index` records use). These share the origin quota with the app's token and
+  prefs, so the app's own writes (`safeSet`) drop every sent-file store before they would fail.
+- **Downloads:** up to 10 MiB, re-typed as `application/octet-stream` (whatever type the page
+  chose), shown as a Save/Share bar, so the user's own tap provides the activation that iOS
+  needs.
 
-Opened top-level ("Open in tab"), the shim keeps storage in memory only, and downloads take the
-browser's native path.
+If the raw URL is opened top-level anyway, the shim keeps storage in memory only, and downloads
+take the browser's native path.
 
 ## Not covered / opt-ins
 

@@ -50,7 +50,7 @@
     const url = new URL(location.href);
     const fromUrl = url.searchParams.get('token');
     if (fromUrl) {
-      localStorage.setItem(TOKEN_KEY, fromUrl);
+      lsSet(TOKEN_KEY, fromUrl);
       // Strip the token from the address bar so it isn't left in history.
       url.searchParams.delete('token');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
@@ -162,7 +162,13 @@
     // sortGroupsByActivity ON by default (most-recent/working groups float up).
     return Object.assign({ approve: true, finished: false, stall: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
   }
-  function savePrefs(p) { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); }
+  // The app's own storage writes (token, prefs): a sent file's stores share the
+  // origin quota, so a full quota drops those first (sentfile.js safeSet).
+  function lsSet(k, v) {
+    if (window.DeckSentFile && DeckSentFile.safeSet(localStorage, k, v)) return;
+    localStorage.setItem(k, v); // no sent-file data to drop: fail as before
+  }
+  function savePrefs(p) { lsSet(PREFS_KEY, JSON.stringify(p)); }
   let prefs = loadPrefs();
 
   // Per-group manual collapse overrides. A value here OVERRIDES the stale default
@@ -228,7 +234,7 @@
   $('#tokenSave').addEventListener('click', () => {
     const v = $('#tokenInput').value.trim();
     if (!v) { $('#tokenErr').textContent = 'Enter a token.'; return; }
-    localStorage.setItem(TOKEN_KEY, v);
+    lsSet(TOKEN_KEY, v);
     TOKEN = v;
     tokenScreen.hidden = true;
     appEl.hidden = false;
@@ -243,7 +249,7 @@
   // the 6-digit code.
   let pairScanner = null;
   function enterApp(tok) {
-    localStorage.setItem(TOKEN_KEY, tok);
+    lsSet(TOKEN_KEY, tok);
     TOKEN = tok;
     tokenScreen.hidden = true;
     appEl.hidden = false;
@@ -271,7 +277,7 @@
       pairUI('error', 'Not paired: ' + (e.message || e));
       return;
     }
-    localStorage.setItem(TOKEN_KEY, data.token);
+    lsSet(TOKEN_KEY, data.token);
     TOKEN = data.token;
     const canPasskey = data.passkeyGrant > 0 && window.PublicKeyCredential && navigator.credentials;
     if (!canPasskey) { enterApp(data.token); return; }
@@ -451,8 +457,11 @@
     $('#sfBar').hidden = true;
     $('#sfTitle').textContent = r.name || f.name || 'File';
     $('#sfSub').textContent = DeckSentFile.where(card, f) + (r.size ? ' · ' + DeckSentFile.humanSize(r.size) : '');
+    // "Open in tab" only for passive types: a top-level HTML page could navigate
+    // anywhere carrying its own content (the frame keeps it inside the viewer).
     const tab = $('#sfTab');
     tab.href = r.url;
+    tab.hidden = r.kind === 'html';
     sfv.frame = null; sfv.path = f.path || '';
     if (r.kind === 'image') {
       const img = el('img', 'sf-img');
@@ -465,7 +474,7 @@
       fr.title = r.name || 'file';
       fr.referrerPolicy = 'no-referrer';
       if (r.kind === 'html') {
-        fr.setAttribute('sandbox', 'allow-scripts allow-downloads allow-modals');
+        fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
         fr.name = DeckSentFile.seedName(DeckSentFile.loadStore(localStorage, sfv.path));
       } else if (r.kind !== 'pdf') {
         fr.setAttribute('sandbox', ''); // text: no script at all

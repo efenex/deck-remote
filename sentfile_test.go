@@ -482,3 +482,68 @@ func TestSentScanTextFallbackWhenResultIsUnstructured(t *testing.T) {
 		t.Fatalf("fallback: %+v", cards)
 	}
 }
+
+// ---- review round 2 ----
+
+func TestSentScanRelativePathUsesValidatedAttachmentPath(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	use, _ := json.Marshal(map[string]any{"type": "assistant", "cwd": "/w/netbox", "timestamp": "2026-12-11T07:51:45Z",
+		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_R", "name": "SendUserFile",
+			"input": map[string]any{"files": []string{"deploy/admin-setup.md", "./notes/b.txt"}}}}}})
+	writeSentTranscript(t, p, string(use)+"\n", sufResult("toolu_R", "2 files delivered to user.",
+		att{path: "/w/netbox/deploy/admin-setup.md", size: 5, uuid: "u1"}, att{path: "/w/netbox/notes/b.txt", size: 6, uuid: "u2"}))
+	cards, _ := scanSentFiles(p)
+	if len(cards) != 1 || len(cards[0].Files) != 2 {
+		t.Fatalf("cards: %+v", cards)
+	}
+	for i, want := range []string{"/w/netbox/deploy/admin-setup.md", "/w/netbox/notes/b.txt"} {
+		f := cards[0].Files[i]
+		if !f.Delivered || !f.validated || f.Path != want || f.Size == 0 {
+			t.Fatalf("file %d: %+v want path %s", i, f, want)
+		}
+	}
+	if cards[0].Files[0].Name != "admin-setup.md" {
+		t.Fatalf("name: %q", cards[0].Files[0].Name)
+	}
+}
+
+func TestSentAnnotateUnknownSizeIsNotOpenable(t *testing.T) {
+	s, root, _ := docTestServer(t)
+	f := annotateSent([]sentCard{{ID: "c", Files: []sentFile{{Path: filepath.Join(root, "a.html"), validated: true}}}}, s.sentCfg(), "")[0].Files[0]
+	if f.Openable || !strings.Contains(f.Why, "size") {
+		t.Fatalf("size-less file openable: %+v", f)
+	}
+	mustWrite(t, filepath.Join(root, "a.html"), "x")
+	if _, _, de := openSent(s.sentCfg(), s.cfg.homeDir, sentFile{Path: filepath.Join(root, "a.html"), validated: true}); de == nil {
+		t.Fatal("openSent served a file with no recorded size")
+	}
+}
+
+func TestSentServeRequiresSameExtensionAfterResolve(t *testing.T) {
+	s, root, _, _ := sentServer(t)
+	mustWrite(t, filepath.Join(root, "notes.txt"), "<script>1</script>")
+	if err := os.Symlink(filepath.Join(root, "notes.txt"), filepath.Join(root, "x.html")); err != nil {
+		t.Fatal(err)
+	}
+	sentServerReuse(t, s, sufUse("toolu_X", "", filepath.Join(root, "x.html")),
+		sufResult("toolu_X", "", att{path: filepath.Join(root, "x.html"), size: 18, uuid: "u"}))
+	w := sentOpen(t, s, s.testDocToken(t), "toolu_X", 0)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("x.html -> notes.txt: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSentRootsRefuseSlashAndHome(t *testing.T) {
+	s, _, outside := docTestServer(t)
+	base := len(s.sentCfg().roots)
+	s.cfg.sentFileRoots = "/, ~ ," + s.cfg.homeDir + "/," + outside
+	if got := len(s.sentCfg().roots); got != base+1 {
+		t.Fatalf("roots: %d want %d (only %s added)", got, base+1, outside)
+	}
+}
+
+func TestSentHTMLPolicyHasNoModals(t *testing.T) {
+	if strings.Contains(sentCSPHTML, "allow-modals") {
+		t.Fatalf("allow-modals lets the file raise host-looking dialogs: %s", sentCSPHTML)
+	}
+}

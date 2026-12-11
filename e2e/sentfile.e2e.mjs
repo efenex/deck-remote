@@ -151,7 +151,9 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   await cards.nth(1).locator('.sf-open').click();
   await page.locator('#sfView').waitFor({ state: 'visible' });
   const frameEl = page.locator('#sfBody iframe.sf-frame');
-  assert.strictEqual(await frameEl.getAttribute('sandbox'), 'allow-scripts allow-downloads allow-modals');
+  assert.strictEqual(await frameEl.getAttribute('sandbox'), 'allow-scripts allow-downloads');
+  // No "Open in tab" for HTML: top-level, the page could navigate anywhere with its own content.
+  assert.ok(await page.locator('#sfTab').isHidden(), 'no Open in tab for HTML');
   const frame = page.frameLocator('#sfBody iframe.sf-frame');
   await frame.locator('#probe').filter({ hasText: 'fetch' }).waitFor();
   const probe = JSON.parse(await frame.locator('#probe').innerText());
@@ -190,6 +192,7 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   assert.strictEqual(direct.headers()['content-security-policy'], "default-src 'none'; frame-ancestors 'self'");
   assert.strictEqual(direct.headers()['x-content-type-options'], 'nosniff');
   assert.strictEqual(await page.locator('#sfBody iframe.sf-frame').getAttribute('sandbox'), null);
+  assert.ok(await page.locator('#sfTab').isVisible(), 'Open in tab stays for PDF');
   await page.click('#sfBack');
 
   // History reload (close and reopen the session): the three cards stay distinct, not merged.
@@ -213,7 +216,7 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   const src = await frameEl.getAttribute('src');
   const top = await page.request.get(origin + src);
   assert.strictEqual(top.status(), 200);
-  assert.match(top.headers()['content-security-policy'], /^sandbox allow-scripts allow-downloads allow-modals; default-src 'none';/);
+  assert.match(top.headers()['content-security-policy'], /^sandbox allow-scripts allow-downloads; default-src 'none';/);
   assert.match(top.headers()['content-security-policy'], /connect-src 'none'/);
   // Without serve's operator login it is refused.
   const bare = await fetch(base + src, { headers: { 'Tailscale-User-Login': 'someone@else' } });
