@@ -110,7 +110,8 @@
   var keyboardOpen = false;
   function onViewport() {
     if (!vv) return;
-    keyboardOpen = vv.height < window.innerHeight - 120;
+    // Pinch zoom also shortens the visual viewport, but must not reflow the terminal.
+    keyboardOpen = !(vv.scale > 1.01) && vv.height < window.innerHeight - 120;
     $wrap.classList.toggle('kb', keyboardOpen);
     $wrap.style.height = keyboardOpen ? vv.height + 'px' : '';
     $wrap.style.bottom = keyboardOpen ? 'auto' : '';

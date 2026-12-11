@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Mobile-first full-screen terminal. viewport-fit=cover so we paint into the
      safe-area inset; the xterm helper textarea must stay above the home bar. -->
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#16161e">
 <title>Terminal · deck-remote</title>
 <!-- OFFLINE-ONLY: vendored xterm 5.3.0 + fit addon 0.8.0. No CDN at runtime so
@@ -75,6 +75,8 @@
   }
   #wrap.kb #term { justify-content: flex-end; }
   #term > .terminal { flex: 0 0 auto; }
+  /* iOS focuses this hidden textarea, not the terminal's rendered text. */
+  #term .xterm-helper-textarea { font-size: 16px; }
   /* Keys the phone keyboard lacks. Under the header rather than above the
      keyboard: iOS positions the page differently with the keyboard up, and
      the top of the page is the part that is reliably on screen. */
