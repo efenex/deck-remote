@@ -277,7 +277,51 @@ type sentAttachment struct {
 	PathValidated   bool   `json:"pathValidated"`
 	UploadError     string `json:"upload_error"`
 	UploadErrorCode string `json:"upload_error_code"`
-	SHA256          string `json:"content_sha256"`
+	// PartialError: the file reached only some viewers. Its shape is not
+	// confirmed (seen only in the 2.1.345 binary), so it is decoded leniently.
+	PartialError json.RawMessage `json:"partial_error"`
+	SHA256       string          `json:"content_sha256"`
+}
+
+// ownError is the attachment's own failure reason, "" when it has none.
+func (a sentAttachment) ownError() string {
+	switch {
+	case a.UploadError != "":
+		return a.UploadError
+	case a.UploadErrorCode != "":
+		return a.UploadErrorCode
+	}
+	if why, ok := partialError(a.PartialError); ok {
+		if why == "" {
+			return "partly delivered"
+		}
+		return "partly delivered: " + why
+	}
+	return ""
+}
+
+// partialError reports whether raw holds an error (absent, null, false and ""
+// do not) and its text when it has one: a string, or an object's message/error.
+func partialError(raw json.RawMessage) (string, bool) {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return "", false
+	}
+	switch x := v.(type) {
+	case nil:
+		return "", false
+	case bool:
+		return "", x
+	case string:
+		return firstLine(x), strings.TrimSpace(x) != ""
+	case map[string]any:
+		for _, k := range []string{"message", "error"} {
+			if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
+				return firstLine(s), true
+			}
+		}
+	}
+	return "", true
 }
 
 func (st *sentScan) resultLine(line []byte) {
@@ -322,14 +366,26 @@ func (st *sentScan) resultLine(line []byte) {
 		if b.IsError {
 			card.Error = firstLine(text)
 		}
-		failure := card.Error
-		if failure == "" {
-			switch {
-			case strings.Contains(strings.ToLower(text), "could not be delivered"):
-				failure = firstLine(text)
-			case b.IsError:
-				failure = "tool reported an error"
+		// Two failure sources: is_error fails the whole call, so it reaches every
+		// file. The "could NOT be delivered" text may name only some of the files;
+		// it stands in for per-file outcomes only when no attachment has its own.
+		callFailure := card.Error
+		if callFailure == "" && b.IsError {
+			callFailure = "tool reported an error"
+		}
+		textFailure := ""
+		if strings.Contains(strings.ToLower(text), "could not be delivered") {
+			textFailure = firstLine(text)
+			for _, a := range res.Attachments {
+				if a.ownError() != "" {
+					textFailure = ""
+					break
+				}
 			}
+		}
+		failure := callFailure
+		if failure == "" {
+			failure = textFailure
 		}
 		for _, p := range u.files {
 			sf := sentFile{Name: filepath.Base(p), Path: p}
@@ -342,11 +398,9 @@ func (st *sentScan) resultLine(line []byte) {
 				// The attachment's path is the one Claude Code resolved and validated.
 				sf.Path, sf.Name = a.Path, filepath.Base(a.Path)
 				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
-				switch {
-				case a.UploadError != "":
-					sf.Reason = a.UploadError
-				case a.UploadErrorCode != "":
-					sf.Reason = a.UploadErrorCode
+				switch own := a.ownError(); {
+				case own != "":
+					sf.Reason = own
 				case failure != "":
 					sf.Reason = failure
 				default:
