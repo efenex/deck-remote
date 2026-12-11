@@ -22,6 +22,10 @@ const repo = path.dirname(here);
 const OPERATOR = 'op@example.com';
 const SHARED = 'shared-e2e-token';
 
+// A minimal one-page PDF.
+const PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj ' +
+  '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n';
+
 const SHEET = `<!doctype html><html><head><title>sheet</title></head><body>
 <input id="score" data-f="score"><button id="export">Export JSON</button><pre id="probe"></pre>
 <script>
@@ -47,6 +51,8 @@ function writeFixture(dir) {
   fs.mkdirSync(proj, { recursive: true });
   const sheet = path.join(proj, 'sheet.html');
   fs.writeFileSync(sheet, SHEET);
+  const pdf = path.join(proj, 'report.pdf');
+  fs.writeFileSync(pdf, PDF);
   const cfg = path.join(dir, 'claude');
   const tdir = path.join(cfg, 'projects', proj.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(tdir, { recursive: true });
@@ -63,6 +69,8 @@ function writeFixture(dir) {
     use('toolu_sheet', sheet, 'Score the columns, then Export JSON'),
     res('toolu_sheet', { path: sheet, size: Buffer.byteLength(SHEET), pathValidated: true, file_uuid: 'u1',
       content_sha256: createHash('sha256').update(SHEET).digest('hex') }, '1 file delivered to user.'),
+    use('toolu_pdf', pdf, ''),
+    res('toolu_pdf', { path: pdf, size: Buffer.byteLength(PDF), pathValidated: true, file_uuid: 'u2' }, '1 file delivered to user.'),
   ];
   fs.writeFileSync(path.join(tdir, 'cid-1.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   const session = { id: 's1', title: 'worker', path: proj, group: 'g', tool: 'claude', status: 'idle', claude_session_id: 'cid-1' };
@@ -72,10 +80,15 @@ case " $* " in
   *" profile list "*) echo '[]' ;;
   *" list "*) echo '${JSON.stringify([session])}' ;;
   *" session output "*) echo '{"claude_session_id":"cid-1","content":"Here is the sheet.","role":"assistant"}' ;;
-  *) echo '{}' ;;
+  *) echo 'unsupported' >&2; exit 1 ;;
 esac
 `, { mode: 0o755 });
-  return { root, cfg, adeck, sheet };
+  // An inbox entry as the watcher records it (kind "file", the card attached).
+  const host = os.hostname().split('.')[0];
+  const notif = [{ id: 'n1', at: Date.now() - 30e3, kind: 'file', sessionId: 's1', title: 'worker', body: '📎 sheet.html',
+    file: { id: 'toolu_sheet', caption: 'Score the columns, then Export JSON', host, ts: Math.floor(Date.now() / 1000) - 59,
+      files: [{ name: 'sheet.html', path: sheet, size: Buffer.byteLength(SHEET), delivered: true, kind: 'html', openable: true }] } }];
+  return { root, cfg, adeck, sheet, notif };
 }
 
 test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { timeout: 180e3 }, async (t) => {
@@ -83,7 +96,8 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   const home = path.join(dir, 'home');
   const state = path.join(home, '.agent-deck');
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
-  const { root, cfg, adeck, sheet } = writeFixture(dir);
+  const { root, cfg, adeck, sheet, notif } = writeFixture(dir);
+  fs.writeFileSync(path.join(state, 'deck-remote-notifications.json'), JSON.stringify(notif));
   const bin = path.join(dir, 'deck-remote');
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
   const port = await freePort();
@@ -115,7 +129,12 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
 
   // Two cards in the thread: the not-delivered one says why and where; the sheet opens.
   const cards = page.locator('#convo .sentfile');
-  await cards.nth(1).waitFor();
+  await cards.nth(2).waitFor();
+  // Interleaved by time after the text reply, each once, none rendered as a reply bubble; a few
+  // reconcile polls later there are still exactly three (file rows carry content for newTailTurns).
+  await page.waitForTimeout(1500);
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#convo > .msg, #convo > .sentfile')].map((n) => n.className + ':' + (n.dataset.card || '')));
+  assert.deepStrictEqual(rows, ['msg reply:', 'sentfile:toolu_big', 'sentfile:toolu_sheet', 'sentfile:toolu_pdf']);
   const big = await cards.nth(0).innerText();
   assert.match(big, /big-sheet\.html/);
   assert.match(big, /31 MiB/);
@@ -155,6 +174,38 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   // Close and reopen: the stored score is handed back to the file.
   await page.click('#sfBack');
   await cards.nth(1).locator('.sf-open').click();
+  await frame.locator('#score').waitFor();
+  assert.strictEqual(await frame.locator('#score').inputValue(), '7');
+
+  // PDF: an unsandboxed frame with its own strict CSP, served as application/pdf.
+  await page.click('#sfBack');
+  const [pdfResp] = await Promise.all([
+    page.waitForResponse((r) => /\/api\/rc\/sentfile\/raw\/[^/]+\/report\.pdf$/.test(r.url())),
+    cards.nth(2).locator('.sf-open').click(),
+  ]);
+  assert.strictEqual(pdfResp.status(), 200);
+  assert.strictEqual(pdfResp.headers()['content-type'], 'application/pdf');
+  // Chrome's PDF viewer reports a rewritten policy on the frame response; check what the server sends.
+  const direct = await page.request.get(pdfResp.url());
+  assert.strictEqual(direct.headers()['content-security-policy'], "default-src 'none'; frame-ancestors 'self'");
+  assert.strictEqual(direct.headers()['x-content-type-options'], 'nosniff');
+  assert.strictEqual(await page.locator('#sfBody iframe.sf-frame').getAttribute('sandbox'), null);
+  await page.click('#sfBack');
+
+  // History reload (close and reopen the session): the three cards stay distinct, not merged.
+  await page.click('#sheetBack');
+  await page.locator('.card[data-id="s1"]').click();
+  await cards.nth(2).waitFor();
+  assert.strictEqual(await cards.count(), 3);
+
+  // The inbox shows the same card, and its Open works there too.
+  await page.click('#sheetBack');
+  await page.click('.tab[data-tab="inbox"]');
+  const inboxCard = page.locator('.card.notif .sentfile');
+  await inboxCard.waitFor();
+  assert.match(await inboxCard.innerText(), /Score the columns[\s\S]*sheet\.html[\s\S]*delivered/);
+  await inboxCard.locator('.sf-open').click();
+  await page.locator('#sfView').waitFor({ state: 'visible' });
   await frame.locator('#score').waitFor();
   assert.strictEqual(await frame.locator('#score').inputValue(), '7');
 

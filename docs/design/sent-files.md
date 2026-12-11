@@ -51,7 +51,9 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
      never trusted.
 4. The response is a URL `/api/rc/sentfile/raw/<ticket>/<name>`.
    - **Ticket:** 256-bit, kept hashed, and valid for 2 minutes, not single-use (PDF viewers send
-     Range requests). It is bound to the device, session, card and index.
+     Range requests). It is bound to the session, card and index, so a fetch can only reach
+     that one file. The minting device is logged with the open; a fetch is not re-checked
+     against it (an iframe cannot send the bearer).
    - **Re-check:** each fetch re-runs step 3.
    - **Logging:** the request log redacts the ticket.
    - **Gate:** with `--tower-operator` set, the raw route also requires the serve hop and the

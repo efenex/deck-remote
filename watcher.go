@@ -30,6 +30,7 @@ type sessWatch struct {
 	stallNotified bool            // a stall push is outstanding for the current frozen run
 	attentionID   string          // pending approval/question already pushed
 	sentSeen      map[string]bool // SendUserFile cards already seen (sentfile.go); nil = not baselined
+	sentPath      string          // the transcript sentSeen was baselined on
 }
 
 func hashStr(s string) uint64 {

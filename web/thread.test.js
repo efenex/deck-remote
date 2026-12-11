@@ -377,3 +377,18 @@ test('answerFailureLabel says how far a multi-question submit got, never "Not se
   assert.match(answerFailureLabel({ status: 409, message: 'an answer for this session is already being sent' }), /Still sending/);
   assert.strictEqual(answerFailureLabel({ status: 409, message: 'stale card', data: { error: 'stale card' } }), 'Not sent: stale card');
 });
+
+test('turnKey: SendUserFile cards are keyed by their call, not their (empty) content', () => {
+  const a = { role: 'file', content: '', file: { id: 'toolu_A' } };
+  const b = { role: 'file', content: '', file: { id: 'toolu_B' } };
+  assert.notStrictEqual(turnKey(a), turnKey(b));
+  assert.strictEqual(turnKey(a), turnKey({ role: 'file', content: 'x', file: { id: 'toolu_A' } }));
+});
+
+test('newTailTurns: a file card already in the thread is not appended again', () => {
+  const { newTailTurns } = require('./thread.js');
+  const card = (id) => ({ role: 'file', content: '📎 x', file: { id }, hist: true });
+  const conv = [card('toolu_A'), card('toolu_B')];
+  assert.deepStrictEqual(newTailTurns(conv, [card('toolu_A'), card('toolu_B')]), []);
+  assert.strictEqual(newTailTurns(conv, [card('toolu_A'), card('toolu_B'), card('toolu_C')]).length, 1);
+});

@@ -3004,7 +3004,8 @@
     }
     if (m.role === 'file') {
       // SendUserFile card (sentfile.go). Never a reply bubble, even without a card body.
-      return { role: 'file', file: m.file || { id: '', files: [] }, id: m.id, ts: m.ts, hist: true };
+      // content: never null, or the tail reconcile (newTailTurns) would re-append it every poll.
+      return { role: 'file', file: m.file || { id: '', files: [] }, content: m.content || '', id: m.id, ts: m.ts, hist: true };
     }
     const role = m.role === 'user' ? 'me' : 'reply';
     const content = role === 'reply' ? cleanReplyContent(m.content) : (m.content || '');

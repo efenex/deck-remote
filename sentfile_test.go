@@ -437,3 +437,48 @@ func (s *server) testDocToken(t *testing.T) string {
 	}
 	return raw
 }
+
+func TestSentWatchStepBaselinesPerTranscript(t *testing.T) {
+	sw := &sessWatch{}
+	old := []sentCard{{ID: "a"}, {ID: "b"}}
+	if got := stepSentWatch(sw, "/t/1.jsonl", old); len(got) != 0 {
+		t.Fatalf("first sight pushed %v", got)
+	}
+	if got := stepSentWatch(sw, "/t/1.jsonl", append(old, sentCard{ID: "c"})); len(got) != 1 || got[0].ID != "c" {
+		t.Fatalf("new card: %v", got)
+	}
+	// The session switches transcript (/clear, or the reply cache moving off a
+	// stale id): that file's history is baselined, not pushed.
+	if got := stepSentWatch(sw, "/t/2.jsonl", []sentCard{{ID: "x"}, {ID: "y"}}); len(got) != 0 {
+		t.Fatalf("switch pushed %v", got)
+	}
+	if got := stepSentWatch(sw, "/t/2.jsonl", []sentCard{{ID: "x"}, {ID: "y"}, {ID: "z"}}); len(got) != 1 || got[0].ID != "z" {
+		t.Fatalf("after switch: %v", got)
+	}
+	// Flapping back to the first file pushes nothing already seen.
+	if got := stepSentWatch(sw, "/t/1.jsonl", append(old, sentCard{ID: "c"})); len(got) != 0 {
+		t.Fatalf("flap back pushed %v", got)
+	}
+}
+
+func TestSentWatcherWithoutTranscriptDoesNotBaseline(t *testing.T) {
+	s, _, _, _ := sentServer(t)
+	s.cfg.bin = filepath.Join(t.TempDir(), "no-agent-deck")
+	sw := &sessWatch{}
+	s.watchSentFiles(t.Context(), sessionInfo{ID: "ghost", Tool: "claude", ClaudeSessionID: "missing"}, sw)
+	if sw.sentSeen != nil || sw.sentPath != "" {
+		t.Fatalf("baselined without a transcript: %+v", sw)
+	}
+}
+
+func TestSentScanTextFallbackWhenResultIsUnstructured(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	line, _ := json.Marshal(map[string]any{"type": "user", "timestamp": "2026-12-11T07:52:09Z",
+		"message":       map[string]any{"role": "user", "content": []any{map[string]any{"tool_use_id": "toolu_T", "type": "tool_result", "content": "1 file delivered to user.\n  /r/x.md \u2192 file_uuid: 1"}}},
+		"toolUseResult": "1 file delivered to user."})
+	writeSentTranscript(t, p, sufUse("toolu_T", "", "/r/x.md"), string(line)+"\n")
+	cards, _ := scanSentFiles(p)
+	if len(cards) != 1 || !cards[0].Files[0].Delivered || cards[0].Files[0].validated {
+		t.Fatalf("fallback: %+v", cards)
+	}
+}

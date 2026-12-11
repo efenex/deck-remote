@@ -44,7 +44,7 @@ import (
 const (
 	sentFileMaxBytes = 30 << 20 // serve cap (Claude's own upload limit is 30 MiB too)
 	sentTicketTTL    = 2 * time.Minute
-	sentScanKeep     = 64 // transcripts whose sent-file scan state is cached
+	sentScanKeep     = 256 // transcripts whose sent-file scan state is cached (LRU)
 )
 
 // sentFileType is the server-side table: the extension alone decides the
@@ -129,6 +129,8 @@ type sentUse struct {
 }
 
 type sentScan struct {
+	mu    sync.Mutex // held while reading; the map lock is not
+	used  time.Time
 	size  int64
 	mtime time.Time
 	off   int64
@@ -161,17 +163,31 @@ func scanSentFiles(path string) ([]sentCard, error) {
 		return nil, err
 	}
 	sentScans.mu.Lock()
-	defer sentScans.mu.Unlock()
 	st := sentScans.m[path]
-	if st != nil && st.size == fi.Size() && st.mtime.Equal(fi.ModTime()) {
-		return append([]sentCard(nil), st.cards...), nil
-	}
-	if st == nil || fi.Size() < st.off {
-		if len(sentScans.m) >= sentScanKeep {
-			sentScans.m = map[string]*sentScan{}
+	if st == nil {
+		if len(sentScans.m) >= sentScanKeep { // evict the least recently used one
+			var old string
+			var at time.Time
+			for k, v := range sentScans.m {
+				if old == "" || v.used.Before(at) {
+					old, at = k, v.used
+				}
+			}
+			delete(sentScans.m, old)
 		}
 		st = &sentScan{uses: map[string]sentUse{}}
 		sentScans.m[path] = st
+	}
+	st.used = time.Now()
+	sentScans.mu.Unlock()
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.size == fi.Size() && st.mtime.Equal(fi.ModTime()) && st.off > 0 {
+		return append([]sentCard(nil), st.cards...), nil
+	}
+	if fi.Size() < st.off { // rewritten: start over
+		st.off, st.uses, st.cards = 0, map[string]sentUse{}, nil
 	}
 	if err := st.advance(path); err != nil {
 		return nil, err
@@ -324,7 +340,7 @@ func (st *sentScan) resultLine(line []byte) {
 				sf.Reason = "not in the tool result"
 				if card.Error != "" {
 					sf.Reason = card.Error
-				} else if results != 1 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
+				} else if len(res.Attachments) == 0 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
 					sf.Delivered, sf.Reason = true, ""
 				}
 			}
@@ -550,7 +566,8 @@ func mergeSentRows(msgs []histMsg, cards []sentCard, hasOlder bool) []histMsg {
 			continue
 		}
 		cc := c
-		row := histMsg{Role: "file", Kind: "file", Ts: c.Ts, ID: "file:" + c.ID, File: &cc}
+		// Content: a readable fallback for a client that predates file rows.
+		row := histMsg{Role: "file", Kind: "file", Ts: c.Ts, ID: "file:" + c.ID, File: &cc, Content: sentBody(c)}
 		// After the last row at or before the card's time.
 		i := len(out)
 		for i > 0 && out[i-1].Ts > c.Ts {
@@ -568,23 +585,47 @@ func mergeSentRows(msgs []histMsg, cards []sentCard, hasOlder bool) []histMsg {
 // watchSentFiles pushes a "file" inbox entry for every SendUserFile result that
 // appears after deck-remote first saw the session (baseline: no push for old
 // cards).
+//
+// The baseline is per transcript: until one resolves nothing is baselined, and
+// when the session's transcript changes (a /clear, or the reply cache settling
+// on the live id instead of the list's stale one) the new file's existing cards
+// are marked seen without a push, so a restart or a switch cannot flood the inbox.
 func (s *server) watchSentFiles(ctx context.Context, se sessionInfo, sw *sessWatch) {
-	cards := s.sentCards(ctx, se)
-	if sw.sentSeen == nil {
-		sw.sentSeen = map[string]bool{}
-		for _, c := range cards {
-			sw.sentSeen[c.ID] = true
-		}
+	p := s.sentTranscript(ctx, se)
+	if p == "" {
 		return
 	}
-	for _, c := range cards {
-		if sw.sentSeen[c.ID] {
-			continue
-		}
-		sw.sentSeen[c.ID] = true
+	cards, err := scanSentFiles(p)
+	if err != nil {
+		return
+	}
+	for _, c := range stepSentWatch(sw, p, annotateSent(cards, s.sentCfg(), sentHost())) {
 		cc := c
 		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc})
 	}
+}
+
+// stepSentWatch returns the cards of transcript p to push now: none on the
+// first sight of a transcript (baseline), then each card id once.
+func stepSentWatch(sw *sessWatch, p string, cards []sentCard) []sentCard {
+	if sw.sentSeen == nil {
+		sw.sentSeen = map[string]bool{}
+	}
+	if sw.sentPath != p {
+		sw.sentPath = p
+		for _, c := range cards {
+			sw.sentSeen[c.ID] = true
+		}
+		return nil
+	}
+	var out []sentCard
+	for _, c := range cards {
+		if !sw.sentSeen[c.ID] {
+			sw.sentSeen[c.ID] = true
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func sentBody(c sentCard) string {

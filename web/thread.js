@@ -30,6 +30,8 @@
   // live SSE rows carry ms-precision Date.now() stamps, the transcript whole
   // seconds.
   function turnKey(t) {
+    // A SendUserFile card (sentfile.go) is its call: the tool_use id.
+    if (t.role === 'file') return 'file\n' + ((t.file && t.file.id) || t.id || '');
     const k = t.role + '\n' + (t.kind || '') + '\n' + String(t.content == null ? '' : t.content).trim();
     // Bash-mode rows share a command across runs: their output tells them apart.
     if (t.role === 'bash') return k + '\n' + (t.stdout || '') + '\n' + (t.stderr || '');
