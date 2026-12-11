@@ -1,0 +1,439 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ---- transcript fixtures (shapes copied from real Claude Code 2.1.x transcripts) ----
+
+func sufUse(id, caption string, files ...string) string {
+	in := map[string]any{"files": files, "status": "normal", "display": "attach"}
+	if caption != "" {
+		in["caption"] = caption
+	}
+	b, _ := json.Marshal(map[string]any{
+		"type": "assistant", "uuid": "u-" + id, "timestamp": "2026-12-11T07:51:45.484Z",
+		"message": map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": id, "name": "SendUserFile", "input": in},
+		}},
+	})
+	return string(b) + "\n"
+}
+
+type att struct {
+	path    string
+	size    int64
+	uuid    string
+	errMsg  string
+	sha     string
+	invalid bool
+}
+
+func sufResult(id, text string, atts ...att) string {
+	var as []any
+	for _, a := range atts {
+		m := map[string]any{"path": a.path, "size": a.size, "isImage": false, "media_type": "text/html", "pathValidated": !a.invalid}
+		if a.uuid != "" {
+			m["file_uuid"] = a.uuid
+		}
+		if a.errMsg != "" {
+			m["upload_error"], m["upload_error_code"] = a.errMsg, "file_too_large"
+		}
+		if a.sha != "" {
+			m["content_sha256"] = a.sha
+		}
+		as = append(as, m)
+	}
+	b, _ := json.Marshal(map[string]any{
+		"type": "user", "uuid": "r-" + id, "timestamp": "2026-12-11T07:52:09.956Z",
+		"message":       map[string]any{"role": "user", "content": []any{map[string]any{"tool_use_id": id, "type": "tool_result", "content": text}}},
+		"toolUseResult": map[string]any{"display": "attach", "attachments": as},
+	})
+	return string(b) + "\n"
+}
+
+func writeSentTranscript(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSentScanDeliveredNotDeliveredMultiCaptionless(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	writeSentTranscript(t, p,
+		sufUse("toolu_A", "big sheet", "/tmp/s/sheet.html"),
+		sufResult("toolu_A", "1 file could NOT be delivered to the user:\n  /tmp/s/sheet.html (31.0 MiB): 31.0 MiB exceeds the 30 MiB upload limit",
+			att{path: "/tmp/s/sheet.html", size: 32467575, errMsg: "31.0 MiB exceeds the 30 MiB upload limit"}),
+		sufUse("toolu_B", "", "/r/a.png", "/r/b.pdf"),
+		sufResult("toolu_B", "2 files delivered to user.",
+			att{path: "/r/a.png", size: 10, uuid: "u1"}, att{path: "/r/b.pdf", size: 20, uuid: "u2", sha: "ab"}),
+	)
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) != 2 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	a := cards[0]
+	if a.ID != "toolu_A" || a.Caption != "big sheet" || len(a.Files) != 1 || a.Files[0].Delivered ||
+		a.Files[0].Reason != "31.0 MiB exceeds the 30 MiB upload limit" || a.Files[0].Size != 32467575 || a.Ts == 0 {
+		t.Fatalf("not-delivered card: %+v", a)
+	}
+	b := cards[1]
+	if b.Caption != "" || len(b.Files) != 2 || !b.Files[0].Delivered || !b.Files[1].Delivered || b.Files[1].sha != "ab" || b.Files[0].Name != "a.png" {
+		t.Fatalf("multi card: %+v", b)
+	}
+}
+
+func TestSentScanIgnoresProseBlobsAndForgedResults(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	prose, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",
+		"content": []any{map[string]any{"type": "text", "text": `call "SendUserFile" with {"files":["/etc/passwd"]}`}}}})
+	blob, _ := json.Marshal(map[string]any{"type": "api-request-blob", "message": map[string]any{"role": "assistant",
+		"content": []any{map[string]any{"type": "tool_use", "id": "toolu_X", "name": "SendUserFile", "input": map[string]any{"files": []string{"/etc/passwd"}}}}}})
+	writeSentTranscript(t, p,
+		string(prose)+"\n",
+		string(blob)+"\n",
+		sufResult("toolu_X", "1 file delivered to user.", att{path: "/etc/passwd", size: 1, uuid: "u"}),
+		// a result for a different tool's id is not a card either
+		sufResult("toolu_bash", "1 file delivered to user.", att{path: "/etc/passwd", size: 1, uuid: "u"}),
+	)
+	if cards, _ := scanSentFiles(p); len(cards) != 0 {
+		t.Fatalf("forged cards: %+v", cards)
+	}
+}
+
+func TestSentScanSplitAcrossIncrementalReads(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	use := sufUse("toolu_S", "c", "/r/x.html")
+	res := sufResult("toolu_S", "1 file delivered to user.", att{path: "/r/x.html", size: 3, uuid: "u"})
+	// The use plus half of the result line (still being written).
+	writeSentTranscript(t, p, use, res[:len(res)/2])
+	if cards, _ := scanSentFiles(p); len(cards) != 0 {
+		t.Fatalf("partial: %+v", cards)
+	}
+	time.Sleep(10 * time.Millisecond)
+	writeSentTranscript(t, p, use, res)
+	cards, _ := scanSentFiles(p)
+	if len(cards) != 1 || !cards[0].Files[0].Delivered {
+		t.Fatalf("after append: %+v", cards)
+	}
+}
+
+func TestSentScanToolError(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	errLine, _ := json.Marshal(map[string]any{"type": "user", "timestamp": "2026-12-11T07:52:09Z",
+		"message":       map[string]any{"role": "user", "content": []any{map[string]any{"tool_use_id": "toolu_E", "type": "tool_result", "is_error": true, "content": "Permission denied for /r/x.md"}}},
+		"toolUseResult": "Error: Permission denied for /r/x.md"})
+	writeSentTranscript(t, p, sufUse("toolu_E", "", "/r/x.md"), string(errLine)+"\n")
+	cards, _ := scanSentFiles(p)
+	if len(cards) != 1 || cards[0].Files[0].Delivered || cards[0].Files[0].Reason != "Permission denied for /r/x.md" {
+		t.Fatalf("error card: %+v", cards)
+	}
+}
+
+func TestSentAnnotate(t *testing.T) {
+	s, root, outside := docTestServer(t)
+	cfg := s.sentCfg()
+	cards := annotateSent([]sentCard{{ID: "c", Files: []sentFile{
+		{Path: filepath.Join(root, "a.html"), Size: 10, validated: true},
+		{Path: filepath.Join(outside, "a.html"), Size: 10, validated: true},
+		{Path: filepath.Join(root, ".env.html"), Size: 10, validated: true},
+		{Path: filepath.Join(root, "a.exe"), Size: 10, validated: true},
+		{Path: filepath.Join(root, "big.pdf"), Size: 31 << 20, validated: true},
+		{Path: filepath.Join(root, "b.html"), Size: 10},
+	}}}, cfg, "blackbird")
+	f := cards[0].Files
+	if !f[0].Openable || f[0].Kind != "html" || cards[0].Host != "blackbird" {
+		t.Fatalf("in-root: %+v", f[0])
+	}
+	for i, want := range []string{"", "outside the allowed roots", "file name is denied", "not served", "30 MiB", "did not validate"} {
+		if i == 0 {
+			continue
+		}
+		if f[i].Openable || !strings.Contains(f[i].Why, want) {
+			t.Fatalf("file %d: %+v want why %q", i, f[i], want)
+		}
+	}
+	// --sent-file-roots opts a directory in.
+	s.cfg.sentFileRoots = outside
+	if f := annotateSent(cards, s.sentCfg(), "")[0].Files[1]; !f.Openable {
+		t.Fatalf("opt-in root: %+v", f)
+	}
+}
+
+// ---- serve path ----
+
+// sentServer is a docTestServer with one Claude session whose transcript sends
+// files from the doc root.
+func sentServer(t *testing.T, lines ...string) (s *server, root, outside, transcript string) {
+	t.Helper()
+	s, root, outside = docTestServer(t)
+	cfgDir := filepath.Join(s.cfg.homeDir, "claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
+	proj := filepath.Join(s.cfg.homeDir, "proj")
+	dir := filepath.Join(cfgDir, "projects", convertToClaudeDirName(proj))
+	mustMkdir(t, dir)
+	transcript = filepath.Join(dir, "cid-1.jsonl")
+	reply, _ := json.Marshal(map[string]any{"type": "assistant", "timestamp": "2026-12-11T07:50:00Z",
+		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "here you go"}}}})
+	writeSentTranscript(t, transcript, append([]string{string(reply) + "\n"}, lines...)...)
+	s.lists.m["default"] = listCacheEntry{sessions: []sessionInfo{{ID: "sess-1", Title: "w", Tool: "claude", Path: proj, ClaudeSessionID: "cid-1"}}, at: time.Now().Add(time.Hour)}
+	return
+}
+
+func shaHex(b string) string { h := sha256.Sum256([]byte(b)); return hex.EncodeToString(h[:]) }
+
+func sentOpen(t *testing.T, s *server, tok, card string, index int) *httptest.ResponseRecorder {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"session": "sess-1", "card": card, "index": index})
+	r := httptest.NewRequest("POST", "/api/rc/sentfile/open", bytes.NewReader(b))
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	return w
+}
+
+func sentRaw(s *server, url string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", url, nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	return w
+}
+
+func TestSentServeHTMLSandboxedWithShim(t *testing.T) {
+	html := "<!doctype html><html><head><title>x</title></head><body><script>localStorage.getItem('k')</script></body></html>"
+	s, root, _, _ := sentServer(t)
+	mustWrite(t, filepath.Join(root, "sheet.html"), html)
+	_, _, _, tp := sentServerReuse(t, s, sufUse("toolu_H", "cap", filepath.Join(root, "sheet.html")),
+		sufResult("toolu_H", "1 file delivered to user.", att{path: filepath.Join(root, "sheet.html"), size: int64(len(html)), uuid: "u", sha: shaHex(html)}))
+	_ = tp
+	tok := s.testDocToken(t)
+	w := sentOpen(t, s, tok, "toolu_H", 0)
+	if w.Code != 200 {
+		t.Fatalf("open: %d %s", w.Code, w.Body.String())
+	}
+	var res struct{ URL, Kind, Name string }
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	if res.Kind != "html" || !strings.HasPrefix(res.URL, "/api/rc/sentfile/raw/") || !strings.HasSuffix(res.URL, "/sheet.html") {
+		t.Fatalf("open body: %s", w.Body.String())
+	}
+	g := sentRaw(s, res.URL)
+	if g.Code != 200 {
+		t.Fatalf("raw: %d %s", g.Code, g.Body.String())
+	}
+	csp := g.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"sandbox allow-scripts", "connect-src 'none'", "default-src 'none'", "frame-ancestors 'self'", "form-action 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("csp %q lacks %q", csp, want)
+		}
+	}
+	if strings.Contains(csp, "allow-same-origin") || strings.Contains(csp, "allow-top-navigation") || strings.Contains(csp, "allow-popups") {
+		t.Fatalf("csp too loose: %q", csp)
+	}
+	if g.Header().Get("Content-Type") != "text/html; charset=utf-8" || g.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		g.Header().Get("Referrer-Policy") != "no-referrer" || g.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("headers: %v", g.Header())
+	}
+	body := g.Body.String()
+	if !strings.HasPrefix(body, "<!doctype html><html><head>"+sentShim) || !strings.HasSuffix(body, "</html>") {
+		t.Fatalf("shim not first in head: %.200s", body)
+	}
+	// The ticket is not a bearer anywhere else.
+	ticket := strings.Split(strings.TrimPrefix(res.URL, "/api/rc/sentfile/raw/"), "/")[0]
+	r := httptest.NewRequest("GET", "/api/rc/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+ticket)
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, r)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("ticket as bearer: %d", w2.Code)
+	}
+	// Expired / unknown tickets are gone.
+	s.sentTickets.now = func() time.Time { return time.Now().Add(sentTicketTTL + time.Second) }
+	if g := sentRaw(s, res.URL); g.Code != http.StatusGone {
+		t.Fatalf("expired: %d", g.Code)
+	}
+	if g := sentRaw(s, "/api/rc/sentfile/raw/nope/sheet.html"); g.Code != http.StatusGone {
+		t.Fatalf("unknown: %d", g.Code)
+	}
+}
+
+func TestSentServeRefusals(t *testing.T) {
+	s, root, outside, _ := sentServer(t)
+	mustWrite(t, filepath.Join(root, "ok.pdf"), "%PDF-1")
+	mustWrite(t, filepath.Join(root, "other.pdf"), "%PDF-2")
+	mustWrite(t, filepath.Join(root, ".env.html"), "x")
+	mustWrite(t, filepath.Join(outside, "secret.html"), "x")
+	if err := os.Symlink(filepath.Join(outside, "secret.html"), filepath.Join(root, "link.html")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "changed.html"), "now")
+	mustWrite(t, filepath.Join(root, "hl.html"), "x")
+	if err := os.Link(filepath.Join(root, "hl.html"), filepath.Join(outside, "hl2.html")); err != nil {
+		t.Fatal(err)
+	}
+	ok := func(p string, n int64) att { return att{path: filepath.Join(root, p), size: n, uuid: "u"} }
+	sentServerReuse(t, s,
+		sufUse("toolu_P", "", filepath.Join(root, "ok.pdf")), sufResult("toolu_P", "", ok("ok.pdf", 6)),
+		sufUse("toolu_D", "", filepath.Join(root, ".env.html")), sufResult("toolu_D", "", ok(".env.html", 1)),
+		sufUse("toolu_O", "", filepath.Join(outside, "secret.html")), sufResult("toolu_O", "", att{path: filepath.Join(outside, "secret.html"), size: 1, uuid: "u"}),
+		sufUse("toolu_L", "", filepath.Join(root, "link.html")), sufResult("toolu_L", "", ok("link.html", 1)),
+		sufUse("toolu_C", "", filepath.Join(root, "changed.html")), sufResult("toolu_C", "", att{path: filepath.Join(root, "changed.html"), size: 3, uuid: "u", sha: shaHex("was")}),
+		sufUse("toolu_V", "", filepath.Join(root, "ok.pdf")), sufResult("toolu_V", "", att{path: filepath.Join(root, "ok.pdf"), size: 6, uuid: "u", invalid: true}),
+		sufUse("toolu_K", "", filepath.Join(root, "hl.html")), sufResult("toolu_K", "", ok("hl.html", 1)),
+	)
+	tok := s.testDocToken(t)
+
+	if w := sentOpen(t, s, tok, "toolu_P", 0); w.Code != 200 {
+		t.Fatalf("pdf: %d %s", w.Code, w.Body.String())
+	}
+	cases := []struct {
+		card  string
+		index int
+		code  int
+		why   string
+	}{
+		{"toolu_P", 1, 404, "no such file"},            // index past the call's files
+		{"toolu_nope", 0, 404, "no such SendUserFile"}, // other.pdf exists, but no call sent it
+		{"../etc", 0, 400, "card required"},
+		{"toolu_D", 0, 403, "denied"},
+		{"toolu_O", 0, 403, "outside the allowed roots"},
+		{"toolu_L", 0, 403, "resolves outside"}, // symlink escape
+		{"toolu_C", 0, 409, "changed on disk"},
+		{"toolu_V", 0, 403, "did not validate"},
+		{"toolu_K", 0, 403, "hard-linked"},
+	}
+	for _, c := range cases {
+		w := sentOpen(t, s, tok, c.card, c.index)
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.why) {
+			t.Errorf("%s[%d]: %d %s want %d %q", c.card, c.index, w.Code, w.Body.String(), c.code, c.why)
+		}
+	}
+	// The shared token and a cap-less device token cannot open (authDoc).
+	if w := sentOpen(t, s, "shared-secret", "toolu_P", 0); w.Code != 403 {
+		t.Fatalf("shared token: %d", w.Code)
+	}
+	_, raw, _ := s.tokens.mint("ro")
+	if w := sentOpen(t, s, raw, "toolu_P", 0); w.Code != 403 {
+		t.Fatalf("read-only token: %d", w.Code)
+	}
+	// A symlink swapped in after the ticket was minted is refused at serve time.
+	w := sentOpen(t, s, tok, "toolu_P", 0)
+	var res struct{ URL string }
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	os.Remove(filepath.Join(root, "ok.pdf"))
+	mustWrite(t, filepath.Join(outside, "ok.pdf"), "%PDF-1")
+	if err := os.Symlink(filepath.Join(outside, "ok.pdf"), filepath.Join(root, "ok.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	if g := sentRaw(s, res.URL); g.Code != 403 {
+		t.Fatalf("swapped symlink served: %d %s", g.Code, g.Body.String())
+	}
+}
+
+func TestSentServeOperatorGate(t *testing.T) {
+	s, root, _, _ := sentServer(t)
+	mustWrite(t, filepath.Join(root, "a.png"), "png")
+	sentServerReuse(t, s, sufUse("toolu_I", "", filepath.Join(root, "a.png")), sufResult("toolu_I", "", att{path: filepath.Join(root, "a.png"), size: 3, uuid: "u"}))
+	tok := s.testDocToken(t)
+	w := sentOpen(t, s, tok, "toolu_I", 0)
+	var res struct{ URL string }
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	g := sentRaw(s, res.URL)
+	if g.Code != 200 || g.Body.String() != "png" || g.Header().Get("Content-Type") != "image/png" ||
+		!strings.HasPrefix(g.Header().Get("Content-Security-Policy"), "sandbox;") {
+		t.Fatalf("image: %d %v", g.Code, g.Header())
+	}
+	s.cfg.towerOperator = "op@example.com"
+	r := httptest.NewRequest("GET", res.URL, nil)
+	r.RemoteAddr = "100.64.0.9:1234" // not through serve
+	r.Header.Set("Tailscale-User-Login", "op@example.com")
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, r)
+	if w2.Code != 403 {
+		t.Fatalf("off-serve: %d", w2.Code)
+	}
+}
+
+func TestSentMergeAndInbox(t *testing.T) {
+	msgs := []histMsg{{Role: "user", Ts: 10}, {Role: "reply", Ts: 20}, {Role: "reply", Ts: 40}}
+	cards := []sentCard{{ID: "a", Ts: 5}, {ID: "b", Ts: 30}}
+	out := mergeSentRows(msgs, cards, false)
+	if len(out) != 5 || out[0].Role != "file" || out[3].Role != "file" || out[3].File.ID != "b" {
+		t.Fatalf("merge: %+v", out)
+	}
+	// With older history beyond the window, a card older than it stays out.
+	if out := mergeSentRows(msgs, cards, true); len(out) != 4 || out[2].File == nil || out[2].File.ID != "b" {
+		t.Fatalf("merge hasOlder: %+v", out)
+	}
+	b := sentBody(sentCard{Caption: "cap", Files: []sentFile{{Name: "s.html", Size: 32467575, Reason: "too big"}, {Name: "a.png", Size: 2048, Delivered: true}}})
+	if b != "📎 s.html (31 MiB) — not delivered: too big\n📎 a.png (2 KiB)\n\ncap" {
+		t.Fatalf("body: %q", b)
+	}
+}
+
+func TestSentWatcherBaselinesThenPushes(t *testing.T) {
+	s, root, _, tp := sentServer(t)
+	s.push = &pushManager{notifPath: filepath.Join(s.cfg.homeDir, "notifs.json")}
+	se := sessionInfo{ID: "sess-1", Title: "w", Tool: "claude", Path: filepath.Join(s.cfg.homeDir, "proj"), ClaudeSessionID: "cid-1"}
+	old := sufUse("toolu_1", "", filepath.Join(root, "a.png")) + sufResult("toolu_1", "", att{path: filepath.Join(root, "a.png"), size: 1, uuid: "u"})
+	appendFile(t, tp, old)
+	sw := &sessWatch{}
+	s.watchSentFiles(t.Context(), se, sw)
+	if n := len(s.push.listNotifs(10, "")); n != 0 {
+		t.Fatalf("baseline pushed %d", n)
+	}
+	time.Sleep(10 * time.Millisecond)
+	appendFile(t, tp, sufUse("toolu_2", "fresh", filepath.Join(root, "b.html"))+
+		sufResult("toolu_2", "", att{path: filepath.Join(root, "b.html"), size: 1, errMsg: "too big"}))
+	s.watchSentFiles(t.Context(), se, sw)
+	s.watchSentFiles(t.Context(), se, sw)
+	ns := s.push.listNotifs(10, "")
+	if len(ns) != 1 || ns[0].Kind != "file" || ns[0].File == nil || ns[0].File.ID != "toolu_2" || ns[0].File.Files[0].Delivered ||
+		!strings.Contains(ns[0].Body, "not delivered: too big") {
+		t.Fatalf("notifs: %+v", ns)
+	}
+}
+
+// ---- helpers ----
+
+func appendFile(t *testing.T, p, s string) {
+	t.Helper()
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sentServerReuse appends lines to the server's one transcript.
+func sentServerReuse(t *testing.T, s *server, lines ...string) (*server, string, string, string) {
+	t.Helper()
+	tp := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", convertToClaudeDirName(filepath.Join(s.cfg.homeDir, "proj")), "cid-1.jsonl")
+	time.Sleep(10 * time.Millisecond) // a new mtime for the scan cache
+	appendFile(t, tp, strings.Join(lines, ""))
+	return s, "", "", tp
+}
+
+func (s *server) testDocToken(t *testing.T) string {
+	t.Helper()
+	_, raw, err := s.tokens.mint("phone", "doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

@@ -1,0 +1,934 @@
+package main
+
+// Files a Claude session sent to the user with its SendUserFile tool
+// (docs/design/sent-files.md).
+//
+// Detection: every SendUserFile call that has a result becomes a "file" card in
+// the thread (merged into /api/rc/history) and, when it appears while
+// deck-remote watches, an inbox entry of kind "file". A card shows whether or
+// not the file can be opened.
+//
+// Open: the client never names a path. It sends {session, card, index}; the
+// server finds that card in the session's own transcript (a tool_use block
+// named SendUserFile on an assistant line, paired with its tool_result) and
+// takes the path from there. The path then passes the doc viewer's policy
+// (roots, fold()ed denylist, symlink resolution, O_NOFOLLOW_ANY open, kernel
+// path re-check, single-link regular file) with a sent-file extension table, a
+// 30 MiB cap and, when the transcript recorded one, the size and sha256 of the
+// bytes that were sent. The bytes are fetched through a short-lived ticket URL
+// (an iframe cannot send the bearer header), minted behind authDoc.
+//
+// Rendering: every served response carries its own Content-Security-Policy.
+// HTML runs with `sandbox allow-scripts` (an opaque origin: no deck-remote
+// storage, cookies or same-origin API reachable even when opened top-level),
+// connect-src 'none', inline script/style and data:/blob: media only.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	sentFileMaxBytes = 30 << 20 // serve cap (Claude's own upload limit is 30 MiB too)
+	sentTicketTTL    = 2 * time.Minute
+	sentScanKeep     = 64 // transcripts whose sent-file scan state is cached
+)
+
+// sentFileType is the server-side table: the extension alone decides the
+// content type and how the phone shows it. The transcript's media_type is
+// never trusted.
+type sentFileType struct {
+	kind  string // html | image | pdf | text | download
+	ctype string
+}
+
+var sentFileTypes = map[string]sentFileType{
+	".html": {"html", "text/html; charset=utf-8"},
+	".htm":  {"html", "text/html; charset=utf-8"},
+	".png":  {"image", "image/png"},
+	".jpg":  {"image", "image/jpeg"},
+	".jpeg": {"image", "image/jpeg"},
+	".gif":  {"image", "image/gif"},
+	".webp": {"image", "image/webp"},
+	".pdf":  {"pdf", "application/pdf"},
+	".md":   {"text", "text/plain; charset=utf-8"},
+	".txt":  {"text", "text/plain; charset=utf-8"},
+	".json": {"text", "text/plain; charset=utf-8"},
+	".csv":  {"text", "text/plain; charset=utf-8"},
+	".tsv":  {"text", "text/plain; charset=utf-8"},
+	".yaml": {"text", "text/plain; charset=utf-8"},
+	".yml":  {"text", "text/plain; charset=utf-8"},
+	".svg":  {"download", "application/octet-stream"}, // script-capable: never rendered
+	".zip":  {"download", "application/octet-stream"},
+	".gz":   {"download", "application/octet-stream"},
+	".tgz":  {"download", "application/octet-stream"},
+	".xlsx": {"download", "application/octet-stream"},
+	".docx": {"download", "application/octet-stream"},
+	".pptx": {"download", "application/octet-stream"},
+	".mp4":  {"download", "application/octet-stream"},
+	".mov":  {"download", "application/octet-stream"},
+	".mp3":  {"download", "application/octet-stream"},
+	".m4a":  {"download", "application/octet-stream"},
+	".wav":  {"download", "application/octet-stream"},
+}
+
+func sentTypeOf(name string) (sentFileType, bool) {
+	t, ok := sentFileTypes[strings.ToLower(filepath.Ext(name))]
+	return t, ok
+}
+
+// ---- transcript scan ----
+
+// sentFile is one file of a SendUserFile call. Path comes from the tool_use
+// input; the rest from the matching result attachment.
+type sentFile struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Size      int64  `json:"size,omitempty"`
+	Delivered bool   `json:"delivered"`
+	Reason    string `json:"reason,omitempty"` // why it was not delivered
+	// Server policy (static: extension, recorded size, lexical roots). The
+	// open call re-checks everything on disk.
+	Kind     string `json:"kind,omitempty"`
+	Openable bool   `json:"openable"`
+	Why      string `json:"why,omitempty"` // why it cannot be opened
+	// What was sent, to refuse a file changed since; never sent to the client.
+	sha       string
+	validated bool
+}
+
+// sentCard is one SendUserFile call; ID is its tool_use id.
+type sentCard struct {
+	ID      string     `json:"id"`
+	Caption string     `json:"caption,omitempty"`
+	Status  string     `json:"status,omitempty"`
+	Host    string     `json:"host,omitempty"`
+	Ts      int64      `json:"ts"`
+	Files   []sentFile `json:"files"`
+	// Error is the result text when the call failed as a whole.
+	Error string `json:"error,omitempty"`
+}
+
+type sentUse struct {
+	files   []string
+	caption string
+	status  string
+}
+
+type sentScan struct {
+	size  int64
+	mtime time.Time
+	off   int64
+	uses  map[string]sentUse
+	cards []sentCard
+}
+
+var sentScans = struct {
+	mu sync.Mutex
+	m  map[string]*sentScan
+}{m: map[string]*sentScan{}}
+
+var (
+	sufName     = []byte(`"SendUserFile"`)
+	sufResultA  = []byte(`"toolUseResult"`)
+	sufResultB  = []byte(`"tool_use_id"`)
+	sufAssistA  = []byte(`"type":"assistant"`)
+	sufAssistB  = []byte(`"type": "assistant"`)
+	sufUserA    = []byte(`"type":"user"`)
+	sufUserB    = []byte(`"type": "user"`)
+	sentScanMax = int64(1 << 30)
+)
+
+// scanSentFiles returns the SendUserFile cards of a Claude transcript, oldest
+// first. The scan is incremental (a live transcript only appends) and decodes
+// only lines that can matter, so it stays cheap on a 100 MB transcript.
+func scanSentFiles(path string) ([]sentCard, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	sentScans.mu.Lock()
+	defer sentScans.mu.Unlock()
+	st := sentScans.m[path]
+	if st != nil && st.size == fi.Size() && st.mtime.Equal(fi.ModTime()) {
+		return append([]sentCard(nil), st.cards...), nil
+	}
+	if st == nil || fi.Size() < st.off {
+		if len(sentScans.m) >= sentScanKeep {
+			sentScans.m = map[string]*sentScan{}
+		}
+		st = &sentScan{uses: map[string]sentUse{}}
+		sentScans.m[path] = st
+	}
+	if err := st.advance(path); err != nil {
+		return nil, err
+	}
+	st.size, st.mtime = fi.Size(), fi.ModTime()
+	return append([]sentCard(nil), st.cards...), nil
+}
+
+// advance reads complete lines from st.off on; a trailing partial line is left
+// for the next call, so a tool_use and its result may arrive in different calls
+// (st.uses carries the pending ids across).
+func (st *sentScan) advance(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Seek(st.off, io.SeekStart); err != nil {
+		return err
+	}
+	rd := bufio.NewReaderSize(f, 1<<20)
+	for st.off < sentScanMax {
+		line, err := rd.ReadBytes('\n')
+		if len(line) == 0 || line[len(line)-1] != '\n' {
+			break // EOF or a partial line still being written
+		}
+		st.off += int64(len(line))
+		st.line(bytes.TrimSpace(line))
+		if err != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func (st *sentScan) line(line []byte) {
+	isAssist := bytes.Contains(line, sufAssistA) || bytes.Contains(line, sufAssistB)
+	if isAssist && bytes.Contains(line, sufName) {
+		st.useLine(line)
+		return
+	}
+	if len(st.uses) > 0 && (bytes.Contains(line, sufUserA) || bytes.Contains(line, sufUserB)) &&
+		bytes.Contains(line, sufResultB) {
+		st.resultLine(line)
+	}
+}
+
+// useLine records every SendUserFile tool_use block of an assistant line. Only
+// a real block counts: a mention in prose, an api-request-blob copy or another
+// line type never yields a path.
+func (st *sentScan) useLine(line []byte) {
+	var l struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type  string `json:"type"`
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Input struct {
+					Files   []string `json:"files"`
+					Caption string   `json:"caption"`
+					Status  string   `json:"status"`
+				} `json:"input"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &l) != nil || l.Type != "assistant" || l.Message.Role != "assistant" {
+		return
+	}
+	for _, b := range l.Message.Content {
+		if b.Type != "tool_use" || b.Name != "SendUserFile" || b.ID == "" || len(b.Input.Files) == 0 {
+			continue
+		}
+		st.uses[b.ID] = sentUse{files: b.Input.Files, caption: b.Input.Caption, status: b.Input.Status}
+	}
+}
+
+type sentAttachment struct {
+	Path          string `json:"path"`
+	Size          int64  `json:"size"`
+	PathValidated bool   `json:"pathValidated"`
+	FileUUID      string `json:"file_uuid"`
+	UploadError   string `json:"upload_error"`
+	SHA256        string `json:"content_sha256"`
+}
+
+func (st *sentScan) resultLine(line []byte) {
+	var l struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Message   struct {
+			Content []struct {
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				IsError   bool            `json:"is_error"`
+				Content   json.RawMessage `json:"content"`
+			} `json:"content"`
+		} `json:"message"`
+		ToolUseResult json.RawMessage `json:"toolUseResult"`
+	}
+	if json.Unmarshal(line, &l) != nil || l.Type != "user" {
+		return
+	}
+	var results int
+	for _, b := range l.Message.Content {
+		if b.Type == "tool_result" {
+			results++
+		}
+	}
+	for _, b := range l.Message.Content {
+		u, ok := st.uses[b.ToolUseID]
+		if b.Type != "tool_result" || !ok {
+			continue
+		}
+		delete(st.uses, b.ToolUseID)
+		text := toolResultText(b.Content)
+		var res struct {
+			Attachments []sentAttachment `json:"attachments"`
+		}
+		// toolUseResult belongs to the line, so it is only this call's when the
+		// line carries a single result.
+		if results == 1 {
+			_ = json.Unmarshal(l.ToolUseResult, &res)
+		}
+		card := sentCard{ID: b.ToolUseID, Caption: u.caption, Status: u.status, Ts: tsUnix(l.Timestamp)}
+		if b.IsError {
+			card.Error = firstLine(text)
+		}
+		for _, p := range u.files {
+			sf := sentFile{Name: filepath.Base(p), Path: p}
+			found := false
+			for _, a := range res.Attachments {
+				if a.Path != p {
+					continue
+				}
+				found = true
+				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
+				switch {
+				case a.UploadError != "":
+					sf.Reason = a.UploadError
+				case a.FileUUID != "":
+					sf.Delivered = true
+				default:
+					sf.Reason = "no upload id in the result"
+				}
+				break
+			}
+			if !found {
+				sf.Reason = "not in the tool result"
+				if card.Error != "" {
+					sf.Reason = card.Error
+				} else if results != 1 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
+					sf.Delivered, sf.Reason = true, ""
+				}
+			}
+			card.Files = append(card.Files, sf)
+		}
+		st.cards = append(st.cards, card)
+	}
+}
+
+func toolResultText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var b strings.Builder
+		for _, x := range blocks {
+			if x.Type == "text" {
+				b.WriteString(x.Text)
+				b.WriteByte('\n')
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
+	}
+	return s
+}
+
+// ---- policy ----
+
+// sentCfg is the doc viewer's root policy with --sent-file-roots added and the
+// sent-file extension table instead of the doc extensions.
+func (s *server) sentCfg() docCfg {
+	roots := s.docRootList()
+	for _, p := range strings.Split(s.cfg.sentFileRoots, ",") {
+		p = expandHome(strings.TrimSpace(p), s.cfg.homeDir)
+		if p == "" || !filepath.IsAbs(p) {
+			continue
+		}
+		p = filepath.Clean(p)
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			roots = append(roots, docRoot{lex: p, real: real})
+		}
+	}
+	exts := map[string]bool{}
+	for e := range sentFileTypes {
+		exts[e] = true
+	}
+	return docCfg{roots: roots, exts: exts}
+}
+
+func sentHost() string {
+	h, _ := os.Hostname()
+	h, _, _ = strings.Cut(h, ".")
+	return h
+}
+
+// annotate fills the static open verdict of every file (no disk access beyond
+// the roots, which docRootList already resolved).
+func annotateSent(cards []sentCard, cfg docCfg, host string) []sentCard {
+	out := make([]sentCard, len(cards))
+	for i, c := range cards {
+		c.Host = host
+		c.Files = append([]sentFile(nil), c.Files...)
+		for j := range c.Files {
+			f := &c.Files[j]
+			f.Openable, f.Why, f.Kind = false, "", ""
+			t, ok := sentTypeOf(f.Path)
+			switch {
+			case !ok:
+				f.Why = "this file type is not served"
+			case f.Size > sentFileMaxBytes:
+				f.Why = "larger than the 30 MiB serve cap"
+			case !f.validated:
+				f.Why = "Claude Code did not validate this path"
+			default:
+				f.Kind = t.kind
+				if why := sentLexical(cfg, f.Path); why != "" {
+					f.Why = why
+				} else {
+					f.Openable = true
+				}
+			}
+		}
+		out[i] = c
+	}
+	return out
+}
+
+func sentLexical(cfg docCfg, p string) string {
+	if !filepath.IsAbs(p) {
+		return "path is not absolute"
+	}
+	p = filepath.Clean(p)
+	for _, r := range cfg.roots {
+		for _, b := range []string{r.lex, r.real} {
+			if within(b, p) {
+				if why := docDenied(mustRel(b, p)); why != "" {
+					return why
+				}
+				return ""
+			}
+		}
+	}
+	return "outside the allowed roots"
+}
+
+// openSent is the authority on disk. It resolves p under the sent-file policy
+// (resolveDoc: lexical roots, denylist on both spellings, symlinks resolved and
+// re-checked), opens it with O_NOFOLLOW_ANY, re-applies the policy to the
+// kernel's spelling of the open fd, refuses anything but a single-link regular
+// file within the cap, and compares size and sha256 with what was sent.
+func openSent(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docError) {
+	real, root, de := resolveDoc(cfg, home, f.Path, "")
+	if de != nil {
+		if de.status == http.StatusUnsupportedMediaType {
+			de = docErr(de.status, "this file type is not served")
+		}
+		return nil, nil, de
+	}
+	fh, e := openDocFile(real)
+	if e != nil {
+		return nil, nil, docErr(404, "not readable")
+	}
+	fail := func(d *docError) (*os.File, os.FileInfo, *docError) { fh.Close(); return nil, nil, d }
+	canon, e := fdPath(fh)
+	if e != nil {
+		return fail(docErr(404, "not readable"))
+	}
+	if !within(root.real, canon) {
+		return fail(docErr(403, "path resolves outside the allowed roots"))
+	}
+	if why := docDenied(mustRel(root.real, canon)); why != "" {
+		return fail(docErr(403, why))
+	}
+	if !cfg.extOK(canon) {
+		return fail(docErr(415, "this file type is not served"))
+	}
+	fi, e := fh.Stat()
+	if e != nil || !fi.Mode().IsRegular() {
+		return fail(docErr(404, "not found"))
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && uint64(st.Nlink) > 1 {
+		return fail(docErr(403, "hard-linked files cannot be read"))
+	}
+	if fi.Size() > sentFileMaxBytes {
+		return fail(docErr(413, "larger than the 30 MiB serve cap"))
+	}
+	if f.Size > 0 && fi.Size() != f.Size {
+		return fail(docErr(409, "the file changed on disk since it was sent"))
+	}
+	if f.sha != "" {
+		h := sha256.New()
+		if _, e := io.Copy(h, io.LimitReader(fh, sentFileMaxBytes+1)); e != nil {
+			return fail(docErr(404, "not readable"))
+		}
+		if hex.EncodeToString(h.Sum(nil)) != f.sha {
+			return fail(docErr(409, "the file changed on disk since it was sent"))
+		}
+		if _, e := fh.Seek(0, io.SeekStart); e != nil {
+			return fail(docErr(404, "not readable"))
+		}
+	}
+	return fh, fi, nil
+}
+
+// ---- session lookup ----
+
+// sentTranscript is the transcript of a Claude session, "" when unknown.
+func (s *server) sentTranscript(ctx context.Context, se sessionInfo) string {
+	if se.Tool != "claude" {
+		return ""
+	}
+	out, err := s.claudeReply(ctx, se)
+	if err != nil {
+		return ""
+	}
+	return findTranscript(out.ClaudeSessionID, se.Path)
+}
+
+// sentCards is the annotated card list of a session (nil when none).
+func (s *server) sentCards(ctx context.Context, se sessionInfo) []sentCard {
+	p := s.sentTranscript(ctx, se)
+	if p == "" {
+		return nil
+	}
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) == 0 {
+		return nil
+	}
+	return annotateSent(cards, s.sentCfg(), sentHost())
+}
+
+// mergeSentRows splices file rows into a history list by timestamp. When older
+// history exists beyond msgs, cards older than its first row stay out (they
+// would land at the wrong end of the window).
+func mergeSentRows(msgs []histMsg, cards []sentCard, hasOlder bool) []histMsg {
+	if len(cards) == 0 {
+		return msgs
+	}
+	var floor int64
+	if hasOlder && len(msgs) > 0 {
+		floor = msgs[0].Ts
+	}
+	out := make([]histMsg, 0, len(msgs)+len(cards))
+	out = append(out, msgs...)
+	for _, c := range cards {
+		if c.Ts < floor {
+			continue
+		}
+		cc := c
+		row := histMsg{Role: "file", Kind: "file", Ts: c.Ts, ID: "file:" + c.ID, File: &cc}
+		// After the last row at or before the card's time.
+		i := len(out)
+		for i > 0 && out[i-1].Ts > c.Ts {
+			i--
+		}
+		out = append(out, histMsg{})
+		copy(out[i+1:], out[i:])
+		out[i] = row
+	}
+	return out
+}
+
+// ---- watcher ----
+
+// watchSentFiles pushes a "file" inbox entry for every SendUserFile result that
+// appears after deck-remote first saw the session (baseline: no push for old
+// cards).
+func (s *server) watchSentFiles(ctx context.Context, se sessionInfo, sw *sessWatch) {
+	cards := s.sentCards(ctx, se)
+	if sw.sentSeen == nil {
+		sw.sentSeen = map[string]bool{}
+		for _, c := range cards {
+			sw.sentSeen[c.ID] = true
+		}
+		return
+	}
+	for _, c := range cards {
+		if sw.sentSeen[c.ID] {
+			continue
+		}
+		sw.sentSeen[c.ID] = true
+		cc := c
+		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc})
+	}
+}
+
+func sentBody(c sentCard) string {
+	var parts []string
+	for _, f := range c.Files {
+		s := "📎 " + f.Name
+		if f.Size > 0 {
+			s += " (" + humanBytes(f.Size) + ")"
+		}
+		if !f.Delivered {
+			s += " — not delivered"
+			if f.Reason != "" {
+				s += ": " + f.Reason
+			}
+		}
+		parts = append(parts, s)
+	}
+	body := strings.Join(parts, "\n")
+	if c.Caption != "" {
+		body += "\n\n" + c.Caption
+	}
+	return body
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return formatFloat(float64(n)/(1<<20)) + " MiB"
+	case n >= 1<<10:
+		return formatFloat(float64(n)/(1<<10)) + " KiB"
+	}
+	return formatFloat(float64(n)) + " B"
+}
+
+func formatFloat(f float64) string {
+	b, _ := json.Marshal(float64(int64(f*10+0.5)) / 10)
+	return string(b)
+}
+
+// ---- tickets ----
+
+type sentTicket struct {
+	device     string
+	session    string
+	card       string
+	index      int
+	transcript string
+	exp        time.Time
+}
+
+type sentTicketStore struct {
+	mu  sync.Mutex
+	m   map[string]sentTicket // keyed by hashToken(ticket)
+	now func() time.Time
+}
+
+func newSentTicketStore() *sentTicketStore {
+	return &sentTicketStore{m: map[string]sentTicket{}, now: time.Now}
+}
+
+func (ts *sentTicketStore) issue(t sentTicket) (string, error) {
+	raw, err := genSecret()
+	if err != nil {
+		return "", err
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	now := ts.now()
+	for k, x := range ts.m {
+		if !now.Before(x.exp) {
+			delete(ts.m, k)
+		}
+	}
+	t.exp = now.Add(sentTicketTTL)
+	ts.m[hashToken(raw)] = t
+	return raw, nil
+}
+
+// lookup does not spend the ticket: a PDF viewer issues Range requests. The
+// TTL bounds it, and it only ever reaches the one file it was minted for.
+func (ts *sentTicketStore) lookup(raw string) (sentTicket, bool) {
+	if raw == "" {
+		return sentTicket{}, false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t, ok := ts.m[hashToken(raw)]
+	if !ok || !ts.now().Before(t.exp) {
+		return sentTicket{}, false
+	}
+	return t, true
+}
+
+// findSentFile re-reads the transcript and returns the file at index of card.
+func findSentFile(transcript, card string, index int) (sentFile, *docError) {
+	cards, err := scanSentFiles(transcript)
+	if err != nil {
+		return sentFile{}, docErr(404, "transcript not readable")
+	}
+	for _, c := range cards {
+		if c.ID != card {
+			continue
+		}
+		if index < 0 || index >= len(c.Files) {
+			return sentFile{}, docErr(404, "no such file in that send")
+		}
+		f := c.Files[index]
+		if !f.validated {
+			return sentFile{}, docErr(403, "Claude Code did not validate this path")
+		}
+		return f, nil
+	}
+	return sentFile{}, docErr(404, "no such SendUserFile call in this session")
+}
+
+var sentCardRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// POST /api/rc/sentfile/open {session, card, index} → {url, kind, name, size}.
+// Behind authDoc (device token with doc/act, header-only bearer, operator via
+// serve). The response URL carries a 2-minute ticket for that one file.
+func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Session string `json:"session"`
+		Card    string `json:"card"`
+		Index   int    `json:"index"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	dt, _ := s.tokens.find(bearerHeaderOnly(r))
+	logf := func(status int, path, reason string) {
+		s.docLog(map[string]any{"action": "sentfile/open", "allowed": status == 200, "status": status, "session": body.Session,
+			"card": body.Card, "index": body.Index, "path": path, "device": dt.Name, "login": tsLogin(r), "reason": reason})
+	}
+	if body.Session == "" || !sentCardRE.MatchString(body.Card) {
+		logf(400, "", "bad session or card id")
+		httpError(w, http.StatusBadRequest, "session and card required")
+		return
+	}
+	ctx, cancel := cliCtx(withProfile(r.Context(), reqProfile(r)), 12*time.Second)
+	defer cancel()
+	se, err := s.findSession(ctx, body.Session)
+	if err != nil {
+		logf(404, "", "session not found")
+		httpError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	tp := s.sentTranscript(ctx, se)
+	if tp == "" {
+		logf(404, "", "no transcript")
+		httpError(w, http.StatusNotFound, "no transcript for this session")
+		return
+	}
+	f, de := findSentFile(tp, body.Card, body.Index)
+	if de != nil {
+		logf(de.status, "", de.msg)
+		httpError(w, de.status, de.msg)
+		return
+	}
+	t, ok := sentTypeOf(f.Path)
+	if !ok {
+		logf(415, f.Path, "type not served")
+		httpError(w, http.StatusUnsupportedMediaType, "this file type is not served")
+		return
+	}
+	fh, fi, de := openSent(s.sentCfg(), s.cfg.homeDir, f)
+	if de != nil {
+		logf(de.status, f.Path, de.msg)
+		httpError(w, de.status, de.msg)
+		return
+	}
+	fh.Close()
+	raw, err := s.sentTickets.issue(sentTicket{device: dt.ID, session: se.ID, card: body.Card, index: body.Index, transcript: tp})
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "ticket")
+		return
+	}
+	logf(200, f.Path, "")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"url":  "/api/rc/sentfile/raw/" + raw + "/" + urlPathEscape(f.Name),
+		"kind": t.kind, "name": f.Name, "size": fi.Size(),
+	})
+}
+
+func urlPathEscape(name string) string {
+	var b strings.Builder
+	for _, c := range []byte(name) {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{c})))
+		}
+	}
+	return b.String()
+}
+
+// Per-kind response policy. Everything is sandboxed except PDF (browser PDF
+// viewers refuse to run in a sandbox); a PDF is served with its fixed type and
+// nosniff, so the bytes cannot be reinterpreted as a document with script.
+const (
+	sentCSPHTML = "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; " +
+		"style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; " +
+		"form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+	sentCSPInert = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'"
+	sentCSPPDF   = "default-src 'none'; frame-ancestors 'self'"
+)
+
+// GET /api/rc/sentfile/raw/{ticket}/{name}: the bytes. The ticket is the only
+// credential (no bearer can ride an iframe src); with --tower-operator set the
+// request must also come through serve as the operator, as for /api/rc/doc.
+func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
+	if !ok {
+		httpError(w, http.StatusGone, "link expired: open the file again from its card")
+		return
+	}
+	if s.cfg.towerOperator != "" {
+		if ok, why := viaServeProxy(r); !ok {
+			httpError(w, http.StatusForbidden, why)
+			return
+		}
+		if !strings.EqualFold(tsLogin(r), s.cfg.towerOperator) {
+			httpError(w, http.StatusForbidden, "Tailscale identity is not the operator")
+			return
+		}
+	}
+	f, de := findSentFile(t.transcript, t.card, t.index)
+	if de != nil {
+		httpError(w, de.status, de.msg)
+		return
+	}
+	typ, ok := sentTypeOf(f.Path)
+	if !ok {
+		httpError(w, http.StatusUnsupportedMediaType, "this file type is not served")
+		return
+	}
+	fh, fi, de := openSent(s.sentCfg(), s.cfg.homeDir, f)
+	if de != nil {
+		httpError(w, de.status, de.msg)
+		return
+	}
+	defer fh.Close()
+	h := w.Header()
+	h.Set("Content-Type", typ.ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	switch typ.kind {
+	case "html":
+		h.Set("Content-Security-Policy", sentCSPHTML)
+		b, err := io.ReadAll(io.LimitReader(fh, sentFileMaxBytes+1))
+		if err != nil {
+			httpError(w, http.StatusNotFound, "not readable")
+			return
+		}
+		http.ServeContent(w, r, "", fi.ModTime(), bytes.NewReader(injectSentShim(b)))
+		return
+	case "pdf":
+		h.Set("Content-Security-Policy", sentCSPPDF)
+		h.Set("Content-Disposition", "inline")
+	case "download":
+		h.Set("Content-Security-Policy", sentCSPInert)
+		h.Set("Content-Disposition", `attachment; filename="`+asciiName(f.Name)+`"`)
+	default:
+		h.Set("Content-Security-Policy", sentCSPInert)
+		h.Set("Content-Disposition", "inline")
+	}
+	http.ServeContent(w, r, "", fi.ModTime(), fh)
+}
+
+// redactSentTicket keeps a sent-file ticket out of the request log.
+func redactSentTicket(p string) string {
+	const pre = "/api/rc/sentfile/raw/"
+	if rest, ok := strings.CutPrefix(p, pre); ok {
+		if _, name, ok := strings.Cut(rest, "/"); ok {
+			return pre + "…/" + name
+		}
+		return pre + "…"
+	}
+	return p
+}
+
+func asciiName(n string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, n)
+}
+
+// sentShim runs first in a served HTML file. In the opaque-origin sandbox the
+// page's localStorage/sessionStorage throw; the shim replaces them with
+// in-memory stores (a top-level script that reads localStorage would otherwise
+// die on its first line). Inside the deck-remote viewer, localStorage is
+// seeded from window.name and every write is posted to the parent, which
+// keeps it in a namespace of its own; a blob download (a.download + blob URL,
+// as an "Export JSON" button does) is posted to the parent too, which offers
+// Save/Share. The parent accepts only these two messages, only from this frame.
+const sentShim = `<script>(function(){try{
+var P=(window.parent&&window.parent!==window)?window.parent:null,seed={};
+try{if(typeof window.name==="string"&&window.name.indexOf("drs:")===0){seed=JSON.parse(window.name.slice(4))||{};window.name=""}}catch(e){}
+function mk(persist){var m=Object.create(null);if(persist)for(var k in seed)if(typeof seed[k]==="string")m[k]=seed[k];
+function post(k,v){if(persist&&P)try{P.postMessage({drSentfile:"store",key:k,value:v},"*")}catch(e){}}
+var s={getItem:function(k){k=String(k);return k in m?m[k]:null},setItem:function(k,v){k=String(k);v=String(v);m[k]=v;post(k,v)},
+removeItem:function(k){k=String(k);delete m[k];post(k,null)},clear:function(){for(var k in m){delete m[k];post(k,null)}},
+key:function(i){var ks=Object.keys(m);return i<ks.length?ks[i]:null}};
+Object.defineProperty(s,"length",{get:function(){return Object.keys(m).length}});return s}
+try{Object.defineProperty(window,"localStorage",{value:mk(true),configurable:true})}catch(e){}
+try{Object.defineProperty(window,"sessionStorage",{value:mk(false),configurable:true})}catch(e){}
+if(!P)return;
+var blobs={},oc=URL.createObjectURL;
+URL.createObjectURL=function(o){var u=oc.apply(URL,arguments);if(o instanceof Blob)blobs[u]=o;return u};
+function grab(a){var b=a&&a.hasAttribute&&a.hasAttribute("download")&&blobs[a.href];if(!b)return false;
+P.postMessage({drSentfile:"download",name:a.getAttribute("download")||"download",blob:b},"*");return true}
+var ck=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(grab(this))return;return ck.apply(this,arguments)};
+document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[download]");if(a&&grab(a))e.preventDefault()},true);
+}catch(e){}})();</script>`
+
+var (
+	headTagRE = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
+	htmlTagRE = regexp.MustCompile(`(?i)<html(\s[^>]*)?>`)
+	doctypeRE = regexp.MustCompile(`(?i)^\s*<!doctype[^>]*>`)
+)
+
+// injectSentShim puts the shim before any of the page's own scripts: right
+// after <head>, else after <html>, else after the doctype, else first.
+func injectSentShim(b []byte) []byte {
+	head := b
+	if len(head) > 64<<10 {
+		head = head[:64<<10]
+	}
+	at := 0
+	for _, re := range []*regexp.Regexp{headTagRE, htmlTagRE, doctypeRE} {
+		if loc := re.FindIndex(head); loc != nil {
+			at = loc[1]
+			break
+		}
+	}
+	out := make([]byte, 0, len(b)+len(sentShim))
+	out = append(out, b[:at]...)
+	out = append(out, sentShim...)
+	return append(out, b[at:]...)
+}

@@ -79,6 +79,8 @@ type histMsg struct {
 	// Sender is a peer row's display name when the envelope names one; the
 	// client otherwise resolves the id from its session list.
 	Sender string `json:"sender,omitempty"`
+	// File is the card of a Role "file" row: a SendUserFile call (sentfile.go).
+	File *sentCard `json:"file,omitempty"`
 }
 
 var peerPrefixRE = regexp.MustCompile(`^\s*\[agent-deck from:([^\]\s]*)\]`)
@@ -639,6 +641,9 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	all = s.phones.claimEchoes(se.ID, all)
+	if se.Tool == "claude" {
+		all = mergeSentRows(all, s.sentCards(ctx, se), hasOlder)
+	}
 	// Window: the `limit` messages ending `offset` from the newest.
 	end := len(all) - offset
 	if end < 0 {

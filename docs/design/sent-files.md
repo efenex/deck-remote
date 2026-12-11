@@ -1,0 +1,116 @@
+# Sent files (Claude Code SendUserFile)
+
+A Claude session can send local files to the user with its `SendUserFile` tool. deck-remote
+shows each call as a card in the session thread and in the inbox, and can open the file on the
+phone when that is safe. Code: `sentfile.go`, `web/sentfile.js`.
+
+## Transcript shape (Claude Code 2.1.x)
+
+- Call: an `assistant` line with a content block
+  `{type:"tool_use", id:"toolu_…", name:"SendUserFile", input:{files:[abs paths], caption?, status, display}}`.
+- Result: a `user` line with `{type:"tool_result", tool_use_id, content:"N files delivered…" | "1 file could NOT be delivered…"}`
+  and a top-level `toolUseResult:{caption, display, attachments:[{path, size, media_type, isImage,
+  pathValidated, file_uuid | upload_error + upload_error_code, content_sha256?}]}`.
+- The transcript also carries `api-request-blob` copies of both. They are ignored.
+
+No equivalent was found on this host for Codex or opencode. The feature is Claude only.
+
+## Detection
+
+`scanSentFiles` reads the transcript incrementally and keeps state per path. It decodes only
+`assistant` lines that contain `"SendUserFile"`, and `user` lines with a `tool_use_id` once a
+call is pending. A card is built when a result arrives for a `tool_use` block named
+`SendUserFile`. Prose mentions, blob copies and results that belong to other tools never yield a
+card or a path.
+
+The card shows, per file: name, size, delivered or not (with the reason) and the caption. When
+the file cannot open here, it shows `on <host>: <path> — <why>`.
+
+- **Thread:** `/api/rc/history` splices the cards in by timestamp. This works for both
+  transcript-parsed and recall-served history.
+- **Inbox:** the watcher baselines each Claude session's cards when it first sees the session.
+  After that, each new card pushes a `file` entry that carries the card.
+
+## Open
+
+1. The phone sends `{session, card, index}` to `POST /api/rc/sentfile/open`. It never sends a
+   path. The route sits behind `authDoc`: a device token with `doc`/`act`, a header-only bearer,
+   and the operator via serve.
+2. The server finds the session and its transcript, then the card by `tool_use` id. It takes the
+   path from that call's `input.files`. Claude Code must have validated the path
+   (`pathValidated`).
+3. Policy (`openSent`), reusing `doc.go`:
+   - **Roots:** the doc roots plus `--sent-file-roots`. The default adds nothing.
+   - **Denylist:** the `fold()`ed denylist, applied to both spellings.
+   - **Symlinks and open:** symlinks are resolved and re-checked. The file is opened with
+     `O_NOFOLLOW_ANY` and the kernel path is re-checked.
+   - **File checks:** a single-link regular file, at most 30 MiB.
+   - **Unchanged since sent:** the size must match, and so must `content_sha256` when the
+     transcript recorded one.
+   - **Type:** a server-side extension table decides the type. The transcript's `media_type` is
+     never trusted.
+4. The response is a URL `/api/rc/sentfile/raw/<ticket>/<name>`.
+   - **Ticket:** 256-bit, kept hashed, and valid for 2 minutes, not single-use (PDF viewers send
+     Range requests). It is bound to the device, session, card and index.
+   - **Re-check:** each fetch re-runs step 3.
+   - **Logging:** the request log redacts the ticket.
+   - **Gate:** with `--tower-operator` set, the raw route also requires the serve hop and the
+     operator login.
+
+## Rendering
+
+| kind | types | response CSP | phone |
+|---|---|---|---|
+| html | .html .htm | `sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'` | iframe `sandbox="allow-scripts allow-downloads allow-modals"` |
+| image | .png .jpg .jpeg .gif .webp | `sandbox; default-src 'none'; …` | `<img>` |
+| pdf | .pdf | `default-src 'none'; frame-ancestors 'self'` (browser PDF viewers refuse a sandbox) | iframe, no sandbox |
+| text | .md .txt .json .csv .tsv .yaml .yml | `sandbox; default-src 'none'; …`, served as text/plain | iframe `sandbox=""` |
+| download | .svg .zip .gz .tgz .xlsx .docx .pptx .mp4 .mov .mp3 .m4a .wav | `sandbox; …`, `Content-Disposition: attachment` | download |
+
+Every response also sets `nosniff`, `no-store`, `Referrer-Policy: no-referrer` and
+`Cross-Origin-Resource-Policy: same-origin`. SVG is download-only because it can carry script.
+
+### Why scripts are allowed in HTML
+
+The motivating file (the DrawPal blind sheet) is useless without its script: it scores into
+`localStorage` and exports JSON through a blob download. The CSP `sandbox` directive (without
+`allow-same-origin`) gives the document an opaque origin even when the URL is opened top-level.
+
+- **What the page cannot reach:**
+  - deck-remote's `localStorage`, where the bearer lives, or any cookie.
+  - The parent DOM.
+  - Same-origin API requests: `connect-src 'none'` blocks fetch, XHR and WebSocket.
+  - Forms, popups and top navigation.
+- **Residual risk:** a script can still navigate its own frame to an outside URL and so
+  exfiltrate what it already has, which is the file's own content. That content was already
+  uploaded to Anthropic by the send. `Referrer-Policy: no-referrer` keeps the ticket out of
+  such a request.
+
+### Storage and download bridge
+
+In an opaque origin, reading `localStorage` throws, and the sheet reads it on its first script
+line. The server injects a shim before the page's scripts (after `<head>`). The shim:
+
+- replaces `localStorage` and `sessionStorage` with in-memory stores;
+- seeds `localStorage` from `window.name` (the viewer sets the iframe name to `drs:<json>`) and
+  posts each write to the parent;
+- catches `a.download` clicks on blob URLs and posts the Blob to the parent.
+
+The parent (`web/sentfile.js` `checkMessage`) accepts only these two message shapes, and only
+from the viewer's own iframe.
+
+- **Writes:** stored under `dr.sentfile.store:<path>`, with keys up to 256 chars and at most
+  1 MiB per file.
+- **Downloads:** up to 10 MiB, shown as a Save/Share bar, so the user's own tap provides the
+  activation that iOS needs.
+
+Opened top-level ("Open in tab"), the shim keeps storage in memory only, and downloads take the
+browser's native path.
+
+## Not covered / opt-ins
+
+- Files outside the doc roots (e.g. `/tmp`) show as `on <host>: <path> — outside the allowed
+  roots`. To opt in, use `--sent-file-roots /tmp` (or `DECK_REMOTE_SENT_FILE_ROOTS`).
+- Files over 30 MiB, unknown extensions and denylisted names show the reason and are never
+  served.
+- Subagent (sidechain) transcripts are not scanned.

@@ -29,6 +29,8 @@ type notification struct {
 	SessionID string `json:"sessionId,omitempty"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
+	// File is set on kind "file": the SendUserFile card (sentfile.go).
+	File *sentCard `json:"file,omitempty"`
 }
 
 func (pm *pushManager) loadNotifs() {
@@ -72,6 +74,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 		SessionID: p.SessionID,
 		Title:     p.Title,
 		Body:      string(body),
+		File:      p.File,
 	}
 	pm.mu.Lock()
 	pm.notifs = append(pm.notifs, n)

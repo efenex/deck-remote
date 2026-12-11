@@ -23,12 +23,13 @@ const (
 )
 
 type sessWatch struct {
-	replyHash     uint64    // hash of the last-seen reply content
-	changedAt     time.Time // when replyHash last changed
-	notifiedHash  uint64    // hash we last pushed for (dedupe)
-	permNotified  bool      // a permission push is outstanding for the current dialog
-	stallNotified bool      // a stall push is outstanding for the current frozen run
-	attentionID   string    // pending approval/question already pushed
+	replyHash     uint64          // hash of the last-seen reply content
+	changedAt     time.Time       // when replyHash last changed
+	notifiedHash  uint64          // hash we last pushed for (dedupe)
+	permNotified  bool            // a permission push is outstanding for the current dialog
+	stallNotified bool            // a stall push is outstanding for the current frozen run
+	attentionID   string          // pending approval/question already pushed
+	sentSeen      map[string]bool // SendUserFile cards already seen (sentfile.go); nil = not baselined
 }
 
 func hashStr(s string) uint64 {
@@ -171,6 +172,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			mu.Unlock()
 			if se.Tool == "claude" {
 				s.watchReply(sctx, se, sw, isNew)
+				s.watchSentFiles(sctx, se, sw)
 			} else {
 				s.watchSnapshotReply(se, sw, isNew, snap)
 			}
