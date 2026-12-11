@@ -67,7 +67,7 @@ function writeFixture(dir) {
     use('toolu_big', big, 'too big for upload'),
     res('toolu_big', { path: big, size: 32467575, pathValidated: true, upload_error: '31.0 MiB exceeds the 30 MiB upload limit', upload_error_code: 'file_too_large' }, '1 file could NOT be delivered'),
     use('toolu_sheet', sheet, 'Score the columns, then Export JSON'),
-    res('toolu_sheet', { path: sheet, size: Buffer.byteLength(SHEET), pathValidated: true, file_uuid: 'u1',
+    res('toolu_sheet', { path: sheet, size: Buffer.byteLength(SHEET), pathValidated: true,
       content_sha256: createHash('sha256').update(SHEET).digest('hex') }, '1 file delivered to user.'),
     use('toolu_pdf', pdf, ''),
     res('toolu_pdf', { path: pdf, size: Buffer.byteLength(PDF), pathValidated: true, file_uuid: 'u2' }, '1 file delivered to user.'),
@@ -144,7 +144,7 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   assert.strictEqual(await cards.nth(0).locator('.sf-open').count(), 0);
   const good = await cards.nth(1).innerText();
   assert.match(good, /sheet\.html/);
-  assert.match(good, /delivered/);
+  assert.equal(await cards.nth(1).locator('.sf-status').innerText(), 'delivered');
   assert.match(good, /Score the columns/);
 
   // Open: the HTML renders in a sandboxed frame; its storage works and is isolated.

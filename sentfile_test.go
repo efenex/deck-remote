@@ -94,6 +94,196 @@ func TestSentScanDeliveredNotDeliveredMultiCaptionless(t *testing.T) {
 	}
 }
 
+func TestSentScanAttachmentDeliveryStatus(t *testing.T) {
+	const path = "/Users/example/report.md"
+	for _, tc := range []struct {
+		name, text, attachmentFields, reason string
+	}{
+		{name: "without_uuid", text: "1 file delivered to user."},
+		{name: "failure_text", text: "1 file could NOT be delivered to the user: upload unavailable", attachmentFields: `,"file_uuid":"u1"`, reason: "1 file could NOT be delivered to the user: upload unavailable"},
+		{name: "error_message", text: "1 file delivered to user.", attachmentFields: `,"upload_error":"upload unavailable"`, reason: "upload unavailable"},
+		{name: "error_code", text: "1 file delivered to user.", attachmentFields: `,"upload_error_code":"upload_failed"`, reason: "upload_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transcript := filepath.Join(t.TempDir(), "t.jsonl")
+			text, _ := json.Marshal(tc.text)
+			writeSentTranscript(t, transcript, sufUse("toolu_report", "Report", path),
+				`{"type":"user","timestamp":"2026-12-11T17:53:17Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_report","content":`+string(text)+`}]},`+
+					`"toolUseResult":{"caption":"Report","display":"attach","attachments":[{"path":"`+path+`","size":22661,"isImage":false,"media_type":"text/markdown","pathValidated":true`+tc.attachmentFields+`}]}}`+"\n")
+			cards, err := scanSentFiles(transcript)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != 1 {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			f := cards[0].Files[0]
+			if f.Delivered != (tc.reason == "") || f.Reason != tc.reason || !f.validated || f.Size != 22661 {
+				t.Fatalf("attachment=%+v, want delivered=%v reason=%q", f, tc.reason == "", tc.reason)
+			}
+		})
+	}
+}
+
+// sufMapResult is a SendUserFile result line with the given text and attachments.
+func sufMapResult(id, text string, isError bool, atts ...map[string]any) string {
+	block := map[string]any{"type": "tool_result", "tool_use_id": id, "content": text}
+	if isError {
+		block["is_error"] = true
+	}
+	b, _ := json.Marshal(map[string]any{
+		"type": "user", "timestamp": "2026-12-11T17:53:17Z",
+		"message":       map[string]any{"role": "user", "content": []any{block}},
+		"toolUseResult": map[string]any{"display": "attach", "attachments": atts},
+	})
+	return string(b) + "\n"
+}
+
+// A send that partly fails: the result text names the failure, but each
+// attachment carries its own outcome, so the delivered one stays delivered.
+func TestSentScanMixedResultPerAttachment(t *testing.T) {
+	const text = "1 file delivered to user.\n  /r/a.png → file_uuid: u1\n1 file could NOT be delivered to the user:\n  /r/big.html: too big"
+	for _, tc := range []struct {
+		name    string
+		isError bool
+		big     map[string]any
+		want    [2]string // reasons of a.png, big.html ("" = delivered)
+	}{
+		{name: "upload_error", big: map[string]any{"upload_error": "too big"}, want: [2]string{"", "too big"}},
+		{name: "upload_error_code", big: map[string]any{"upload_error_code": "file_too_large"}, want: [2]string{"", "file_too_large"}},
+		{name: "partial_error", big: map[string]any{"partial_error": "not uploaded to Remote Control viewers"},
+			want: [2]string{"", "partly delivered: not uploaded to Remote Control viewers"}},
+		// is_error is the whole call failing: it still reaches every file.
+		{name: "is_error", isError: true, big: map[string]any{"upload_error": "too big"}, want: [2]string{"1 file delivered to user.", "too big"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "t.jsonl")
+			big := map[string]any{"path": "/r/big.html", "size": 9, "pathValidated": true}
+			for k, v := range tc.big {
+				big[k] = v
+			}
+			writeSentTranscript(t, p, sufUse("toolu_M", "", "/r/a.png", "/r/big.html"),
+				sufMapResult("toolu_M", text, tc.isError, map[string]any{"path": "/r/a.png", "size": 5, "pathValidated": true, "file_uuid": "u1"}, big))
+			cards, err := scanSentFiles(p)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != 2 {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			for i, f := range cards[0].Files {
+				if f.Delivered != (tc.want[i] == "") || f.Reason != tc.want[i] {
+					t.Fatalf("file %d = %+v, want reason %q", i, f, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// A file missing from a result whose attachments carry their own outcomes is
+// "not in the tool result", not the first line of the result text.
+func TestSentScanMixedResultMissingFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	writeSentTranscript(t, p, sufUse("toolu_N", "", "/r/a.png", "/r/big.html", "/r/c.txt"),
+		sufMapResult("toolu_N", "1 file delivered to user.\n1 file could NOT be delivered to the user:\n  /r/big.html: too big", false,
+			map[string]any{"path": "/r/a.png", "size": 5, "pathValidated": true, "file_uuid": "u1"},
+			map[string]any{"path": "/r/big.html", "size": 9, "pathValidated": true, "upload_error": "too big"}))
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) != 1 || len(cards[0].Files) != 3 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	for i, want := range []string{"", "too big", "not in the tool result"} {
+		if f := cards[0].Files[i]; f.Delivered != (want == "") || f.Reason != want {
+			t.Fatalf("file %d = %+v, want reason %q", i, f, want)
+		}
+	}
+}
+
+// In a partly failed send, a file listed under "could NOT be delivered" is not
+// delivered even when its attachment has no error of its own; the reason is
+// the text after its path on that line.
+func TestSentScanMixedResultListedFailure(t *testing.T) {
+	type file struct{ path, own, want string } // want "" = delivered
+	for _, tc := range []struct {
+		name, text string
+		files      []file
+	}{
+		{name: "witness",
+			text:  "1 file delivered to user.\n  /r/a.png\n2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md: quota",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		// /r/q.md is a prefix of the listed /r/q.mdx and is not the same file.
+		{name: "path_prefix",
+			text:  "2 files delivered to user.\n  /r/a.png\n  /r/q.md\n2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.mdx: quota",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", ""}, {"/r/q.mdx", "", "quota"}}},
+		// The real line shape: size in parentheses, then a trailer line.
+		{name: "size_and_trailer",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html (31.0 MiB): too big\n  /r/x.html (31.0 MiB): 31.0 MiB exceeds the 30 MiB upload limit\nTell the user the file was not delivered and why.",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/x.html", "", "31.0 MiB exceeds the 30 MiB upload limit"}}},
+		// A line with only the path: the reason is the path.
+		{name: "bare_path",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "/r/q.md"}}},
+		{name: "colon_in_path",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/c:d.md: quota",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/c:d.md", "", "quota"}}},
+		// Only the indented block under the header counts: a file listed in a
+		// later delivered block stays delivered.
+		{name: "failed_block_first",
+			text:  "2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md: quota\n1 file delivered to user.\n  /r/a.png",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}, {"/r/a.png", "", ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "t.jsonl")
+			var paths []string
+			var atts []map[string]any
+			for _, f := range tc.files {
+				paths = append(paths, f.path)
+				a := map[string]any{"path": f.path, "size": 5, "pathValidated": true}
+				if f.own != "" {
+					a["upload_error"] = f.own
+				}
+				atts = append(atts, a)
+			}
+			writeSentTranscript(t, p, sufUse("toolu_L", "", paths...), sufMapResult("toolu_L", tc.text, false, atts...))
+			cards, err := scanSentFiles(p)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != len(tc.files) {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			for i, want := range tc.files {
+				if f := cards[0].Files[i]; f.Delivered != (want.want == "") || f.Reason != want.want {
+					t.Errorf("file %d = %+v, want reason %q", i, f, want.want)
+				}
+			}
+		})
+	}
+}
+
+// partial_error (2.1.345: reached only some viewers) is not delivered; its shape
+// is unconfirmed, so any non-empty value counts and null/false/"" do not.
+func TestSentScanPartialError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		val    any
+		reason string
+	}{
+		{name: "string", val: "reached 1 of 2 viewers", reason: "partly delivered: reached 1 of 2 viewers"},
+		{name: "true", val: true, reason: "partly delivered"},
+		{name: "object", val: map[string]any{"message": "not uploaded to Remote Control viewers"}, reason: "partly delivered: not uploaded to Remote Control viewers"},
+		{name: "object_no_message", val: map[string]any{"viewers": 1}, reason: "partly delivered"},
+		{name: "null", val: nil},
+		{name: "false", val: false},
+		{name: "empty", val: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "t.jsonl")
+			writeSentTranscript(t, p, sufUse("toolu_P", "", "/r/a.png"),
+				sufMapResult("toolu_P", "1 file delivered to user.", false,
+					map[string]any{"path": "/r/a.png", "size": 5, "pathValidated": true, "partial_error": tc.val}))
+			cards, err := scanSentFiles(p)
+			if err != nil || len(cards) != 1 || len(cards[0].Files) != 1 {
+				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			if f := cards[0].Files[0]; f.Delivered != (tc.reason == "") || f.Reason != tc.reason {
+				t.Fatalf("file = %+v, want reason %q", f, tc.reason)
+			}
+		})
+	}
+}
+
 func TestSentScanIgnoresProseBlobsAndForgedResults(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "t.jsonl")
 	prose, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",

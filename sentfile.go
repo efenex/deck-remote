@@ -272,12 +272,56 @@ func (st *sentScan) useLine(line []byte) {
 }
 
 type sentAttachment struct {
-	Path          string `json:"path"`
-	Size          int64  `json:"size"`
-	PathValidated bool   `json:"pathValidated"`
-	FileUUID      string `json:"file_uuid"`
-	UploadError   string `json:"upload_error"`
-	SHA256        string `json:"content_sha256"`
+	Path            string `json:"path"`
+	Size            int64  `json:"size"`
+	PathValidated   bool   `json:"pathValidated"`
+	UploadError     string `json:"upload_error"`
+	UploadErrorCode string `json:"upload_error_code"`
+	// PartialError: the file reached only some viewers. Its shape is not
+	// confirmed (seen only in the 2.1.345 binary), so it is decoded leniently.
+	PartialError json.RawMessage `json:"partial_error"`
+	SHA256       string          `json:"content_sha256"`
+}
+
+// ownError is the attachment's own failure reason, "" when it has none.
+func (a sentAttachment) ownError() string {
+	switch {
+	case a.UploadError != "":
+		return a.UploadError
+	case a.UploadErrorCode != "":
+		return a.UploadErrorCode
+	}
+	if why, ok := partialError(a.PartialError); ok {
+		if why == "" {
+			return "partly delivered"
+		}
+		return "partly delivered: " + why
+	}
+	return ""
+}
+
+// partialError reports whether raw holds an error (absent, null, false and ""
+// do not) and its text when it has one: a string, or an object's message/error.
+func partialError(raw json.RawMessage) (string, bool) {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return "", false
+	}
+	switch x := v.(type) {
+	case nil:
+		return "", false
+	case bool:
+		return "", x
+	case string:
+		return firstLine(x), strings.TrimSpace(x) != ""
+	case map[string]any:
+		for _, k := range []string{"message", "error"} {
+			if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
+				return firstLine(s), true
+			}
+		}
+	}
+	return "", true
 }
 
 func (st *sentScan) resultLine(line []byte) {
@@ -322,6 +366,28 @@ func (st *sentScan) resultLine(line []byte) {
 		if b.IsError {
 			card.Error = firstLine(text)
 		}
+		// Failure sources, per file: the attachment's own error; its line under
+		// "could NOT be delivered", which lists each failed file by path; is_error,
+		// which fails the whole call and so reaches every file. The text as a
+		// whole stands in for per-file outcomes only when no attachment has its own.
+		callFailure := card.Error
+		if callFailure == "" && b.IsError {
+			callFailure = "tool reported an error"
+		}
+		textFailure := ""
+		if strings.Contains(strings.ToLower(text), "could not be delivered") {
+			textFailure = firstLine(text)
+			for _, a := range res.Attachments {
+				if a.ownError() != "" {
+					textFailure = ""
+					break
+				}
+			}
+		}
+		failure := callFailure
+		if failure == "" {
+			failure = textFailure
+		}
 		for _, p := range u.files {
 			sf := sentFile{Name: filepath.Base(p), Path: p}
 			found := false
@@ -333,20 +399,27 @@ func (st *sentScan) resultLine(line []byte) {
 				// The attachment's path is the one Claude Code resolved and validated.
 				sf.Path, sf.Name = a.Path, filepath.Base(a.Path)
 				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
+				own := a.ownError()
+				listed, isListed := "", false
+				if own == "" {
+					listed, isListed = listedFailure(text, a.Path)
+				}
 				switch {
-				case a.UploadError != "":
-					sf.Reason = a.UploadError
-				case a.FileUUID != "":
-					sf.Delivered = true
+				case own != "":
+					sf.Reason = own
+				case isListed:
+					sf.Reason = listed
+				case failure != "":
+					sf.Reason = failure
 				default:
-					sf.Reason = "no upload id in the result"
+					sf.Delivered = true // Successful attachments need not include file_uuid.
 				}
 				break
 			}
 			if !found {
 				sf.Reason = "not in the tool result"
-				if card.Error != "" {
-					sf.Reason = card.Error
+				if failure != "" {
+					sf.Reason = failure
 				} else if len(res.Attachments) == 0 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
 					sf.Delivered, sf.Reason = true, ""
 				}
@@ -355,6 +428,33 @@ func (st *sentScan) resultLine(line []byte) {
 		}
 		st.cards = append(st.cards, card)
 	}
+}
+
+// listedFailure reports whether text lists path as a failed file: a line
+// "  <path>" in the indented block under a "could NOT be delivered" header,
+// the path followed by the end of the line, a space, ":" or "(" (so /r/q.md is
+// not /r/q.mdx). The reason is the text after the first ":" past the path, as
+// in "  /tmp/x.html (31.0 MiB): 31.0 MiB exceeds…"; without one, the line.
+func listedFailure(text, path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	inBlock := false
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			inBlock = strings.Contains(strings.ToLower(line), "could not be delivered")
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "  "+path)
+		if !inBlock || !ok || (rest != "" && !strings.ContainsAny(rest[:1], " :(")) {
+			continue
+		}
+		if _, why, ok := strings.Cut(rest, ":"); ok && strings.TrimSpace(why) != "" {
+			return strings.TrimSpace(why), true
+		}
+		return strings.TrimSpace(line), true
+	}
+	return "", false
 }
 
 // sentPathMatch reports whether attachment path abs is the file the tool_use
