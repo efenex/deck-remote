@@ -37,6 +37,8 @@ test('Tower reply leaves tab navigation reachable with stale keyboard metrics', 
   await page.locator('#tabTower').tap();
   await page.waitForFunction(el => !el.isConnected, initialInput);
   await input.waitFor();
+  const fontSize = await input.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+  assert.ok(fontSize >= 16, `Tower reply font must not trigger iOS focus zoom (got ${fontSize}px)`);
   for (const outcome of ['cancel', 'success', 'failure']) {
     await input.fill('fixture answer');
     await page.evaluate(() => {

@@ -58,6 +58,8 @@
     overflow:hidden;
   }
   button{font-family:inherit;cursor:pointer}
+  /* The temporary copy-fallback textarea can also receive focus on iOS. */
+  textarea{font-size:16px}
 
   /* ---------- app frame (replaces the mockup's phone frame) ---------- */
   #app{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);
@@ -713,7 +715,7 @@
 .tower .tcmd pre{flex:1;margin:0;padding:6px 8px;border-radius:calc(8px*var(--round));background:#16161e;color:#9ece6a;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
 .tower .tcopy{flex:none;padding:6px 10px;border-radius:calc(8px*var(--round));border:1px solid #3b4261;background:transparent;color:inherit;font-size:12px}
 .tower .tcopy.done{border-color:#9ece6a;color:#9ece6a}
-.tower .treply{display:flex;gap:8px;margin-top:8px}.tower .treply textarea{flex:1;min-height:38px;border-radius:calc(8px*var(--round));border:1px solid #3b4261;background:#16161e;color:inherit;padding:6px 8px;font:inherit;font-size:14px}
+.tower .treply{display:flex;gap:8px;margin-top:8px}.tower .treply textarea{flex:1;min-height:38px;border-radius:calc(8px*var(--round));border:1px solid #3b4261;background:#16161e;color:inherit;padding:6px 8px;font:inherit;font-size:16px}
 .tower .tdraft{border-color:#e0af68}.tower .tdraft .tdrafttext{margin:6px 0 0;padding:6px 8px;border-radius:calc(8px*var(--round));background:#16161e;font-size:13px;white-space:pre-wrap;word-break:break-word;max-height:30vh;overflow:auto}
 html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);color:var(--text)}
 .tower .treply button{flex:none;padding:6px 12px;border-radius:calc(8px*var(--round));border:0;background:#7aa2f7;color:#1a1b26;font-weight:600}
