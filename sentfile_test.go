@@ -363,12 +363,18 @@ func TestSentScanFailureDisplayPath(t *testing.T) {
 	for _, tc := range []struct {
 		name, short, long, display string
 	}{
-		{"relative_attachment", "/r/a", "a (2).md", "/r/a (2).md"},
-		{"relative_display", "a", "/r/a (2).md", "a (2).md"},
+		{"relative_attachment", "/r/a", "a (2).md", "/r/a (2).md (31.0 MiB): quota"},
+		{"relative_display", "a", "/r/a (2).md", "a (2).md (31.0 MiB): quota"},
+		{"comma", "a", "/r/a (2).md", "a (2).md, 31.0 MiB: quota"},
+		{"tab", "a", "/r/a (2).md", "a (2).md\t(31.0 MiB): quota"},
+		{"period", "a", "/r/a (2).md", "a (2).md. quota"},
+		{"semicolon", "a", "/r/a (2).md", "a (2).md; quota"},
+		{"quote", "a", "/r/a (2).md", "a (2).md' (31.0 MiB): quota"},
+		{"case", "/r/A", "a (2).md", "/r/A (2).md (31.0 MiB): quota"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := sentScanResult(t, []string{tc.short, big.path, tc.long},
-				sufResult("send", prefix+tc.display+" (31.0 MiB): quota", att{path: "/r/a"}, big, att{path: tc.long}))
+				sufResult("send", prefix+tc.display, att{path: "/r/" + filepath.Base(tc.short)}, big, att{path: tc.long}))
 			for _, f := range card.Files {
 				if f.Delivered {
 					t.Errorf("unexpected delivery: %+v", f)

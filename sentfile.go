@@ -45,6 +45,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -599,12 +600,29 @@ func sentBlockNames(lines []string, name string) bool {
 			if line[i] != '/' && line[i] != ' ' && line[i] != '\t' {
 				continue
 			}
-			if rest, ok := strings.CutPrefix(line[i+1:], name); ok && sentPathEnd(rest) {
+			if sentVetoName(line[i+1:], name) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// Only the veto accepts case variants and wider separators. Folded names
+// have the same number of runes but may differ in byte length.
+func sentVetoName(s, name string) bool {
+	for _, want := range name {
+		got, size := utf8.DecodeRuneInString(s)
+		if size == 0 || (got != want && !strings.EqualFold(string(got), string(want))) {
+			return false
+		}
+		s = s[size:]
+	}
+	if s == "" {
+		return true
+	}
+	c := s[0]
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '-')
 }
 
 func sentPathEnd(rest string) bool {
