@@ -10,31 +10,31 @@
  */
 
 // Bump with the ?v= on index.html's script tags.
-const CACHE = 'deck-remote-v70';
+const CACHE = 'deck-remote-v71';
 const SHELL_NET_TIMEOUT = 1500; // ms before the shell is served from cache
 const SHELL = [
   '/',
   '/index.html',
-  '/theme.js?v=70',
-  '/version.js?v=70',
-  '/viewport.js?v=70',
-  '/pulse.js?v=70',
-  '/runbang.js?v=70',
-  '/runner.js?v=70',
-  '/armdiag.js?v=70',
-  '/pair.js?v=70',
-  '/thread.js?v=70',
-  '/subagents.js?v=70',
-  '/markdown.js?v=70',
-  '/gestures.js?v=70',
-  '/network.js?v=70',
-  '/photos.js?v=70',
-  '/sentfile.js?v=70',
-  '/backlog.js?v=70',
-  '/gatodo.js?v=70',
-  '/towerdraft.js?v=70',
-  '/recovery.js?v=70',
-  '/app.js?v=70',
+  '/theme.js?v=71',
+  '/version.js?v=71',
+  '/viewport.js?v=71',
+  '/pulse.js?v=71',
+  '/runbang.js?v=71',
+  '/runner.js?v=71',
+  '/armdiag.js?v=71',
+  '/pair.js?v=71',
+  '/thread.js?v=71',
+  '/subagents.js?v=71',
+  '/markdown.js?v=71',
+  '/gestures.js?v=71',
+  '/network.js?v=71',
+  '/photos.js?v=71',
+  '/sentfile.js?v=71',
+  '/backlog.js?v=71',
+  '/gatodo.js?v=71',
+  '/towerdraft.js?v=71',
+  '/recovery.js?v=71',
+  '/app.js?v=71',
   '/manifest.webmanifest',
   // Embedded terminal page + its vendored (offline) xterm assets, so the
   // escape-hatch terminal works without a network round-trip to a CDN.
