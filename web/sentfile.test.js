@@ -39,6 +39,15 @@ test('a not-delivered card shows name, size, caption, reason and where the file 
   assert.equal(S.summary(notDelivered), 'Sent a file · not delivered');
 });
 
+test('partial delivery has one status label and still counts as a failure', () => {
+  for (const reason of ['partly delivered', 'partly delivered: viewer offline']) {
+    const file = { delivered: false, reason };
+    const card = { files: [file] };
+    assert.deepEqual(S.fileStatus(card, file), { ok: false, text: reason });
+    assert.equal(S.summary(card), 'Sent a file · not delivered');
+  }
+});
+
 test('a multi-file card offers Open only for openable files and carries ids, never a path', () => {
   const c = S.cardEl(fakeDoc(), multi, 'sess-1', null);
   const btns = find(c, 'sf-open');

@@ -29,6 +29,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -38,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -363,30 +365,10 @@ func (st *sentScan) resultLine(line []byte) {
 			_ = json.Unmarshal(l.ToolUseResult, &res)
 		}
 		card := sentCard{ID: b.ToolUseID, Caption: u.caption, Status: u.status, Ts: tsUnix(l.Timestamp)}
+		header, failure, listed := sentResultFailures(text, u, res.Attachments)
 		if b.IsError {
-			card.Error = firstLine(text)
-		}
-		// Failure sources, per file: the attachment's own error; its line under
-		// "could NOT be delivered", which lists each failed file by path; is_error,
-		// which fails the whole call and so reaches every file. The text as a
-		// whole stands in for per-file outcomes only when no attachment has its own.
-		callFailure := card.Error
-		if callFailure == "" && b.IsError {
-			callFailure = "tool reported an error"
-		}
-		textFailure := ""
-		if strings.Contains(strings.ToLower(text), "could not be delivered") {
-			textFailure = firstLine(text)
-			for _, a := range res.Attachments {
-				if a.ownError() != "" {
-					textFailure = ""
-					break
-				}
-			}
-		}
-		failure := callFailure
-		if failure == "" {
-			failure = textFailure
+			card.Error = cmp.Or(header, firstLine(text))
+			failure = cmp.Or(card.Error, "tool reported an error")
 		}
 		for _, p := range u.files {
 			sf := sentFile{Name: filepath.Base(p), Path: p}
@@ -399,28 +381,15 @@ func (st *sentScan) resultLine(line []byte) {
 				// The attachment's path is the one Claude Code resolved and validated.
 				sf.Path, sf.Name = a.Path, filepath.Base(a.Path)
 				sf.Size, sf.sha, sf.validated = a.Size, strings.ToLower(a.SHA256), a.PathValidated
-				own := a.ownError()
-				listed, isListed := "", false
-				if own == "" {
-					listed, isListed = listedFailure(text, a.Path)
-				}
-				switch {
-				case own != "":
-					sf.Reason = own
-				case isListed:
-					sf.Reason = listed
-				case failure != "":
-					sf.Reason = failure
-				default:
-					sf.Delivered = true // Successful attachments need not include file_uuid.
-				}
+				sf.Reason = cmp.Or(a.ownError(), listed[a.Path], failure)
+				sf.Delivered = sf.Reason == "" // Successful attachments need not include file_uuid.
 				break
 			}
 			if !found {
 				sf.Reason = "not in the tool result"
 				if failure != "" {
 					sf.Reason = failure
-				} else if len(res.Attachments) == 0 && strings.Contains(text, p) && strings.Contains(text, "delivered to user") && !strings.Contains(text, "NOT") {
+				} else if len(res.Attachments) == 0 && sentTextDelivered(text, p, u.cwd) {
 					sf.Delivered, sf.Reason = true, ""
 				}
 			}
@@ -430,31 +399,111 @@ func (st *sentScan) resultLine(line []byte) {
 	}
 }
 
-// listedFailure reports whether text lists path as a failed file: a line
-// "  <path>" in the indented block under a "could NOT be delivered" header,
-// the path followed by the end of the line, a space, ":" or "(" (so /r/q.md is
-// not /r/q.mdx). The reason is the text after the first ":" past the path, as
-// in "  /tmp/x.html (31.0 MiB): 31.0 MiB exceeds…"; without one, the line.
-func listedFailure(text, path string) (string, bool) {
-	if path == "" {
-		return "", false
+var (
+	sentFailureCount = regexp.MustCompile(`(?i)^([0-9]+)[ \t]+files? could not be delivered\b`)
+	sentSizeSuffix   = regexp.MustCompile(`^ ?\([0-9.]+ [[:alpha:]]+\)(:| →|$)`)
+)
+
+// sentResultFailures returns the failure header, the reason to use for files
+// without a specific failure, and the per-path reasons. Count a failed path
+// just once, even when both the attachment and the text report it.
+func sentResultFailures(text string, use sentUse, attachments []sentAttachment) (header, fallback string, listed map[string]string) {
+	const phrase = "could not be delivered"
+	if !strings.Contains(strings.ToLower(text), phrase) {
+		return "", "", nil
 	}
+	// A listed input can account for a failure even if its attachment is missing.
+	paths := make(map[string]bool)
+	for _, p := range use.files {
+		if p != "" && use.cwd != "" && !filepath.IsAbs(p) {
+			p = filepath.Join(use.cwd, p)
+		}
+		paths[p] = true
+	}
+	known := make(map[string]bool)
+	for _, a := range attachments {
+		paths[a.Path] = true
+		if a.Path != "" && a.ownError() != "" {
+			known[a.Path] = true
+		}
+	}
+	hasOwn := len(known) > 0
+	listed = make(map[string]string)
+	count := 0
 	inBlock := false
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
+		isHeader := strings.Contains(strings.ToLower(line), phrase)
+		if isHeader {
+			lineText := strings.TrimSpace(line)
+			if header == "" {
+				header = firstLine(lineText)
+			}
+			if m := sentFailureCount.FindStringSubmatch(lineText); m != nil {
+				n, err := strconv.Atoi(m[1])
+				if err != nil || n > len(paths) {
+					count = len(paths) + 1
+				} else {
+					count += n
+				}
+			}
+		}
 		if !strings.HasPrefix(line, "  ") {
-			inBlock = strings.Contains(strings.ToLower(line), "could not be delivered")
+			inBlock = isHeader
 			continue
 		}
-		rest, ok := strings.CutPrefix(line, "  "+path)
-		if !inBlock || !ok || (rest != "" && !strings.ContainsAny(rest[:1], " :(")) {
-			continue
+		if inBlock {
+			if path := listedFailure(line, paths, header, listed); path != "" {
+				known[path] = true
+			}
 		}
-		if _, why, ok := strings.Cut(rest, ":"); ok && strings.TrimSpace(why) != "" {
-			return strings.TrimSpace(why), true
-		}
-		return strings.TrimSpace(line), true
 	}
-	return "", false
+	// With no own errors retain the whole-call veto, even if the list
+	// looks complete. A shortfall also vetoes every unexplained success.
+	if !hasOwn || count > len(known) {
+		fallback = header
+	}
+	return header, fallback, listed
+}
+
+// One indented line can explain at most one failure. Retain the old veto
+// for ambiguous prefixes, but never give /r/x the reason for /r/x (1).md.
+func listedFailure(line string, paths map[string]bool, header string, listed map[string]string) string {
+	var path, suffix string
+	for p := range paths {
+		rest, ok := strings.CutPrefix(line, "  "+p)
+		rest = strings.TrimSuffix(rest, "\r")
+		if p == "" || !ok || (rest != "" && !strings.ContainsAny(rest[:1], " :(")) {
+			continue
+		}
+		if listed[p] == "" {
+			listed[p] = header
+		}
+		if len(p) > len(path) && (rest == "" || strings.HasPrefix(rest, ":") || sentSizeSuffix.MatchString(rest)) {
+			path, suffix = p, rest
+		}
+	}
+	if path != "" {
+		_, why, _ := strings.Cut(suffix, ":")
+		listed[path] = cmp.Or(strings.TrimSpace(why), strings.TrimSpace(line), header)
+	}
+	return path
+}
+
+// Without attachments, a path prefix alone is insufficient evidence of delivery.
+func sentTextDelivered(text, path, cwd string) bool {
+	if path == "" || !strings.Contains(text, "delivered to user") || strings.Contains(text, "NOT") {
+		return false
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		prefix, rest, ok := strings.Cut(strings.TrimSpace(line), path)
+		if !ok || !sentPathMatch(path, cwd, prefix+path) {
+			continue
+		}
+		if rest == "" || strings.HasPrefix(rest, " →") || sentSizeSuffix.MatchString(rest) {
+			return true
+		}
+	}
+	return false
 }
 
 // sentPathMatch reports whether attachment path abs is the file the tool_use
@@ -775,7 +824,9 @@ func sentBody(c sentCard) string {
 		if f.Size > 0 {
 			s += " (" + humanBytes(f.Size) + ")"
 		}
-		if !f.Delivered {
+		if !f.Delivered && (f.Reason == "partly delivered" || strings.HasPrefix(f.Reason, "partly delivered:")) {
+			s += " — " + f.Reason
+		} else if !f.Delivered {
 			s += " — not delivered"
 			if f.Reason != "" {
 				s += ": " + f.Reason

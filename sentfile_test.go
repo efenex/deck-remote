@@ -151,7 +151,7 @@ func TestSentScanMixedResultPerAttachment(t *testing.T) {
 		{name: "partial_error", big: map[string]any{"partial_error": "not uploaded to Remote Control viewers"},
 			want: [2]string{"", "partly delivered: not uploaded to Remote Control viewers"}},
 		// is_error is the whole call failing: it still reaches every file.
-		{name: "is_error", isError: true, big: map[string]any{"upload_error": "too big"}, want: [2]string{"1 file delivered to user.", "too big"}},
+		{name: "is_error", isError: true, big: map[string]any{"upload_error": "too big"}, want: [2]string{"1 file could NOT be delivered to the user:", "too big"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "t.jsonl")
@@ -164,6 +164,9 @@ func TestSentScanMixedResultPerAttachment(t *testing.T) {
 			cards, err := scanSentFiles(p)
 			if err != nil || len(cards) != 1 || len(cards[0].Files) != 2 {
 				t.Fatalf("cards=%+v err=%v", cards, err)
+			}
+			if tc.isError && cards[0].Error != tc.want[0] {
+				t.Errorf("card error = %q, want %q", cards[0].Error, tc.want[0])
 			}
 			for i, f := range cards[0].Files {
 				if f.Delivered != (tc.want[i] == "") || f.Reason != tc.want[i] {
@@ -197,11 +200,41 @@ func TestSentScanMixedResultMissingFile(t *testing.T) {
 // delivered even when its attachment has no error of its own; the reason is
 // the text after its path on that line.
 func TestSentScanMixedResultListedFailure(t *testing.T) {
+	const two = "2 files could NOT be delivered to the user:"
+	const one = "1 file could NOT be delivered to the user:"
 	type file struct{ path, own, want string } // want "" = delivered
 	for _, tc := range []struct {
 		name, text string
 		files      []file
 	}{
+		// The same failure can appear on the attachment and in the list.
+		// Neither repetition nor a pathless line accounts for the second file.
+		{name: "unlisted",
+			text:  two + "\n  /r/big.html: too big\n  1 more not uploaded: quota",
+			files: []file{{"/r/big.html", "too big", "too big"}, {"/r/q.md", "", two}}},
+		{name: "repeated_path",
+			text:  "3 files could not be delivered\n  /r/q.md: quota\n  /r/q.md: quota",
+			files: []file{{"/r/a.png", "", "3 files could not be delivered"}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		{name: "own_and_separate_listed",
+			text:  two + "\n  /r/q.md: quota",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		{name: "crlf_bare_path",
+			text:  two + "\r\n  /r/big.html: too big\r\n  /r/q.md\r\n",
+			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "/r/q.md"}}},
+		{name: "short_path_failed",
+			text:  one + "\n  /r/x: quota",
+			files: []file{{"/r/x", "quota", "quota"}, {"/r/x (1).md", "", ""}}},
+		// Previously the shorter path inherited its sibling's reason. It must
+		// remain failed, but cannot account for another failure in the count.
+		{name: "long_path_failed",
+			text:  two + "\n  /r/x (1).md: quota",
+			files: []file{{"/r/x", "", two}, {"/r/x (1).md", "quota", "quota"}, {"/r/a.png", "", two}}},
+		{name: "long_path_fully_accounted",
+			text:  one + "\n  /r/x (1).md: quota",
+			files: []file{{"/r/x", "", one}, {"/r/x (1).md", "quota", "quota"}, {"/r/a.png", "", ""}}},
+		{name: "no_own_errors",
+			text:  "1 file delivered to user.\n  /r/a.png\n" + one + "\n  /r/q.md: quota",
+			files: []file{{"/r/a.png", "", one}, {"/r/q.md", "", "quota"}}},
 		{name: "witness",
 			text:  "1 file delivered to user.\n  /r/a.png\n2 files could NOT be delivered to the user:\n  /r/big.html: too big\n  /r/q.md: quota",
 			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
@@ -573,6 +606,15 @@ func TestSentMergeAndInbox(t *testing.T) {
 	}
 }
 
+func TestSentBodyPartialDelivery(t *testing.T) {
+	for _, reason := range []string{"partly delivered", "partly delivered: viewer offline"} {
+		body := sentBody(sentCard{Files: []sentFile{{Name: "report.md", Reason: reason}}})
+		if body != "📎 report.md — "+reason {
+			t.Errorf("body = %q", body)
+		}
+	}
+}
+
 func TestSentWatcherBaselinesThenPushes(t *testing.T) {
 	s, root, _, tp := sentServer(t)
 	s.push = &pushManager{notifPath: filepath.Join(s.cfg.homeDir, "notifs.json")}
@@ -658,6 +700,62 @@ func TestSentWatcherWithoutTranscriptDoesNotBaseline(t *testing.T) {
 	s.watchSentFiles(t.Context(), sessionInfo{ID: "ghost", Tool: "claude", ClaudeSessionID: "missing"}, sw)
 	if sw.sentSeen != nil || sw.sentPath != "" {
 		t.Fatalf("baselined without a transcript: %+v", sw)
+	}
+}
+
+func TestSentScanMissingAttachmentListedByPath(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	writeSentTranscript(t, p, sufUse("send", "", "/r/a.png", "/r/big.html", "/r/q.md"),
+		sufResult("send", "2 files could NOT be delivered\n  /r/big.html: too big\n  /r/q.md: quota",
+			att{path: "/r/a.png"}, att{path: "/r/big.html", errMsg: "too big"}))
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) != 1 || len(cards[0].Files) != 3 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	files := cards[0].Files
+	if !files[0].Delivered || files[1].Delivered || files[2].Delivered {
+		t.Fatalf("listed input path should account for the missing attachment: %+v", files)
+	}
+}
+
+func TestSentScanDroppedAttachments(t *testing.T) {
+	const header = "1 file could NOT be delivered to the user:"
+	// With two results, the line's attachments cannot be attributed to this
+	// call. The failure header can also be in a separate text block.
+	line, _ := json.Marshal(map[string]any{
+		"type": "user", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "send", "content": []any{
+				map[string]any{"type": "text", "text": "1 file delivered to user.\r\n  /r/a.png"},
+				map[string]any{"type": "text", "text": header + "\r\n  /r/q.md: quota"},
+			}},
+			map[string]any{"type": "tool_result", "tool_use_id": "other", "content": "ok"},
+		}},
+		"toolUseResult": map[string]any{"attachments": []any{map[string]any{"path": "/r/a.png", "pathValidated": true}}},
+	})
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	writeSentTranscript(t, p, sufUse("send", "", "/r/a.png", "/r/q.md"), string(line)+"\n")
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) != 1 || len(cards[0].Files) != 2 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	for _, f := range cards[0].Files {
+		if f.Delivered || f.validated || f.Reason != header {
+			t.Errorf("dropped attachment = %+v, want reason %q", f, header)
+		}
+	}
+}
+
+func TestSentScanTextFallbackPathBoundary(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	writeSentTranscript(t, p, sufUse("send", "", "/r/x", "/r/x (1).md", "/x (1).md"),
+		sufMapResult("send", "1 file delivered to user.\n  /r/x (1).md → file_uuid: 1", false))
+	cards, err := scanSentFiles(p)
+	if err != nil || len(cards) != 1 || len(cards[0].Files) != 3 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	files := cards[0].Files
+	if files[0].Delivered || !files[1].Delivered || files[2].Delivered {
+		t.Fatalf("cards=%+v err=%v", cards, err)
 	}
 }
 
