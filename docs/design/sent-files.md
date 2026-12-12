@@ -13,15 +13,22 @@ phone when that is safe. Code: `sentfile.go`, `web/sentfile.js`.
   pathValidated, file_uuid?, upload_error?, upload_error_code?, partial_error?, content_sha256?}]}`.
   A successful result can say `1 file delivered to user.` and omit `file_uuid` entirely
   (observed in 2.1.345). An attachment's own `upload_error`, `upload_error_code` or
-  `partial_error` takes precedence. Partial delivery counts as a failure and displays as
-  "partly delivered". A call with `is_error` fails every file.
+  `partial_error` takes precedence. Partial delivery counts as a failure. The card's
+  `partial` flag selects the "partly delivered" label, so ordinary error text cannot
+  suppress "not delivered". A call with `is_error` fails every file. If the first line
+  claims success, the failure header or "tool reported an error" supplies the reason.
+  Duplicate inputs consume matching attachments in order. A failure on the first
+  match still vetoes delivery for a later copy.
 
   Under `N files could NOT be delivered`, each indented path can identify one failed file.
-  The longest matching path gets the reason, allowing an optional size such as `(31.0 MiB)`.
-  An ambiguous shorter prefix that previously failed stays failed with the header as its reason.
-  Count each distinct failed path once across attachment errors and listed paths. If fewer
-  than N are accounted for, or no attachment has its own error, the header also applies to
-  every remaining file. This keeps the result conservative when attachments are missing.
+  A unique path followed by a space, colon, opening parenthesis or end of line counts
+  even with an unfamiliar size format. If several prefixes match, only the longest
+  with a recognized suffix can count. All matching prefixes still fail. Only an unlisted
+  sibling with no error can benefit from an unfamiliar suffix.
+  Count each resolved input path once across attachment errors and listed paths.
+  Unmatched attachments cannot explain a failure. If any count is unreadable, fewer
+  than N failures are accounted for, or no matched attachment has its own error,
+  the header also applies to every remaining file.
   `partial_error` is known only from the 2.1.345 binary's strings; its shape is unconfirmed, so a
   string, `true` or an object (`message`/`error`) counts, and `null`/`false`/`""` do not.
 - The transcript also carries `api-request-blob` copies of both. They are ignored.

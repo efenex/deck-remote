@@ -41,10 +41,20 @@ test('a not-delivered card shows name, size, caption, reason and where the file 
 
 test('partial delivery has one status label and still counts as a failure', () => {
   for (const reason of ['partly delivered', 'partly delivered: viewer offline']) {
-    const file = { delivered: false, reason };
+    const file = { delivered: false, partial: true, reason };
     const card = { files: [file] };
     assert.deepEqual(S.fileStatus(card, file), { ok: false, text: reason });
     assert.equal(S.summary(card), 'Sent a file · not delivered');
+  }
+});
+
+test('ordinary failures keep their label and display reason text literally', () => {
+  for (const reason of ['partly delivered', 'partly delivered: <b>offline</b>']) {
+    const file = { delivered: false, reason };
+    const card = { files: [file] };
+    const [status] = find(S.cardEl(fakeDoc(), card), 'sf-status');
+    assert.equal(status.textContent, 'not delivered: ' + reason);
+    assert.equal(status.className, 'sf-status bad');
   }
 });
 
