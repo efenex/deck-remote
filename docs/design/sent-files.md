@@ -23,8 +23,11 @@ phone when that is safe. Code: `sentfile.go`, `web/sentfile.js`.
   Under `N files could NOT be delivered`, each indented path can identify one failed file.
   A unique path followed by a space, colon, opening parenthesis or end of line counts
   even with an unfamiliar size format. If several prefixes match, only the longest
-  with a recognized suffix can count. All matching prefixes still fail. Only an unlisted
-  sibling with no error can benefit from an unfamiliar suffix.
+  with a recognized suffix can count. All matching prefixes still fail. A delivery
+  arrow such as `→ file_uuid: 1` supplies neither a failure count nor a reason.
+  Only an unlisted sibling with no error can benefit from an unfamiliar suffix.
+  For this check, a matching input or attachment basename at a path boundary in
+  the indented block keeps the file failed even if the directory differs.
   Count each resolved input path once across attachment errors and listed paths.
   Unmatched attachments cannot explain a failure. If any count is unreadable, fewer
   than N failures are accounted for, or no matched attachment has its own error,

@@ -218,6 +218,12 @@ func TestSentScanMixedResultListedFailure(t *testing.T) {
 		{name: "own_and_separate_listed",
 			text:  two + "\n  /r/q.md: quota",
 			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		{name: "success_in_failure_block",
+			text:  two + "\n  /r/big.html (31.0 MiB): too big\n  /r/q.md → file_uuid: 1",
+			files: []file{{"/r/a.png", "", two}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", two}}},
+		{name: "basename_boundaries",
+			text:  two + "\n  /r/big.html (31.0 MiB): too big\n  /r/q.mdx (31,0 MiB): quota",
+			files: []file{{"/r/x", "", ""}, {"/r/q.md", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.mdx", "", "quota"}}},
 		{name: "crlf_bare_path",
 			text:  two + "\r\n  /r/big.html: too big\r\n  /r/q.md\r\n",
 			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "/r/q.md"}}},
@@ -318,6 +324,8 @@ func TestSentScanUnfamiliarSizeVeto(t *testing.T) {
 		name, input, path, other string
 	}{
 		{"raw_relative", "sub/b.md", "/r/sub/b.md", "\n  sub/b.md\r"},
+		{"undercount", "/r/a.png", "/r/a.png", "\n  ~/a.png: also"},
+		{"deeper", "./a.md", "/r/a.md", "\n    /r/a.md: deeper"},
 		{"empty", "", "", ""},
 		{"duplicate_error", "/r/big.html", "/r/big.html", ""},
 	} {
@@ -344,6 +352,29 @@ func TestSentScanUnfamiliarSizeVeto(t *testing.T) {
 			att{path: "/r/a.png"}, att{path: "/r/q.md"}, att{path: "/r/big.html", errMsg: "too big"}))
 	if card.Files[0].Delivered {
 		t.Fatalf("listed under indented header: %+v", card.Files)
+	}
+}
+
+// A shorter input can match the start of a failure printed with a different
+// directory. That must never clear the failure for the file actually named.
+func TestSentScanFailureDisplayPath(t *testing.T) {
+	const prefix = "2 files could NOT be delivered to the user:\n  /r/big.html (31.0 MiB): too big\n  "
+	big := att{path: "/r/big.html", errMsg: "too big"}
+	for _, tc := range []struct {
+		name, short, long, display string
+	}{
+		{"relative_attachment", "/r/a", "a (2).md", "/r/a (2).md"},
+		{"relative_display", "a", "/r/a (2).md", "a (2).md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := sentScanResult(t, []string{tc.short, big.path, tc.long},
+				sufResult("send", prefix+tc.display+" (31.0 MiB): quota", att{path: "/r/a"}, big, att{path: tc.long}))
+			for _, f := range card.Files {
+				if f.Delivered {
+					t.Errorf("unexpected delivery: %+v", f)
+				}
+			}
+		})
 	}
 }
 

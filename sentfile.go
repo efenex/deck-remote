@@ -504,11 +504,14 @@ func sentResultFailures(text string, matches []sentMatch, attachments []sentAtta
 	unfamiliar := make(map[string]bool)
 	listed = make(map[string]string)
 	count := 0
+	var blockLines []string
 	inBlock, indentedHeader := false, false
 	for line := range strings.SplitSeq(text, "\n") {
 		indented := strings.HasPrefix(line, "  ")
 		isHeader := strings.Contains(strings.ToLower(line), phrase)
 		if inBlock && indented {
+			line = strings.TrimSuffix(line, "\r")
+			blockLines = append(blockLines, line)
 			// A line can itself contain the header phrase. Keep every
 			// path veto, but only count entries in a clear list.
 			path, strict := listedFailure(line, paths, header, listed)
@@ -548,14 +551,14 @@ func sentResultFailures(text string, matches []sentMatch, attachments []sentAtta
 	if !hasOwn || count > len(known) {
 		fallback = header
 	} else if needExtra && fallback == "" {
-		vetoSentAliases(matches, attachments, header, listed)
+		vetoSentAliases(matches, attachments, blockLines, header, listed)
 	}
 	return header, fallback, listed
 }
 
 // Only distinct siblings benefit from unfamiliar suffixes. An empty path
 // or a possible alias of any listed or errored file stays failed.
-func vetoSentAliases(matches []sentMatch, attachments []sentAttachment, header string, listed map[string]string) {
+func vetoSentAliases(matches []sentMatch, attachments []sentAttachment, blockLines []string, header string, listed map[string]string) {
 	listed[""] = header
 	failed := maps.Clone(listed)
 	for _, a := range attachments {
@@ -564,13 +567,48 @@ func vetoSentAliases(matches []sentMatch, attachments []sentAttachment, header s
 		}
 	}
 	for _, m := range matches {
+		if listed[m.input] != "" {
+			continue
+		}
+		// The tool may print a different directory or indent a path more
+		// deeply. A basename can veto delivery but cannot explain a count.
+		name := filepath.Base(m.input)
+		var attached string
+		if m.attachment != nil {
+			attached = filepath.Base(m.attachment.Path)
+		}
+		if sentBlockNames(blockLines, name) || (attached != name && sentBlockNames(blockLines, attached)) {
+			listed[m.input] = header
+			continue
+		}
 		for p := range failed {
 			if sentPathMatch(m.input, "", p) || sentPathMatch(p, "", m.input) {
-				listed[m.input] = cmp.Or(listed[m.input], header)
+				listed[m.input] = header
 				break
 			}
 		}
 	}
+}
+
+func sentBlockNames(lines []string, name string) bool {
+	if name == "" || name == "." || name == "/" {
+		return false
+	}
+	for _, line := range lines {
+		for i := range line {
+			if line[i] != '/' && line[i] != ' ' && line[i] != '\t' {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(line[i+1:], name); ok && sentPathEnd(rest) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sentPathEnd(rest string) bool {
+	return rest == "" || strings.IndexByte(" :(", rest[0]) >= 0
 }
 
 // One boundary match suffices regardless of size formatting. With competing
@@ -580,8 +618,7 @@ func listedFailure(line string, paths map[string]string, header string, listed m
 	matches := 0
 	for p := range paths {
 		rest, ok := strings.CutPrefix(line, "  "+p)
-		rest = strings.TrimSuffix(rest, "\r")
-		if p == "" || !ok || (rest != "" && !strings.ContainsAny(rest[:1], " :(")) {
+		if p == "" || !ok || !sentPathEnd(rest) {
 			continue
 		}
 		if listed[p] == "" {
@@ -598,7 +635,12 @@ func listedFailure(line string, paths map[string]string, header string, listed m
 		path, suffix = candidate, restCandidate
 	}
 	if path != "" {
-		_, why, _ := strings.Cut(suffix, ":")
+		before, why, _ := strings.Cut(suffix, ":")
+		// A delivery arrow still vetoes the listed path in this block,
+		// but supplies neither a failure count nor a reason such as a UUID.
+		if strings.Contains(before, " →") {
+			return "", false
+		}
 		listed[path] = cmp.Or(strings.TrimSpace(why), strings.TrimSpace(line), header)
 	}
 	return paths[path], strict
