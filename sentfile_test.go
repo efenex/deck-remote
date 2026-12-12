@@ -218,6 +218,12 @@ func TestSentScanMixedResultListedFailure(t *testing.T) {
 		{name: "own_and_separate_listed",
 			text:  two + "\n  /r/q.md: quota",
 			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "quota"}}},
+		{name: "success_in_failure_block",
+			text:  two + "\n  /r/big.html (31.0 MiB): too big\n  /r/q.md → file_uuid: 1",
+			files: []file{{"/r/a.png", "", two}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", two}}},
+		{name: "basename_boundaries",
+			text:  two + "\n  /r/big.html (31.0 MiB): too big\n  /r/q.mdx (31,0 MiB): quota",
+			files: []file{{"/r/x", "", ""}, {"/r/q.md", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.mdx", "", "quota"}}},
 		{name: "crlf_bare_path",
 			text:  two + "\r\n  /r/big.html: too big\r\n  /r/q.md\r\n",
 			files: []file{{"/r/a.png", "", ""}, {"/r/big.html", "too big", "too big"}, {"/r/q.md", "", "/r/q.md"}}},
@@ -285,6 +291,182 @@ func TestSentScanMixedResultListedFailure(t *testing.T) {
 	}
 }
 
+func sentScanResult(t *testing.T, paths []string, result string) sentCard {
+	t.Helper()
+	st := sentScan{uses: map[string]sentUse{}}
+	st.line([]byte(sufUse("send", "", paths...)))
+	st.line([]byte(result))
+	if len(st.cards) != 1 || len(st.cards[0].Files) != len(paths) {
+		t.Fatalf("cards = %+v", st.cards)
+	}
+	return st.cards[0]
+}
+
+func TestSentScanUnfamiliarSize(t *testing.T) {
+	const prefix = "2 files could NOT be delivered\n  /r/big.html (31.0 MiB): too big\n  /r/q.md"
+	for _, suffix := range []string{" (31,0 MiB): quota", " (31.0MiB): quota", " (1,024 bytes): quota", " [31.0 MiB]: quota", " (31.0 MiB) - quota"} {
+		t.Run(suffix, func(t *testing.T) {
+			card := sentScanResult(t, []string{"/r/a.png", "/r/big.html", "/r/q.md"},
+				sufResult("send", prefix+suffix, att{path: "/r/a.png"}, att{path: "/r/big.html", errMsg: "too big"}, att{path: "/r/q.md"}))
+			a, big, q := card.Files[0], card.Files[1], card.Files[2]
+			if !a.Delivered || big.Delivered || big.Reason != "too big" || q.Delivered || !strings.Contains(q.Reason, "quota") {
+				t.Fatalf("only the unlisted sibling should succeed: %+v", card.Files)
+			}
+		})
+	}
+}
+
+// A relaxed suffix can only clear the veto for an unlisted, clean sibling.
+func TestSentScanUnfamiliarSizeVeto(t *testing.T) {
+	const header = "2 files could NOT be delivered"
+	const list = "\n  /r/q.md (31,0 MiB): quota"
+	for _, tc := range []struct {
+		name, input, path, other string
+	}{
+		{"raw_relative", "sub/b.md", "/r/sub/b.md", "\n  sub/b.md\r"},
+		{"undercount", "/r/a.png", "/r/a.png", "\n  ~/a.png: also"},
+		{"deeper", "./a.md", "/r/a.md", "\n    /r/a.md: deeper"},
+		{"empty", "", "", ""},
+		{"duplicate_error", "/r/big.html", "/r/big.html", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := sentScan{uses: map[string]sentUse{"send": {cwd: "/r", files: []string{tc.input, "/r/big.html", "/r/q.md"}}}}
+			st.line([]byte(sufResult("send", header+tc.other+list, att{path: tc.path}, att{path: "/r/big.html", errMsg: "too big"}, att{path: "/r/q.md"})))
+			for _, f := range st.cards[0].Files {
+				if f.Delivered {
+					t.Errorf("unexpected delivery: %+v", f)
+				}
+			}
+		})
+	}
+	// Without cwd the relative spelling could be the listed absolute one,
+	// even when the latter has no attachment of its own.
+	card := sentScanResult(t, []string{"q.md", "/r/q.md", "/r/big.html"},
+		sufResult("send", header+list, att{path: "q.md"}, att{path: "/r/big.html", errMsg: "too big"}))
+	if card.Files[0].Delivered {
+		t.Fatalf("possible alias of listed file: %+v", card.Files)
+	}
+	const one = "1 file could NOT be delivered"
+	card = sentScanResult(t, []string{"/r/a.png", "/r/q.md", "/r/big.html"},
+		sufResult("send", "  "+one+"\n  /r/a.png: quota\n"+one+list,
+			att{path: "/r/a.png"}, att{path: "/r/q.md"}, att{path: "/r/big.html", errMsg: "too big"}))
+	if card.Files[0].Delivered {
+		t.Fatalf("listed under indented header: %+v", card.Files)
+	}
+}
+
+// A shorter input can match the start of a failure printed with a different
+// directory. That must never clear the failure for the file actually named.
+func TestSentScanFailureDisplayPath(t *testing.T) {
+	const prefix = "2 files could NOT be delivered to the user:\n  /r/big.html (31.0 MiB): too big\n  "
+	big := att{path: "/r/big.html", errMsg: "too big"}
+	for _, tc := range []struct {
+		name, short, long, display string
+	}{
+		{"relative_attachment", "/r/a", "a (2).md", "/r/a (2).md (31.0 MiB): quota"},
+		{"relative_display", "a", "/r/a (2).md", "a (2).md (31.0 MiB): quota"},
+		{"comma", "a", "/r/a (2).md", "a (2).md, 31.0 MiB: quota"},
+		{"tab", "a", "/r/a (2).md", "a (2).md\t(31.0 MiB): quota"},
+		{"period", "a", "/r/a (2).md", "a (2).md. quota"},
+		{"semicolon", "a", "/r/a (2).md", "a (2).md; quota"},
+		{"quote", "a", "/r/a (2).md", "a (2).md' (31.0 MiB): quota"},
+		{"case", "/r/A", "a (2).md", "/r/A (2).md (31.0 MiB): quota"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := sentScanResult(t, []string{tc.short, big.path, tc.long},
+				sufResult("send", prefix+tc.display, att{path: "/r/" + filepath.Base(tc.short)}, big, att{path: tc.long}))
+			for _, f := range card.Files {
+				if f.Delivered {
+					t.Errorf("unexpected delivery: %+v", f)
+				}
+			}
+		})
+	}
+}
+
+func TestSentScanFailureShortfall(t *testing.T) {
+	const two = "2 files could NOT be delivered"
+	big := att{path: "/r/big.html", errMsg: "too big"}
+	q := att{path: "/r/q.md"}
+	for _, header := range []string{"Two files could NOT be delivered", "2\u00a0files could NOT be delivered", "Error: " + two, "1 of 3 files could NOT be delivered", "1 file could NOT be delivered\nTwo files could NOT be delivered"} {
+		t.Run(header, func(t *testing.T) {
+			card := sentScanResult(t, []string{big.path, q.path},
+				sufResult("send", header+"\n  /r/big.html: too big\n  1 more: quota", big, q))
+			if card.Files[1].Delivered || card.Files[1].Reason != firstLine(header) {
+				t.Fatalf("unparsed count: %+v", card.Files)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, list string
+		inputs     []string
+		atts       []att
+	}{
+		{"relative", "big.html: too big", []string{"big.html", q.path}, []att{big, q}},
+		{"clean", "/r/./big.html: too big", []string{"/r/./big.html", q.path}, []att{big, q}},
+		{"extra", "/r/big.html: too big", []string{big.path, q.path}, []att{big, q, {path: "/r/extra", errMsg: "quota"}}},
+		{"extra_listed", "/r/extra: quota", []string{big.path, q.path}, []att{big, q, {path: "/r/extra", errMsg: "quota"}}},
+		{"ambiguous", "/r/x (1).md (31,0 MiB): quota", []string{big.path, "/r/x", "/r/x (1).md", q.path},
+			[]att{big, {path: "/r/x"}, {path: "/r/x (1).md"}, q}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := sentScanResult(t, tc.inputs, sufResult("send", two+"\n  "+tc.list+"\n  1 more: quota", tc.atts...))
+			if f := card.Files[len(card.Files)-1]; f.Delivered || f.Reason != two {
+				t.Fatalf("unexplained failure: %+v", card.Files)
+			}
+		})
+	}
+}
+
+func TestSentScanDuplicatePaths(t *testing.T) {
+	const path = "/r/a.md"
+	const text = "1 file could NOT be delivered\n  1 more: quota"
+	ok, bad := att{path: path, size: 10}, att{path: path, size: 20, errMsg: "quota"}
+	for _, tc := range []struct {
+		name string
+		atts []att
+		want [2]bool
+	}{
+		{"ok_then_error", []att{ok, bad}, [2]bool{true, false}},
+		// The first match used to veto both. Keep that veto even though
+		// the second file now has its own attachment and metadata.
+		{"error_then_ok", []att{bad, ok}, [2]bool{false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := sentScanResult(t, []string{path, path}, sufResult("send", text, tc.atts...))
+			for i, f := range card.Files {
+				if f.Size != tc.atts[i].size || f.Delivered != tc.want[i] || (!f.Delivered && f.Reason != "quota") {
+					t.Errorf("file %d = %+v", i, f)
+				}
+			}
+		})
+	}
+}
+
+func TestSentScanToolErrorSuccessText(t *testing.T) {
+	const want = "tool reported an error"
+	for _, text := range []string{"1 file delivered to user.", "2 files delivered to the user.\n  /r/a.md", ""} {
+		card := sentScanResult(t, []string{"/r/a.md"}, sufMapResult("send", text, true, map[string]any{"path": "/r/a.md"}))
+		if card.Error != want || card.Files[0].Delivered || card.Files[0].Reason != want {
+			t.Errorf("%q: error card = %+v", text, card)
+		}
+	}
+}
+
+func TestSentBodyOrdinaryFailure(t *testing.T) {
+	const reason = "partly delivered: <offline>"
+	for _, result := range []string{
+		sufResult("send", "", att{path: "/r/a.md", errMsg: reason}),
+		sufMapResult("send", "", false, map[string]any{"path": "/r/a.md", "upload_error": reason, "partial_error": true}),
+		sufResult("send", "1 file could NOT be delivered\n  /r/a.md: "+reason, att{path: "/r/a.md"}),
+	} {
+		card := sentScanResult(t, []string{"/r/a.md"}, result)
+		if body := sentBody(card); body != "📎 a.md — not delivered: "+reason {
+			t.Errorf("body = %q", body)
+		}
+	}
+}
+
 // partial_error (2.1.345: reached only some viewers) is not delivered; its shape
 // is unconfirmed, so any non-empty value counts and null/false/"" do not.
 func TestSentScanPartialError(t *testing.T) {
@@ -310,7 +492,7 @@ func TestSentScanPartialError(t *testing.T) {
 			if err != nil || len(cards) != 1 || len(cards[0].Files) != 1 {
 				t.Fatalf("cards=%+v err=%v", cards, err)
 			}
-			if f := cards[0].Files[0]; f.Delivered != (tc.reason == "") || f.Reason != tc.reason {
+			if f := cards[0].Files[0]; f.Delivered != (tc.reason == "") || f.Partial != (tc.reason != "") || f.Reason != tc.reason {
 				t.Fatalf("file = %+v, want reason %q", f, tc.reason)
 			}
 		})
@@ -608,7 +790,7 @@ func TestSentMergeAndInbox(t *testing.T) {
 
 func TestSentBodyPartialDelivery(t *testing.T) {
 	for _, reason := range []string{"partly delivered", "partly delivered: viewer offline"} {
-		body := sentBody(sentCard{Files: []sentFile{{Name: "report.md", Reason: reason}}})
+		body := sentBody(sentCard{Files: []sentFile{{Name: "report.md", Partial: true, Reason: reason}}})
 		if body != "📎 report.md — "+reason {
 			t.Errorf("body = %q", body)
 		}

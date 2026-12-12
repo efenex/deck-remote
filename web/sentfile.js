@@ -29,7 +29,7 @@
   function fileStatus(card, f) {
     if (f.delivered) return { ok: true, text: 'delivered' };
     const reason = f.reason || card.error;
-    if (reason === 'partly delivered' || reason?.startsWith('partly delivered:')) return { ok: false, text: reason };
+    if (f.partial === true) return { ok: false, text: reason };
     return { ok: false, text: 'not delivered' + (reason ? ': ' + reason : '') };
   }
 
