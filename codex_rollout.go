@@ -528,8 +528,8 @@ func (s *server) resolveCodex(ctx context.Context, se sessionInfo) (codexResolut
 
 	tmuxID, tmuxHome := "", ""
 	if se.TmuxSession != "" {
-		tmuxID, _ = s.tmuxEnvironment(ctx, se.TmuxSession, "CODEX_SESSION_ID")
-		tmuxHome, _ = s.tmuxEnvironment(ctx, se.TmuxSession, "CODEX_HOME")
+		tmuxID, _ = s.tmuxEnvironmentOnSocket(ctx, se.TmuxSocket, se.TmuxSession, "CODEX_SESSION_ID")
+		tmuxHome, _ = s.tmuxEnvironmentOnSocket(ctx, se.TmuxSocket, se.TmuxSession, "CODEX_HOME")
 	}
 	// If upstream supplied an ID but not a usable home, preserve its ID
 	// precedence while retrying under the live tmux CODEX_HOME.
