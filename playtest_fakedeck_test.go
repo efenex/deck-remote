@@ -1,15 +1,15 @@
-//go:build playtest
-
 package main
 
-// Fake agent-deck + tmux backend for the iOS playtest (docs/PLAYTEST.md). Not a unit test: it
-// serves until killed. Run through playtest/run.mjs, which builds a real deck-remote binary and
-// points its --bin / --tmux-bin at playtest/fake/{agent-deck,tmux}; those thin shims forward
-// argv+stdin here. Panes come from askSim (askmenu_test.go), the same fake Claude TUI the Go
-// tests answer against, so a phone tap travels the real server path (attention -> respond ->
-// send-keys -> re-read pane) without any live session.
+// Fake agent-deck + tmux backend for the iOS playtest (docs/PLAYTEST.md). Untagged so that
+// TestSweepExecCounts runs in the default `go test ./...`. TestPlaytestFakeDeck is not a unit
+// test: it skips unless FAKEDECK_ADDR/FAKEDECK_DIR are set, and then serves until killed. Run
+// it through playtest/run.mjs, which builds a real deck-remote binary and points its --bin /
+// --tmux-bin at playtest/fake/{agent-deck,tmux}; those thin shims forward argv+stdin here.
+// Panes come from askSim (askmenu_test.go), the same fake Claude TUI the Go tests answer
+// against, so a phone tap travels the real server path (attention -> respond -> send-keys ->
+// re-read pane) without any live session.
 //
-//	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -tags playtest -run TestPlaytestFakeDeck -timeout 0 .
+//	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -run TestPlaytestFakeDeck -timeout 0 .
 //
 // Control API (used by the driver): GET /state (sessions, panes, key/send log), POST /reset.
 
@@ -351,8 +351,8 @@ func TestPlaytestFakeDeck(t *testing.T) {
 	}
 }
 
-// Counts captured on 7ed8f4b with all seven playtest sessions. Run with
-// go test -race -tags playtest -run '^TestSweepExecCounts$' .
+// Counts captured on 7ed8f4b with all seven playtest sessions. Part of the
+// default go test ./...; alone: go test -race -run '^TestSweepExecCounts$' .
 func TestSweepExecCounts(t *testing.T) {
 	d := &ptDeck{dir: t.TempDir()}
 	t.Setenv("HOME", d.dir)
