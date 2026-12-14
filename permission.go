@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -50,19 +51,40 @@ func (s *server) handlePermission(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pending": true, "text": info.Text, "attentionId": info.ID, "actions": info.Actions})
 }
 
-// dialogExcerpt returns the trailing non-empty lines of the pane, which for a
-// Claude permission prompt is the dialog (question + numbered options).
-func dialogExcerpt(pane string) string {
-	raw := strings.Split(strings.TrimRight(stripANSI(pane), "\n"), "\n")
-	lines := make([]string, 0, len(raw))
-	for _, l := range raw {
-		if strings.TrimSpace(l) != "" {
-			lines = append(lines, strings.TrimRight(l, " "))
+var claudeDialogFrame = regexp.MustCompile(`^(?:─{6,}|╭─+╮)$`)
+var claudeDialogBottom = regexp.MustCompile(`(?i)^(?:╰─+╯|esc to cancel\b.*|tab to amend\b.*esc to cancel)$`)
+
+// Prefer the Bash heading over a horizontal rule. A multiline command
+// can itself contain rules, spinner text or even a copy of the heading.
+func claudeDialogStart(lines []string, selected int) int {
+	start := -1
+	for i := selected - 1; i >= 0 && i >= selected-claudeMenuMax; i-- {
+		if claudeDialogSelector.MatchString(lines[i]) {
+			break
+		}
+		if lines[i] == " Bash command" || lines[i] == "Bash command" {
+			start = i
+		} else if start < 0 && claudeDialogFrame.MatchString(lines[i]) {
+			start = i
 		}
 	}
-	start := len(lines) - 16
-	if start < 0 {
-		start = 0
+	return start
+}
+
+// dialogExcerpt supplies both the card and its ID. Anchor both edges to the
+// live selector so progress above or below cannot change the fingerprint or
+// push the first lines of a long command out of it.
+func dialogExcerpt(pane string) string {
+	lines := cleanPaneLines(pane)
+	selected := claudeSelectedRow(lines)
+	if start := claudeDialogStart(lines, selected); start >= 0 {
+		for end := selected + 1; end < len(lines); end++ {
+			if claudeDialogBottom.MatchString(strings.TrimSpace(lines[end])) {
+				return strings.Join(lines[start:end+1], "\n")
+			}
+		}
 	}
-	return strings.Join(lines[start:], "\n")
+	// Unrecognized layout: keep the previous excerpt, including any
+	// uncertain surrounding rows, rather than guessing what can be omitted.
+	return strings.Join(lines[max(0, len(lines)-16):], "\n")
 }
