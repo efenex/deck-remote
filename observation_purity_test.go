@@ -17,7 +17,7 @@ type cacheView struct {
 	acts      map[string]activityState
 	attn      map[string]attentionInfo
 	replies   map[string]replyState
-	entries   map[string]*replyEntry // pointer identity: an entry must not be replaced
+	entries   map[string]*replyEntry // DeepEqual follows pointers; identity is checked separately
 	bindings  map[string]ocBinding
 	codexReqs map[string][]codexPendingRequest
 	hub, subs int
@@ -129,7 +129,13 @@ func TestObservePure(t *testing.T) {
 			}
 			close(start)
 			wg.Wait()
-			if after := viewCaches(s); !reflect.DeepEqual(before, after) {
+			after := viewCaches(s)
+			for id, e := range before.entries {
+				if after.entries[id] != e {
+					t.Errorf("observe replaced the reply entry for %s", id)
+				}
+			}
+			if !reflect.DeepEqual(before, after) {
 				t.Errorf("observe mutated a cache:\nbefore %+v\nafter  %+v", before, after)
 			}
 		})
