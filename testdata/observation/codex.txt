@@ -1,0 +1,5 @@
+Command needs your approval.
+$ deploy staging
+› 1. Yes, proceed
+  2. Yes, and don't ask again for commands that start with deploy
+  3. No, decline

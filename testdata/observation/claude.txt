@@ -1,0 +1,2 @@
+⏺ Bash(go test ./...)
+✽ Checking… (1m 12s · ↓ 2.1k tokens)

@@ -14,6 +14,7 @@ package main
 // Control API (used by the driver): GET /state (sessions, panes, key/send log), POST /reset.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -347,5 +348,48 @@ func TestPlaytestFakeDeck(t *testing.T) {
 	t.Logf("fakedeck on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Counts captured on 7ed8f4b with all seven playtest sessions. Run with
+// go test -race -tags playtest -run '^TestSweepExecCounts$' .
+func TestSweepExecCounts(t *testing.T) {
+	d := &ptDeck{dir: t.TempDir()}
+	t.Setenv("HOME", d.dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(d.dir, "claude"))
+	d.reset()
+	// Replay the fake's read responses through real execs without starting
+	// the interactive playtest driver or depending on its HTTP round trips.
+	t.Setenv("PT_DIR", d.dir)
+	list, _ := d.cli([]string{"list"}, "")
+	out, _ := d.cli([]string{"session", "output", "pt-single"}, "")
+	names, _ := d.tmux([]string{"list-panes"})
+	mustWrite(t, filepath.Join(d.dir, "list"), list)
+	mustWrite(t, filepath.Join(d.dir, "out"), out)
+	mustWrite(t, filepath.Join(d.dir, "names"), names)
+	for _, se := range d.sessions {
+		pane, _ := d.tmux([]string{"capture-pane", "-t", se.ID + ":^"})
+		mustWrite(t, filepath.Join(d.dir, se.ID), pane)
+	}
+	cli, _ := fakeTmux(t, `case "$3" in
+ list) cat "$PT_DIR/list";;
+ session) cat "$PT_DIR/out";;
+ *) exit 1;;
+ esac`)
+	tmux, _ := fakeTmux(t, `case "$1" in
+ list-panes) cat "$PT_DIR/names";;
+ capture-pane) cat "$PT_DIR/${3%:^}";;
+ *) exit 1;;
+ esac`)
+	s := testServer(t, config{bin: cli, tmuxBin: tmux})
+	seen := map[string]*sessWatch{}
+	for i, want := range [][2]int64{{15, 7}, {8, 0}} {
+		beforeT, beforeA := s.execTmux.Load(), s.execAdeck.Load()
+		s.sweep(context.Background(), seen, true)
+		got := [2]int64{s.execTmux.Load() - beforeT, s.execAdeck.Load() - beforeA}
+		t.Logf("sweep %d: tmux, agent-deck = %v", i, got)
+		if got != want || len(seen) != len(d.sessions) {
+			t.Fatalf("want %v, saw %d sessions", want, len(seen))
+		}
 	}
 }

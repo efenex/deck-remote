@@ -1,0 +1,112 @@
+{
+  "Messages": [
+    {
+      "role": "user",
+      "content": "List the files in the current directory using the bash tool, then say DONE.",
+      "ts": 1792108564,
+      "id": "82d04aea"
+    },
+    {
+      "role": "reply",
+      "content": "DONE",
+      "ts": 1792108580,
+      "id": "ac8fa70c"
+    },
+    {
+      "role": "user",
+      "content": "Write a 300-word story about a lighthouse.",
+      "ts": 1792108624,
+      "id": "5e78541e"
+    },
+    {
+      "role": "reply",
+      "content": "The 300-word story has been written and saved to `lighthouse_story.txt`. Let me know if you’d like any adjustments or further edits!",
+      "ts": 1792108651,
+      "id": "9feb7644"
+    },
+    {
+      "role": "user",
+      "content": "Count from 1 to 60, one number per line.",
+      "ts": 1792108662,
+      "id": "b7e62a2b"
+    },
+    {
+      "role": "reply",
+      "content": "Counted from 1 to 60 and saved to `count.txt`. Let me know if you’d like any modifications!",
+      "ts": 1792108674,
+      "id": "1f3f4a27"
+    },
+    {
+      "role": "user",
+      "content": "After that, say FOLLOWUP",
+      "ts": 1792108662,
+      "id": "65f331b2"
+    },
+    {
+      "role": "reply",
+      "content": "FOLLOWUP",
+      "ts": 1792108676,
+      "id": "1c910ef1"
+    },
+    {
+      "role": "user",
+      "content": "Write a 600-word essay about tides.",
+      "ts": 1792108682,
+      "id": "d57df6c2"
+    }
+  ],
+  "LastReply": "FOLLOWUP",
+  "LastActivity": 1792108685,
+  "Activity": {
+    "working": true,
+    "activity": "Working…"
+  },
+  "State": "working",
+  "Attention": {
+    "pending": false
+  },
+  "Sequence": 1792108685031,
+  "DegradedReason": "",
+  "HistoryTruncated": false,
+  "Keys": [
+    {
+      "TurnID": "82d04aea",
+      "Seq": 1792108564917
+    },
+    {
+      "TurnID": "82d04aea",
+      "Seq": 1792108581102
+    },
+    {
+      "TurnID": "5e78541e",
+      "Seq": 1792108624532
+    },
+    {
+      "TurnID": "5e78541e",
+      "Seq": 1792108655545
+    },
+    {
+      "TurnID": "b7e62a2b",
+      "Seq": 1792108662592
+    },
+    {
+      "TurnID": "b7e62a2b",
+      "Seq": 1792108676451
+    },
+    {
+      "TurnID": "65f331b2",
+      "Seq": 1792108676636
+    },
+    {
+      "TurnID": "65f331b2",
+      "Seq": 1792108677208
+    },
+    {
+      "TurnID": "d57df6c2",
+      "Seq": 1792108682993
+    }
+  ],
+  "StallKey": "b81248cc9179e2c3",
+  "StallKeySet": true,
+  "Replayed": false
+}
