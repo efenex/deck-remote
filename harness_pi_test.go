@@ -119,7 +119,7 @@ func TestPiAdapterLoad(t *testing.T) {
 	a := piAdapter{s: s, root: ".pi"}
 	se := sessionInfo{ID: "inst-1", Tool: "pi"}
 
-	snap, _ := a.Snapshot(nil, se, "", false)
+	snap, _ := a.s.snapshot(nil, se, "", false)
 	if snap.DegradedReason == "" {
 		t.Fatal("missing session dir must degrade to terminal-only")
 	}
@@ -128,7 +128,7 @@ func TestPiAdapterLoad(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	snap, _ = a.Snapshot(nil, se, "", false)
+	snap, _ = a.s.snapshot(nil, se, "", false)
 	if snap.DegradedReason != "" || snap.State != "idle" {
 		t.Fatalf("fresh session: %+v", snap)
 	}
@@ -143,7 +143,7 @@ func TestPiAdapterLoad(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "2026-10-16_new.jsonl"), []byte(readFixture(t, "session.jsonl")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	snap, _ = a.Snapshot(nil, se, readFixture(t, "pane-working.txt"), true)
+	snap, _ = a.s.snapshot(nil, se, readFixture(t, "pane-working.txt"), true)
 	if snap.LastReply != "FOLLOWUP" || !snap.Activity.Working || snap.State != "working" {
 		t.Fatalf("newest transcript + live pane: reply=%q working=%v state=%q", snap.LastReply, snap.Activity.Working, snap.State)
 	}
@@ -299,7 +299,7 @@ func TestPiLargeTranscriptStillYieldsActivityAndAsk(t *testing.T) {
 	s := &server{pi: newPiTranscriptStore(), acts: newActivityCache()}
 	a := piAdapter{s: s, root: ".pi"}
 	se := sessionInfo{ID: "inst-big", Tool: "pi"}
-	snap, err := a.Snapshot(nil, se, "", false)
+	snap, err := a.s.snapshot(nil, se, "", false)
 	if err != nil || snap.DegradedReason != "" {
 		t.Fatalf("a large transcript must not block ask: err=%v degraded=%q", err, snap.DegradedReason)
 	}
@@ -325,7 +325,7 @@ func TestPiLargeTranscriptStillYieldsActivityAndAsk(t *testing.T) {
 	app.WriteString(`{"type":"message","id":"a4","parentId":"a3","timest`)
 	app.Close()
 	before := snap.Sequence
-	snap2, _ := a.Snapshot(nil, se, "", false)
+	snap2, _ := a.s.snapshot(nil, se, "", false)
 	if snap2.LastReply != "all green" || snap2.Activity.Working || snap2.Sequence <= before {
 		t.Fatalf("incremental read: %+v", snap2)
 	}
@@ -333,7 +333,7 @@ func TestPiLargeTranscriptStillYieldsActivityAndAsk(t *testing.T) {
 	app, _ = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	app.WriteString(`amp":"` + now(60) + `","message":{"role":"user","content":"next"}}` + "\n")
 	app.Close()
-	snap3, _ := a.Snapshot(nil, se, "", false)
+	snap3, _ := a.s.snapshot(nil, se, "", false)
 	if snap3.Messages[len(snap3.Messages)-1].Content != "next" || s.pi.m[path].parser.offset <= off {
 		t.Fatalf("torn line not completed: %+v", snap3.Messages)
 	}

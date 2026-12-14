@@ -127,28 +127,10 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			if errors.Is(paneErr, errTmuxThrottled) {
 				return // over the tmux budget this tick: keep the cached state, first in line next tick
 			}
-			adapter := s.adapterFor(se)
-			snap, snapErr := adapter.Snapshot(sctx, se, pane, paneErr == nil)
+			snap, st, snapErr := s.observeAndApply(sctx, se, pane, paneErr == nil, legacySweep)
 			if snapErr != nil || snap.DegradedReason != "" {
-				s.noteAttention(se.ID, attentionInfo{})
 				return
 			}
-			var st activityState
-			if se.Tool == "claude" {
-				if cached, ok := s.acts.get(se.ID); ok {
-					st = cached // claudeAdapter.Snapshot updated it from this same pane
-				}
-			} else {
-				if se.Tool == "codex" {
-					snap.Activity.stallKeySet = true
-					if paneErr == nil && !snap.Attention.Pending {
-						snap.Activity.stallKey = codexPaneProgressKey(pane)
-					}
-				}
-				st = s.acts.update(se.ID, snap.Activity)
-				snap.Activity.Stalled = st.Stalled
-			}
-			s.noteAttention(se.ID, snap.Attention)
 
 			// Request/reply correlation is useful even without push subscribers.
 			if snapshotHarness(se.Tool) {

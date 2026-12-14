@@ -69,6 +69,10 @@ func newReplyCache() *replyCache { return &replyCache{m: map[string]*replyEntry{
 func (c *replyCache) entry(id string) *replyEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.entryLocked(id)
+}
+
+func (c *replyCache) entryLocked(id string) *replyEntry {
 	e := c.m[id]
 	if e == nil {
 		e = &replyEntry{}
@@ -87,10 +91,23 @@ func (c *replyCache) read(id string) replyState {
 	return replyState{}
 }
 
-func (c *replyCache) store(id string, next replyState) {
-	e := c.entry(id)
+// Standalone menu checks still wait for a concurrent resolution, but a
+// missing entry must stay missing. A full observation uses its own proposal.
+func (c *replyCache) confirmed(id string) replyState {
 	c.mu.Lock()
-	e.replyState = next
+	e := c.m[id]
+	c.mu.Unlock()
+	if e == nil {
+		return replyState{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return c.read(id)
+}
+
+func (c *replyCache) store(id string, next replyState) {
+	c.mu.Lock()
+	c.entryLocked(id).replyState = next
 	c.mu.Unlock()
 }
 
@@ -119,7 +136,7 @@ func (s *server) claudeReply(ctx context.Context, se sessionInfo) (replyOutput, 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	sample := s.observeReply(ctx, se)
-	s.replies.store(se.ID, sample.next)
+	s.applyLegacy(se, observation{claude: sample}, legacyRead)
 	return sample.out, sample.err
 }
 

@@ -22,25 +22,22 @@ func (a claudeAdapter) Capabilities(_ context.Context, se sessionInfo) sessionCa
 	}
 }
 
-func (a claudeAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string, paneOK bool) (harnessSnapshot, error) {
-	snap := harnessSnapshot{State: "idle"}
-	out, err := a.s.claudeReply(ctx, se)
-	if err == nil {
-		snap.LastReply = cleanReplyContent(out.Content)
-		if t, parseErr := parseRFC3339(out.Timestamp); parseErr == nil {
-			snap.LastActivity = t
-		}
+func (a claudeAdapter) observe(ctx context.Context, se sessionInfo, pane string, paneOK bool) (observation, error) {
+	reply := a.s.observeReply(ctx, se)
+	obs := a.s.observeActivity(ctx, se, pane, paneOK)
+	obs.claude = reply
+	if reply.err == nil {
+		obs.LastReply = cleanReplyContent(reply.out.Content)
+		obs.LastActivity, _ = parseRFC3339(reply.out.Timestamp)
 	}
-	if paneOK {
-		snap.Activity = a.s.acts.update(se.ID, se.parseActivity(pane)).info()
-	} else {
-		snap.Activity = a.s.liveActivity(ctx, se)
+	obs.State = "idle"
+	if obs.Activity.Working {
+		obs.State = "working"
 	}
-	if snap.Activity.Working {
-		snap.State = "working"
-	}
-	snap.Attention, _ = a.Attention(ctx, se, pane, paneOK)
-	return snap, nil
+	// pendingAsk must see this resolution, including a CLI correction,
+	// before applyLegacy publishes it. A fallback pane is activity-only.
+	obs.Attention, _ = a.attention(se, pane, paneOK, &reply.next)
+	return obs, nil
 }
 
 func parseRFC3339(s string) (int64, error) {
@@ -74,11 +71,7 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 	if !isClaudePermissionPrompt(pane) {
 		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
 		if ap, parsed := parseAskPane(pane); parsed {
-			if prior == nil && a.s != nil {
-				state := a.s.replies.read(se.ID)
-				prior = &state
-			}
-			if ask, ok := pendingAskFor(se, prior); ok {
+			if ask, ok := a.pendingAskWith(se, prior); ok {
 				if info, ok := askMenuInfo(pane, ask); ok {
 					return info, nil
 				}
@@ -151,16 +144,16 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 // pendingAsk finds the session's unanswered AskUserQuestion in its transcript. The candidate
 // Claude ids are the ones claudeReply trusts (live env, last confirmed, the list's).
 func (a claudeAdapter) pendingAsk(se sessionInfo) (pendingAsk, bool) {
-	if a.s == nil {
-		return pendingAsk{}, false
-	}
-	state := a.s.replies.read(se.ID)
-	return pendingAskFor(se, &state)
+	return a.pendingAskWith(se, nil)
 }
 
-func pendingAskFor(se sessionInfo, e *replyState) (pendingAsk, bool) {
+func (a claudeAdapter) pendingAskWith(se sessionInfo, e *replyState) (pendingAsk, bool) {
 	if e == nil {
-		return pendingAsk{}, false
+		if a.s == nil {
+			return pendingAsk{}, false
+		}
+		state := a.s.replies.confirmed(se.ID)
+		e = &state
 	}
 	ids := []string{e.envID, e.claudeID, se.ClaudeSessionID}
 	for _, id := range ids {

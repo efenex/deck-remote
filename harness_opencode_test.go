@@ -90,7 +90,7 @@ func TestOpencodeMixedToolInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := a.Snapshot(ctx, se, "", false)
+	snap, err := a.s.snapshot(ctx, se, "", false)
 	if err != nil || snap.DegradedReason != "" {
 		t.Fatalf("snapshot error = %v, degraded = %q", err, snap.DegradedReason)
 	}
@@ -191,7 +191,7 @@ func TestOpencodeFailedOlderPagePreservesTranscript(t *testing.T) {
 			if len(msgs) != 2 || msgs[0].ID != "m1" || msgs[1].ID != "m2" {
 				t.Fatalf("partial messages not preserved oldest first: %+v", msgs)
 			}
-			snap, err := a.Snapshot(context.Background(), se, "", false)
+			snap, err := a.s.snapshot(context.Background(), se, "", false)
 			if err != nil || !snap.HistoryTruncated || snap.DegradedReason != "" || len(snap.Messages) != 2 || snap.LastReply != "recent reply" || !snap.Activity.Working {
 				t.Fatalf("partial snapshot = %+v, err = %v", snap, err)
 			}
@@ -230,7 +230,7 @@ func TestOpencodeFirstPageFailureRemainsUnavailable(t *testing.T) {
 	if history, err := a.History(context.Background(), se); err == nil || len(history) != 0 {
 		t.Fatalf("history = %+v, err = %v", history, err)
 	}
-	snap, err := a.Snapshot(context.Background(), se, "", false)
+	snap, err := a.s.snapshot(context.Background(), se, "", false)
 	if err != nil || snap.DegradedReason == "" || snap.HistoryTruncated {
 		t.Fatalf("snapshot = %+v, err = %v", snap, err)
 	}
@@ -478,7 +478,7 @@ func TestOpencodeAdapterBindingAndAttention(t *testing.T) {
 	a := opencodeAdapter{s: s}
 	ctx := context.Background()
 
-	snap, _ := a.Snapshot(ctx, se, "", false)
+	snap, _ := a.s.snapshot(ctx, se, "", false)
 	if snap.DegradedReason != "" {
 		t.Fatal(snap.DegradedReason)
 	}
@@ -515,13 +515,13 @@ func TestOpencodeAdapterAmbiguousDirectory(t *testing.T) {
 	a2 := sessionInfo{ID: "b-" + itoa(now.Add(-time.Hour).Unix()), Tool: "opencode", Path: dir}
 	f := &fakeOpencode{sessions: []ocSession{mkOcSession("ses_1", dir, now), mkOcSession("ses_2", dir, now)}}
 	s := newOpencodeTestServer(t, f, []sessionInfo{a1, a2})
-	snap, _ := opencodeAdapter{s: s}.Snapshot(context.Background(), a1, "", false)
+	snap, _ := s.snapshot(context.Background(), a1, "", false)
 	if !strings.Contains(snap.DegradedReason, "ambiguous") {
 		t.Fatalf("want ambiguity, got %+v", snap)
 	}
 	// agent-deck's own binding wins.
 	a1.OpenCodeSessionID = "ses_1"
-	snap, _ = opencodeAdapter{s: s}.Snapshot(context.Background(), a1, "", false)
+	snap, _ = s.snapshot(context.Background(), a1, "", false)
 	if snap.DegradedReason != "" || snap.LastReply != "hi" {
 		t.Fatalf("bound snapshot = %+v", snap)
 	}
@@ -552,7 +552,7 @@ func TestOpencodeSingleCandidateWithSameDirInstance(t *testing.T) {
 			oc.Title = tc.ocTitle
 			f := &fakeOpencode{sessions: []ocSession{oc}}
 			s := newOpencodeTestServer(t, f, []sessionInfo{a1, a2})
-			snap, _ := opencodeAdapter{s: s}.Snapshot(context.Background(), a1, "", false)
+			snap, _ := s.snapshot(context.Background(), a1, "", false)
 			if tc.wantBound {
 				if snap.DegradedReason != "" || snap.LastReply != "hi" {
 					t.Fatalf("want bound, got %+v", snap)

@@ -87,16 +87,20 @@ func newestJSONL(dir string) (string, error) {
 	return best, nil
 }
 
-func (a piAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string, paneOK bool) (harnessSnapshot, error) {
+func (a piAdapter) observe(_ context.Context, se sessionInfo, pane string, paneOK bool) (observation, error) {
 	snap, tail, err := a.load(se)
+	obs := observation{sampledAt: time.Now()}
 	if err != nil {
-		return harnessSnapshot{State: "idle", DegradedReason: err.Error()}, nil
+		obs.State, obs.DegradedReason = "idle", err.Error()
+		return obs, nil
 	}
-	snap.Activity = a.activity(se, snap, tail, pane, paneOK)
+	snap.Activity = a.activityAt(se, snap, tail, pane, paneOK, obs.sampledAt)
+	obs.cachedStall, snap.Activity.Stalled = snap.Activity.Stalled, false
 	if snap.Activity.Working {
 		snap.State = "working"
 	}
-	return snap, nil
+	obs.harnessSnapshot = snap
+	return obs, nil
 }
 
 // activity decides working/idle. The live pane is the truth when we have it
@@ -104,10 +108,6 @@ func (a piAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string, pa
 // retries never touch the transcript); otherwise the watcher's recent pane
 // read, otherwise the transcript tail with a staleness cutoff so a killed pi
 // does not read as working forever.
-func (a piAdapter) activity(se sessionInfo, snap harnessSnapshot, tail piTail, pane string, paneOK bool) activityInfo {
-	return a.activityAt(se, snap, tail, pane, paneOK, time.Now())
-}
-
 func (a piAdapter) activityAt(se sessionInfo, snap harnessSnapshot, tail piTail, pane string, paneOK bool, now time.Time) activityInfo {
 	info := activityInfo{CurrentTool: tail.CurrentTool}
 	switch {

@@ -181,7 +181,7 @@ func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, e
 			rctx, rc := context.WithTimeout(ctx, 5*time.Second)
 			defer rc()
 			adapter := s.adapterFor(sessions[i])
-			snap, snapErr := adapter.Snapshot(rctx, sessions[i], "", false)
+			snap, snapErr := s.snapshot(rctx, sessions[i], "", false)
 			if snapErr == nil {
 				if snap.DegradedReason == "" {
 					sessions[i].Capabilities = adapter.Capabilities(rctx, sessions[i])
@@ -245,7 +245,7 @@ func (s *server) handleReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if snapshotHarness(se.Tool) {
-		snap, snapErr := s.adapterFor(se).Snapshot(ctx, se, "", false)
+		snap, snapErr := s.snapshot(ctx, se, "", false)
 		if snapErr != nil || snap.DegradedReason != "" {
 			if snapErr != nil {
 				httpError(w, http.StatusBadGateway, snapErr.Error())

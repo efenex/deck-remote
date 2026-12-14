@@ -58,7 +58,7 @@ func TestObservationGolden(t *testing.T) {
 	for _, tool := range observedTools {
 		t.Run(tool, func(t *testing.T) {
 			s, se, pane := observationFixture(t, tool)
-			snap, err := s.adapterFor(se).Snapshot(context.Background(), se, pane, true)
+			snap, err := s.snapshot(context.Background(), se, pane, true)
 			if err != nil {
 				t.Fatal(err)
 			}

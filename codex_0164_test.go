@@ -133,7 +133,7 @@ func TestCodexUnknownVersionReadableButCannotAct(t *testing.T) {
 	if err != nil || len(messages) != 6 || !strings.Contains(messages[5].Content, "0.165.0") || !strings.Contains(messages[5].Content, "read-only") {
 		t.Fatalf("history=%+v err=%v", messages, err)
 	}
-	snap, err := adapter.Snapshot(context.Background(), se, "", false)
+	snap, err := s.snapshot(context.Background(), se, "", false)
 	if err != nil || snap.DegradedReason == "" || snap.Activity.Working || snap.Attention.Pending {
 		t.Fatalf("unsafe degraded snapshot: %+v %v", snap, err)
 	}
