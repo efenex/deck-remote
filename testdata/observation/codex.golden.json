@@ -1,0 +1,81 @@
+{
+  "Messages": [
+    {
+      "role": "user",
+      "content": "Inspect the synthetic service.",
+      "ts": 1767261604,
+      "id": "user-response-1"
+    },
+    {
+      "role": "commentary",
+      "content": "Inspecting the synthetic service.",
+      "ts": 1767261610,
+      "id": "assistant-1"
+    },
+    {
+      "role": "commentary",
+      "content": "Which synthetic colour? Blue or Green.",
+      "ts": 1767261617,
+      "id": "async-display"
+    },
+    {
+      "role": "peer",
+      "content": "Synthetic peer update.",
+      "ts": 1767261619,
+      "id": "peer-1",
+      "origin": "peer:/root/helper",
+      "sender": "/root/helper"
+    },
+    {
+      "role": "reply",
+      "content": "Synthetic check passed.",
+      "ts": 1767261620,
+      "id": "assistant-final"
+    }
+  ],
+  "LastReply": "Synthetic check passed.",
+  "LastActivity": 1767261620,
+  "Activity": {
+    "working": false
+  },
+  "State": "completed",
+  "Attention": {
+    "pending": true,
+    "kind": "approval",
+    "id": "approval-cecbbede23e70df3",
+    "text": "Command needs your approval.\n$ deploy staging\n› 1. Yes, proceed\n  2. Yes, and don't ask again for commands that start with deploy\n  3. No, decline",
+    "actions": [
+      "approve-once",
+      "approve-prefix",
+      "decline"
+    ]
+  },
+  "Sequence": 23,
+  "DegradedReason": "",
+  "HistoryTruncated": false,
+  "Keys": [
+    {
+      "TurnID": "synthetic-turn",
+      "Seq": 5
+    },
+    {
+      "TurnID": "synthetic-turn",
+      "Seq": 11
+    },
+    {
+      "TurnID": "synthetic-turn",
+      "Seq": 18
+    },
+    {
+      "TurnID": "synthetic-turn",
+      "Seq": 20
+    },
+    {
+      "TurnID": "synthetic-turn",
+      "Seq": 21
+    }
+  ],
+  "StallKey": "",
+  "StallKeySet": false,
+  "Replayed": false
+}

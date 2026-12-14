@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // sessionCapabilities lets clients hide controls that cannot be made safe for
@@ -73,7 +74,7 @@ var errTerminalOnly = errors.New("structured controls unavailable; use the termi
 // keystroke semantics.
 type harnessAdapter interface {
 	Capabilities(context.Context, sessionInfo) sessionCapabilities
-	Snapshot(context.Context, sessionInfo, string, bool) (harnessSnapshot, error)
+	observe(context.Context, sessionInfo, string, bool) (observation, error)
 	History(context.Context, sessionInfo) ([]histMsg, error)
 	Attention(context.Context, sessionInfo, string, bool) (attentionInfo, error)
 	Deliver(context.Context, sessionInfo, string, string, string, bool) (deliveryResult, error)
@@ -86,8 +87,8 @@ type genericAdapter struct{ s *server }
 func (a genericAdapter) Capabilities(context.Context, sessionInfo) sessionCapabilities {
 	return sessionCapabilities{}
 }
-func (a genericAdapter) Snapshot(context.Context, sessionInfo, string, bool) (harnessSnapshot, error) {
-	return harnessSnapshot{State: "idle", DegradedReason: "unsupported harness"}, nil
+func (a genericAdapter) observe(context.Context, sessionInfo, string, bool) (observation, error) {
+	return observation{sampledAt: time.Now(), harnessSnapshot: harnessSnapshot{State: "idle", DegradedReason: "unsupported harness"}}, nil
 }
 func (a genericAdapter) History(context.Context, sessionInfo) ([]histMsg, error) { return nil, nil }
 func (a genericAdapter) Attention(context.Context, sessionInfo, string, bool) (attentionInfo, error) {

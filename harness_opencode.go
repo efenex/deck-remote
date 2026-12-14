@@ -33,7 +33,19 @@ var opencodeSlashCapabilities = []slashCapability{
 	{Command: "/compact", Description: "condense the conversation"},
 }
 
-type opencodeAdapter struct{ s *server }
+type opencodeAdapter struct {
+	s      *server
+	source *ocSource // set on a local adapter copy for discovery and observation
+}
+
+// Capture service identity during existing GETs. Never retain credentials.
+type ocSource struct {
+	readErr   error // includes partial-page, activity and attention failures
+	url       string
+	pid       int
+	sessionID string
+	binding   *ocBinding // only present for newly discovered matches
+}
 
 // --- service client ---
 
@@ -96,9 +108,24 @@ func (c *opencodeClient) service() (opencodeService, error) {
 }
 
 func (c *opencodeClient) do(ctx context.Context, method, path string, body, out any) error {
+	return c.request(ctx, method, path, body, out, nil)
+}
+
+func (a opencodeAdapter) get(ctx context.Context, path string, out any) error {
+	err := a.s.oc.request(ctx, http.MethodGet, path, nil, out, a.source)
+	if err != nil && a.source != nil && a.source.readErr == nil {
+		a.source.readErr = err
+	}
+	return err
+}
+
+func (c *opencodeClient) request(ctx context.Context, method, path string, body, out any, source *ocSource) error {
 	svc, err := c.service()
 	if err != nil {
 		return err
+	}
+	if source != nil {
+		source.url, source.pid = svc.URL, svc.PID
 	}
 	var rd io.Reader
 	if body != nil {
@@ -247,7 +274,16 @@ type ocForm struct {
 
 // --- session binding ---
 
-// sessionID resolves the opencode session behind an agent-deck instance:
+// Standalone attention, history and action reads retain their original
+// binding point without also fetching a full snapshot.
+func (a opencodeAdapter) sessionID(ctx context.Context, se sessionInfo) (string, error) {
+	a.source = &ocSource{}
+	sid, err := a.resolveSessionID(ctx, se)
+	a.s.applyLegacy(se, observation{opencode: a.source}, legacyRead)
+	return sid, err
+}
+
+// resolveSessionID resolves the opencode session behind an agent-deck instance:
 // agent-deck's own binding when it has one, else the newest root session in
 // the instance's directory created since the instance was (agent-deck's
 // 2.x discovery can lag or miss, e.g. through a /tmp → /private/tmp symlink).
@@ -255,7 +291,7 @@ type ocForm struct {
 // instances share the directory, the session each TUI says it is showing (its
 // terminal title, see paneSessionTitle) decides, and only when that names one
 // session; otherwise the timing rules apply and ambiguity is refused.
-func (a opencodeAdapter) sessionID(ctx context.Context, se sessionInfo) (string, error) {
+func (a opencodeAdapter) resolveSessionID(ctx context.Context, se sessionInfo) (string, error) {
 	// agent-deck's 2.x discovery is timing-based too and can hand one session
 	// to several instances sharing a directory; such a claim proves nothing.
 	var others []sessionInfo
@@ -317,9 +353,7 @@ func (a opencodeAdapter) sessionID(ctx context.Context, se sessionInfo) (string,
 		var ok bool
 		if paneTitle, ok = a.paneSessionTitle(ctx, se); ok {
 			if m := matchPaneTitle(paneTitle, roots); len(m) == 1 {
-				c.mu.Lock()
-				c.binding[se.ID] = ocBinding{sessionID: m[0].ID, at: time.Now()}
-				c.mu.Unlock()
+				a.source.binding = &ocBinding{sessionID: m[0].ID, at: time.Now()}
 				return m[0].ID, nil
 			}
 		}
@@ -344,9 +378,7 @@ func (a opencodeAdapter) sessionID(ctx context.Context, se sessionInfo) (string,
 		return "", ambiguousOpencode(se, sameDir+1, paneTitle, cands)
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].Time.Updated > cands[j].Time.Updated })
-	c.mu.Lock()
-	c.binding[se.ID] = ocBinding{sessionID: cands[0].ID, at: time.Now()}
-	c.mu.Unlock()
+	a.source.binding = &ocBinding{sessionID: cands[0].ID, at: time.Now()}
 	return cands[0].ID, nil
 }
 
@@ -369,7 +401,7 @@ func (a opencodeAdapter) directorySessions(ctx context.Context, dir string) ([]o
 				Next string `json:"next"`
 			} `json:"cursor"`
 		}
-		if err := a.s.oc.do(ctx, http.MethodGet, "/api/session?"+q.Encode(), nil, &resp); err != nil {
+		if err := a.get(ctx, "/api/session?"+q.Encode(), &resp); err != nil {
 			return nil, err
 		}
 		out = append(out, resp.Data...)
@@ -541,7 +573,7 @@ func (a opencodeAdapter) messages(ctx context.Context, sid string, max int) ([]o
 				Next string `json:"next"`
 			} `json:"cursor"`
 		}
-		if err := a.s.oc.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sid)+"/message?"+q.Encode(), nil, &page); err != nil {
+		if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/message?"+q.Encode(), &page); err != nil {
 			pageErr = err
 			break
 		}
@@ -558,20 +590,31 @@ func (a opencodeAdapter) messages(ctx context.Context, sid string, max int) ([]o
 	return out, pageErr
 }
 
-func (a opencodeAdapter) Snapshot(ctx context.Context, se sessionInfo, _ string, _ bool) (harnessSnapshot, error) {
-	snap, err := a.snapshot(ctx, se, maxOpencodeMessages)
-	if err != nil {
-		return harnessSnapshot{State: "idle", DegradedReason: err.Error()}, nil
+func (a opencodeAdapter) observe(ctx context.Context, se sessionInfo, _ string, _ bool) (observation, error) {
+	a.source = &ocSource{}
+	sid, err := a.resolveSessionID(ctx, se)
+	a.source.sessionID = sid
+	obs := observation{opencode: a.source}
+	if err == nil {
+		obs.harnessSnapshot, err = a.snapshotForID(ctx, sid, maxOpencodeMessages)
 	}
-	return snap, nil
+	if err != nil {
+		obs.harnessSnapshot = harnessSnapshot{State: "idle", DegradedReason: err.Error()}
+	}
+	obs.sampledAt = time.Now()
+	return obs, nil
 }
 
 func (a opencodeAdapter) snapshot(ctx context.Context, se sessionInfo, max int) (harnessSnapshot, error) {
-	snap := harnessSnapshot{State: "idle"}
 	sid, err := a.sessionID(ctx, se)
 	if err != nil {
-		return snap, err
+		return harnessSnapshot{State: "idle"}, err
 	}
+	return a.snapshotForID(ctx, sid, max)
+}
+
+func (a opencodeAdapter) snapshotForID(ctx context.Context, sid string, max int) (harnessSnapshot, error) {
+	snap := harnessSnapshot{State: "idle"}
 	if sid == "" {
 		return snap, nil
 	}
@@ -588,7 +631,7 @@ func (a opencodeAdapter) snapshot(ctx context.Context, se sessionInfo, max int) 
 	var active struct {
 		Data map[string]json.RawMessage `json:"data"`
 	}
-	if err := a.s.oc.do(ctx, http.MethodGet, "/api/session/active", nil, &active); err == nil {
+	if err := a.get(ctx, "/api/session/active", &active); err == nil {
 		_, snap.Activity.Working = active.Data[sid]
 	}
 	// No stall detection: without the pane there is no progress signal finer
@@ -701,7 +744,7 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	var perms struct {
 		Data []ocPermission `json:"data"`
 	}
-	if err := a.s.oc.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sid)+"/permission", nil, &perms); err != nil {
+	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/permission", &perms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
 	if len(perms.Data) > 0 {
@@ -720,7 +763,7 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	var forms struct {
 		Data []ocForm `json:"data"`
 	}
-	if err := a.s.oc.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sid)+"/form", nil, &forms); err != nil {
+	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
 	if len(forms.Data) > 0 {

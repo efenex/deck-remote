@@ -1,0 +1,49 @@
+{
+  "Messages": [
+    {
+      "role": "user",
+      "content": "hello",
+      "ts": 1,
+      "id": "m1"
+    },
+    {
+      "role": "reply",
+      "content": "hi",
+      "ts": 2,
+      "id": "m2"
+    }
+  ],
+  "LastReply": "hi",
+  "LastActivity": 2,
+  "Activity": {
+    "working": true,
+    "activity": "Working…"
+  },
+  "State": "working",
+  "Attention": {
+    "pending": true,
+    "kind": "approval",
+    "id": "per_1",
+    "text": "shell: echo hello",
+    "actions": [
+      "approve-once",
+      "decline"
+    ]
+  },
+  "Sequence": 2000,
+  "DegradedReason": "",
+  "HistoryTruncated": false,
+  "Keys": [
+    {
+      "TurnID": "m1",
+      "Seq": 1000
+    },
+    {
+      "TurnID": "m1",
+      "Seq": 2000
+    }
+  ],
+  "StallKey": "",
+  "StallKeySet": true,
+  "Replayed": false
+}

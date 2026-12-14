@@ -18,7 +18,7 @@ func (a codexAdapter) resolution(ctx context.Context, se sessionInfo) (codexReso
 	}
 	snap, err := a.s.codex.Load(res)
 	if err != nil {
-		return codexResolution{}, harnessSnapshot{}, err
+		return res, harnessSnapshot{}, err
 	}
 	if snap.DegradedReason != "" {
 		return res, snap, errTerminalOnly
@@ -34,8 +34,9 @@ func (a codexAdapter) Capabilities(ctx context.Context, se sessionInfo) sessionC
 	}
 }
 
-func (a codexAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string, paneOK bool) (harnessSnapshot, error) {
-	_, snap, err := a.resolution(ctx, se)
+func (a codexAdapter) observe(ctx context.Context, se sessionInfo, pane string, paneOK bool) (observation, error) {
+	res, snap, err := a.resolution(ctx, se)
+	obs := observation{sampledAt: time.Now(), rolloutPaths: res.Paths}
 	if err != nil {
 		if snap.DegradedReason == "" {
 			snap.DegradedReason = err.Error()
@@ -43,7 +44,8 @@ func (a codexAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string,
 		snap.State = "idle"
 		snap.Activity = activityInfo{}
 		snap.Attention = attentionInfo{}
-		return snap, nil
+		obs.harnessSnapshot = snap
+		return obs, nil
 	}
 	if paneOK {
 		// Pane parsing is deliberately limited to attention/draft verification;
@@ -54,9 +56,13 @@ func (a codexAdapter) Snapshot(ctx context.Context, se sessionInfo, pane string,
 		}
 	}
 	if cached, ok := a.s.acts.get(se.ID); ok && cached.Working == snap.Activity.Working {
-		snap.Activity.Stalled = cached.Stalled
+		obs.cachedStall = cached.Stalled
 	}
-	return snap, nil
+	if paneOK && !snap.Attention.Pending {
+		obs.codexProgress = codexPaneProgressKey(pane)
+	}
+	obs.harnessSnapshot = snap
+	return obs, nil
 }
 
 func (a codexAdapter) History(ctx context.Context, se sessionInfo) ([]histMsg, error) {

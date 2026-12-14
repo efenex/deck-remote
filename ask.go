@@ -167,7 +167,7 @@ func (s *server) handleCodexAsk(w http.ResponseWriter, r *http.Request, se sessi
 	defer deliveryCancel()
 	queued := s.queue.submit(se.ID, func() {
 		adapter := s.adapterFor(se)
-		snap, err := adapter.Snapshot(deliveryCtx, se, "", false)
+		snap, err := s.snapshot(deliveryCtx, se, "", false)
 		if err != nil || snap.DegradedReason != "" {
 			if err == nil {
 				err = fmt.Errorf("%s", snap.DegradedReason)

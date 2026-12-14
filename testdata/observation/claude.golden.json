@@ -1,0 +1,21 @@
+{
+  "Messages": null,
+  "LastReply": "Checks passed.",
+  "LastActivity": 1767323045,
+  "Activity": {
+    "working": true,
+    "activity": "Checking… (1m 12s · ↓ 2.1k tokens)",
+    "currentTool": "Bash(go test ./...)"
+  },
+  "State": "working",
+  "Attention": {
+    "pending": false
+  },
+  "Sequence": 0,
+  "DegradedReason": "",
+  "HistoryTruncated": false,
+  "Keys": null,
+  "StallKey": "",
+  "StallKeySet": false,
+  "Replayed": false
+}

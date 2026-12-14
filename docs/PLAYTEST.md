@@ -36,8 +36,10 @@ Nothing live. `playtest/stack.mjs` starts the following:
   `--agentdeck-url` points at a dead port and there is no `--tower-overview`, so
   nothing can reach agent-deck web or tower's journal.
 - **A fake agent-deck and a fake tmux.** These are the `playtest/fake/shim.py`
-  wrappers. They forward each CLI call to `playtest_fakedeck_test.go`, which
-  runs with `go test -tags playtest` and never as part of `go test ./...`. Its
+  wrappers. They forward each CLI call to `TestPlaytestFakeDeck` in
+  `playtest_fakedeck_test.go`, which skips in a plain `go test ./...` unless
+  `FAKEDECK_ADDR` and `FAKEDECK_DIR` are set. (The same file's
+  `TestSweepExecCounts` does run there.) Its
   panes are rendered by `askSim`, the fake Claude TUI that the Go menu tests use
   (`askmenu_test.go`). A phone tap therefore travels the production path:
   attention, respond, `session send-keys`, then a re-read of the pane.

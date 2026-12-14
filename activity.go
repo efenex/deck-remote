@@ -147,22 +147,32 @@ const activityFreshFor = 10 * time.Second
 // accumulating. A scrape failure falls back to the last cached value (stale beats
 // empty) rather than blanking the session.
 func (s *server) liveActivity(ctx context.Context, se sessionInfo) activityInfo {
-	if st, ok := s.acts.get(se.ID); ok && time.Since(st.updatedAt) < activityFreshFor {
-		return st.info()
-	}
-	pane, err := s.paneFor(ctx, se)
-	if err != nil {
-		if st, ok := s.acts.get(se.ID); ok {
-			a := st.info()
-			a.PromptSuggestion = "" // no fresh pane: do not offer a stale draft
-			return a
+	obs := s.observeActivity(ctx, se, "", false)
+	snap, _ := s.applyLegacy(se, obs, legacyRead)
+	return snap.Activity
+}
+
+func (s *server) observeActivity(ctx context.Context, se sessionInfo, pane string, paneOK bool) observation {
+	obs := observation{sampledAt: time.Now()}
+	if !paneOK {
+		if st, ok := s.acts.get(se.ID); ok && time.Since(st.updatedAt) < activityFreshFor {
+			obs.Activity, obs.cachedStall = st.info(), st.Stalled
+			obs.Activity.Stalled = false
+			return obs
 		}
-		return activityInfo{}
+		pane, obs.paneErr = s.paneFor(ctx, se)
+		if obs.paneErr != nil {
+			if st, ok := s.acts.get(se.ID); ok {
+				obs.Activity, obs.cachedStall = st.info(), st.Stalled
+				obs.Activity.Stalled = false
+				obs.Activity.PromptSuggestion = "" // no fresh pane: do not offer a stale draft
+			}
+			return obs
+		}
 	}
-	parsed := se.parseActivity(pane)
-	st := s.acts.update(se.ID, parsed)
-	parsed.Stalled = st.Stalled
-	return parsed
+	obs.captured = true
+	obs.Activity = se.parseActivity(pane)
+	return obs
 }
 
 // GET /api/rc/activity?id=<id> — live activity for one session (the detail view
@@ -200,7 +210,7 @@ func (s *server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a)
 		return
 	}
-	snap, snapErr := s.adapterFor(se).Snapshot(ctx, se, "", false)
+	snap, snapErr := s.snapshot(ctx, se, "", false)
 	if snapErr != nil || snap.DegradedReason != "" {
 		writeJSON(w, http.StatusOK, activityInfo{})
 		return

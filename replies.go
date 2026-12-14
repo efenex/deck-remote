@@ -39,7 +39,13 @@ const cliEmptyReplyTTL = 5 * time.Minute
 const envRecheckEvery = 60 * time.Second
 
 type replyEntry struct {
-	mu       sync.Mutex
+	mu sync.Mutex // serialize resolution through application, per session
+	replyState
+}
+
+// replyState is copied under replyCache.mu. Resolution works on a private
+// copy so even the throttle timestamps stay unchanged until application.
+type replyState struct {
 	envID    string    // CLAUDE_SESSION_ID from the live tmux env
 	envAt    time.Time // when envID was last (re)read
 	claudeID string    // id whose transcript we last served
@@ -63,12 +69,63 @@ func newReplyCache() *replyCache { return &replyCache{m: map[string]*replyEntry{
 func (c *replyCache) entry(id string) *replyEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.entryLocked(id)
+}
+
+func (c *replyCache) entryLocked(id string) *replyEntry {
 	e := c.m[id]
 	if e == nil {
 		e = &replyEntry{}
 		c.m[id] = e
 	}
 	return e
+}
+
+// read never allocates a cache entry, including on an attention-only read.
+func (c *replyCache) read(id string) replyState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.m[id]; e != nil {
+		return e.replyState
+	}
+	return replyState{}
+}
+
+// Standalone menu checks still wait for a concurrent resolution, but a
+// missing entry must stay missing. A full observation uses its own proposal.
+func (c *replyCache) confirmed(id string) replyState {
+	c.mu.Lock()
+	e := c.m[id]
+	c.mu.Unlock()
+	if e == nil {
+		return replyState{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return c.read(id)
+}
+
+func (c *replyCache) store(id string, next replyState) {
+	c.mu.Lock()
+	c.entryLocked(id).replyState = next
+	c.mu.Unlock()
+}
+
+type claudeReplySample struct {
+	next replyState
+	out  replyOutput
+	err  error
+	// The file actually examined can differ from both the old cache and
+	// the conversation subsequently reported by a CLI fallback.
+	transcriptID, path string
+	mtime              time.Time
+	size               int64
+}
+
+func (s *server) observeReply(ctx context.Context, se sessionInfo) *claudeReplySample {
+	sample := &claudeReplySample{next: s.replies.read(se.ID)}
+	sample.out, sample.err = s.resolveClaudeReply(ctx, se, sample)
+	return sample
 }
 
 // claudeReply returns the session's last assistant reply, transcript-first.
@@ -78,12 +135,19 @@ func (s *server) claudeReply(ctx context.Context, se sessionInfo) (replyOutput, 
 	e := s.replies.entry(se.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	sample := s.observeReply(ctx, se)
+	s.applyLegacy(se, observation{claude: sample}, legacyRead)
+	return sample.out, sample.err
+}
+
+func (s *server) resolveClaudeReply(ctx context.Context, se sessionInfo, sample *claudeReplySample) (replyOutput, error) {
+	e := &sample.next
 
 	// Refresh the live-env session id occasionally; it wins over the list's
 	// (possibly stale-after-/clear) id when it resolves to a transcript.
 	if se.TmuxSession != "" && time.Since(e.envAt) >= envRecheckEvery {
 		e.envAt = time.Now()
-		if id, err := s.tmuxEnvironment(ctx, se.TmuxSession, "CLAUDE_SESSION_ID"); err == nil && id != "" {
+		if id, err := s.tmuxEnvironmentOnSocket(ctx, se.TmuxSocket, se.TmuxSession, "CLAUDE_SESSION_ID"); err == nil && id != "" {
 			e.envID = id
 		}
 	}
@@ -105,7 +169,9 @@ func (s *server) claudeReply(ctx context.Context, se sessionInfo) (replyOutput, 
 
 	tOut, tOK := replyOutput{}, false
 	if path != "" {
+		sample.transcriptID, sample.path = claudeID, path
 		if st, err := os.Stat(path); err == nil {
+			sample.mtime, sample.size = st.ModTime(), st.Size()
 			if e.valid && e.path == path && st.ModTime().Equal(e.mtime) && st.Size() == e.size {
 				tOut, tOK = e.out, true
 			} else if out, perr := lastReplyFromTranscript(path, claudeID); perr == nil {

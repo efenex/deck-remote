@@ -1,19 +1,20 @@
-//go:build playtest
-
 package main
 
-// Fake agent-deck + tmux backend for the iOS playtest (docs/PLAYTEST.md). Not a unit test: it
-// serves until killed. Run through playtest/run.mjs, which builds a real deck-remote binary and
-// points its --bin / --tmux-bin at playtest/fake/{agent-deck,tmux}; those thin shims forward
-// argv+stdin here. Panes come from askSim (askmenu_test.go), the same fake Claude TUI the Go
-// tests answer against, so a phone tap travels the real server path (attention -> respond ->
-// send-keys -> re-read pane) without any live session.
+// Fake agent-deck + tmux backend for the iOS playtest (docs/PLAYTEST.md). Untagged so that
+// TestSweepExecCounts runs in the default `go test ./...`. TestPlaytestFakeDeck is not a unit
+// test: it skips unless FAKEDECK_ADDR/FAKEDECK_DIR are set, and then serves until killed. Run
+// it through playtest/run.mjs, which builds a real deck-remote binary and points its --bin /
+// --tmux-bin at playtest/fake/{agent-deck,tmux}; those thin shims forward argv+stdin here.
+// Panes come from askSim (askmenu_test.go), the same fake Claude TUI the Go tests answer
+// against, so a phone tap travels the real server path (attention -> respond -> send-keys ->
+// re-read pane) without any live session.
 //
-//	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -tags playtest -run TestPlaytestFakeDeck -timeout 0 .
+//	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -run TestPlaytestFakeDeck -timeout 0 .
 //
 // Control API (used by the driver): GET /state (sessions, panes, key/send log), POST /reset.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -347,5 +348,48 @@ func TestPlaytestFakeDeck(t *testing.T) {
 	t.Logf("fakedeck on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Counts captured on 7ed8f4b with all seven playtest sessions. Part of the
+// default go test ./...; alone: go test -race -run '^TestSweepExecCounts$' .
+func TestSweepExecCounts(t *testing.T) {
+	d := &ptDeck{dir: t.TempDir()}
+	t.Setenv("HOME", d.dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(d.dir, "claude"))
+	d.reset()
+	// Replay the fake's read responses through real execs without starting
+	// the interactive playtest driver or depending on its HTTP round trips.
+	t.Setenv("PT_DIR", d.dir)
+	list, _ := d.cli([]string{"list"}, "")
+	out, _ := d.cli([]string{"session", "output", "pt-single"}, "")
+	names, _ := d.tmux([]string{"list-panes"})
+	mustWrite(t, filepath.Join(d.dir, "list"), list)
+	mustWrite(t, filepath.Join(d.dir, "out"), out)
+	mustWrite(t, filepath.Join(d.dir, "names"), names)
+	for _, se := range d.sessions {
+		pane, _ := d.tmux([]string{"capture-pane", "-t", se.ID + ":^"})
+		mustWrite(t, filepath.Join(d.dir, se.ID), pane)
+	}
+	cli, _ := fakeTmux(t, `case "$3" in
+ list) cat "$PT_DIR/list";;
+ session) cat "$PT_DIR/out";;
+ *) exit 1;;
+ esac`)
+	tmux, _ := fakeTmux(t, `case "$1" in
+ list-panes) cat "$PT_DIR/names";;
+ capture-pane) cat "$PT_DIR/${3%:^}";;
+ *) exit 1;;
+ esac`)
+	s := testServer(t, config{bin: cli, tmuxBin: tmux})
+	seen := map[string]*sessWatch{}
+	for i, want := range [][2]int64{{15, 7}, {8, 0}} {
+		beforeT, beforeA := s.execTmux.Load(), s.execAdeck.Load()
+		s.sweep(context.Background(), seen, true)
+		got := [2]int64{s.execTmux.Load() - beforeT, s.execAdeck.Load() - beforeA}
+		t.Logf("sweep %d: tmux, agent-deck = %v", i, got)
+		if got != want || len(seen) != len(d.sessions) {
+			t.Fatalf("want %v, saw %d sessions", want, len(seen))
+		}
 	}
 }
