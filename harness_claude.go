@@ -64,13 +64,21 @@ func (a claudeAdapter) History(ctx context.Context, se sessionInfo) ([]histMsg, 
 }
 
 func (a claudeAdapter) Attention(_ context.Context, se sessionInfo, pane string, paneOK bool) (attentionInfo, error) {
+	return a.attention(se, pane, paneOK, nil)
+}
+
+func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior *replyState) (attentionInfo, error) {
 	if !paneOK {
 		return attentionInfo{Unavailable: true}, nil
 	}
 	if !isClaudePermissionPrompt(pane) {
 		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
 		if ap, parsed := parseAskPane(pane); parsed {
-			if ask, ok := a.pendingAsk(se); ok {
+			if prior == nil && a.s != nil {
+				state := a.s.replies.read(se.ID)
+				prior = &state
+			}
+			if ask, ok := pendingAskFor(se, prior); ok {
 				if info, ok := askMenuInfo(pane, ask); ok {
 					return info, nil
 				}
@@ -146,10 +154,15 @@ func (a claudeAdapter) pendingAsk(se sessionInfo) (pendingAsk, bool) {
 	if a.s == nil {
 		return pendingAsk{}, false
 	}
-	e := a.s.replies.entry(se.ID)
-	e.mu.Lock()
+	state := a.s.replies.read(se.ID)
+	return pendingAskFor(se, &state)
+}
+
+func pendingAskFor(se sessionInfo, e *replyState) (pendingAsk, bool) {
+	if e == nil {
+		return pendingAsk{}, false
+	}
 	ids := []string{e.envID, e.claudeID, se.ClaudeSessionID}
-	e.mu.Unlock()
 	for _, id := range ids {
 		if id == "" {
 			continue
