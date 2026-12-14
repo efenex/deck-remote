@@ -39,6 +39,21 @@ const claudeDialogWindow = 20
 // dialog ("❯ 1. Yes"); an idle composer never draws one.
 var claudeDialogSelector = regexp.MustCompile(`(?m)^[\s│]*❯\s*\d+\.`)
 
+// Only the latest cursor can belong to a live dialog. A composer beneath
+// an old footer must invalidate it before we exclude the rows below it.
+func claudeSelectedRow(lines []string) int {
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-claudeDialogWindow; i-- {
+		if claudeDialogSelector.MatchString(lines[i]) {
+			return i
+		}
+		row := strings.TrimLeft(lines[i], " \t│")
+		if strings.HasPrefix(row, "❯") || strings.HasPrefix(row, ">") {
+			break
+		}
+	}
+	return -1
+}
+
 // claudeCountdownRE matches ONLY Claude's literal unattended-session sentence (observed
 // wording; only "block this request" has been seen), e.g.
 // "⚠ Claude Code will automatically block this request in 0:16, to avoid holding up an
@@ -86,11 +101,11 @@ func stripClaudeCountdown(pane string) (string, time.Duration) {
 // anywhere in it would fire on an old dialog or on transcript text quoting a
 // marker, and approve would then type "1"+Enter into the live composer.
 func isClaudePermissionPrompt(pane string) bool {
-	bottom := dialogExcerptLines(pane, claudeDialogWindow)
-	if !claudeDialogSelector.MatchString(bottom) {
+	lines := cleanPaneLines(pane)
+	if claudeSelectedRow(lines) < 0 {
 		return false
 	}
-	low := strings.ToLower(bottom)
+	low := strings.ToLower(strings.Join(lines[max(0, len(lines)-claudeDialogWindow):], "\n"))
 	for _, m := range claudePermissionMarkers {
 		if strings.Contains(low, m) {
 			return true
