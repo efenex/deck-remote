@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -51,4 +55,74 @@ func TestCodexSweepStallKey(t *testing.T) {
 	step(progress(14), false, true, progress(14))
 	// The same progress line above an approval dialog must not count.
 	step(progress(14)+"\n"+mustRead(t, obsDir+"codex.txt"), true, false, "")
+}
+
+type countingTransport struct {
+	inner http.RoundTripper
+	lists atomic.Int32 // GET /api/session: the directory listing behind discovery
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.URL.Path == "/api/session" {
+		c.lists.Add(1)
+	}
+	return c.inner.RoundTrip(r)
+}
+
+// applyLegacy stores the binding an OpenCode observation discovered, so the
+// next read reuses it instead of listing the directory again.
+func TestOpencodeObservedBindingStored(t *testing.T) {
+	s, se, _ := observationFixture(t, "opencode")
+	ct := &countingTransport{inner: s.oc.http.Transport}
+	s.oc.http.Transport = ct
+	for i := range 2 {
+		snap, err := s.snapshot(context.Background(), se, "", false)
+		if err != nil || snap.DegradedReason != "" || !snap.Attention.Pending {
+			t.Fatalf("read %d: %+v %v", i, snap, err)
+		}
+		s.oc.mu.Lock()
+		b, ok := s.oc.binding[se.ID]
+		s.oc.mu.Unlock()
+		if !ok || b.sessionID != "ses_b" || b.at.IsZero() {
+			t.Fatalf("read %d: binding not stored: %+v", i, b)
+		}
+		if n := ct.lists.Load(); n != 1 {
+			t.Fatalf("read %d: %d session listings, want 1", i, n)
+		}
+	}
+}
+
+// A sweep that cannot read the harness withdraws any pending attention, once.
+func TestDegradedSweepClearsAttention(t *testing.T) {
+	s, se, _ := observationFixture(t, "codex")
+	s.pulse = nil
+	s.attn.swap(se.ID, attentionInfo{Pending: true, Kind: "approval", ID: "seeded"})
+	var mu sync.Mutex
+	var events []map[string]any
+	s.hub.tap = func(e any) {
+		if m, ok := e.(map[string]any); ok && m["type"] == "attention" {
+			mu.Lock()
+			events = append(events, m)
+			mu.Unlock()
+		}
+	}
+	rollout := writeRollout(t, filepath.Join(se.Path, ".codex"), codex164ID, codex164ID)
+	if err := os.Remove(rollout); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := s.adapterFor(se).observe(context.Background(), se, "", false); err != nil || obs.DegradedReason == "" {
+		t.Fatalf("adapter did not degrade: %v", err)
+	}
+	for range 2 {
+		s.sweep(context.Background(), nil, false)
+	}
+	attn, ok := s.attn.get(se.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if !ok || attn.Pending || attn.ID != "" {
+		t.Fatalf("attention not cleared: %+v", attn)
+	}
+	if len(events) != 1 || events[0]["sessionId"] != se.ID || events[0]["pending"] != false {
+		t.Fatalf("attention events: %v", events)
+	}
 }
