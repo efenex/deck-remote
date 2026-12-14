@@ -147,7 +147,7 @@ func (s *server) resolveClaudeReply(ctx context.Context, se sessionInfo, sample 
 	// (possibly stale-after-/clear) id when it resolves to a transcript.
 	if se.TmuxSession != "" && time.Since(e.envAt) >= envRecheckEvery {
 		e.envAt = time.Now()
-		if id, err := s.tmuxEnvironment(ctx, se.TmuxSession, "CLAUDE_SESSION_ID"); err == nil && id != "" {
+		if id, err := s.tmuxEnvironmentOnSocket(ctx, se.TmuxSocket, se.TmuxSession, "CLAUDE_SESSION_ID"); err == nil && id != "" {
 			e.envID = id
 		}
 	}
