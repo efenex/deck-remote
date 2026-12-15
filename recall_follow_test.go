@@ -27,6 +27,21 @@ func followBin(t *testing.T, tail, since, followBody string) (bin, log string) {
 	return bin, log
 }
 
+func followTestServer(t *testing.T, bin string) *server {
+	t.Helper()
+	s := testServer(t, config{bin: bin, token: "tok"})
+	s.recall.follow = true
+	t.Cleanup(func() {
+		// stopAll cancels asynchronously. Wait for cmd.Wait and the loop's
+		// deferred slot release before the fake executable is removed.
+		s.recall.stopAll()
+		waitFor(t, 5*time.Second, "follower shutdown", func() bool {
+			return s.recall.nFollowers.Load() == 0
+		})
+	})
+	return s
+}
+
 const followTail = `{"schema":"agent-deck.recall.rows/v2","session":{"id":"s1","native_id":"n1"},"turns":[
 {"id":"u1","kind":"user","ts":"2026-10-20T11:10:00.000Z","body":"hello"}
 ],"through_cursor":"c1","before_cursor":""}`
@@ -45,9 +60,7 @@ func TestFollowReplacesPolling(t *testing.T) {
 	frames := `printf '%s\n' '{"frame":"row","row":{"id":"as1","kind":"assistant","ts":"2026-10-20T11:10:05.000Z","body":"live reply"},"cursor":"c2"}'
 exec sleep 30`
 	bin, log := followBin(t, followTail, followTail, frames)
-	s := testServer(t, config{bin: bin, token: "tok"})
-	s.recall.follow = true
-	defer s.recall.stopAll()
+	s := followTestServer(t, bin)
 	ca := claudeAdapter{s: s}
 	se := sessionInfo{ID: "s1", Tool: "claude"}
 	ctx := context.Background()
@@ -61,7 +74,6 @@ exec sleep 30`
 	})
 	for i := 0; i < 20; i++ { // a 3 s-poll sheet for a minute
 		ca.historyWindow(ctx, se, 5)
-		time.Sleep(5 * time.Millisecond)
 	}
 	argv, _ := os.ReadFile(log)
 	if strings.Contains(string(argv), "--since") {
@@ -83,12 +95,11 @@ exec sleep 30`
 func TestFollowFallsBackToPolling(t *testing.T) {
 	old := recallFollowBackoff0
 	recallFollowBackoff0 = 5 * time.Millisecond
-	defer func() { recallFollowBackoff0 = old }()
+	t.Cleanup(func() { recallFollowBackoff0 = old })
 	since := `{"schema":"agent-deck.recall.rows/v2","session":{"id":"s1","native_id":"n1"},"turns":[
 {"id":"as1","kind":"assistant","ts":"2026-10-20T11:10:05.000Z","body":"polled reply"}],"through_cursor":"c2"}`
 	bin, log := followBin(t, followTail, since, "exit 1")
-	s := testServer(t, config{bin: bin, token: "tok"})
-	s.recall.follow = true
+	s := followTestServer(t, bin)
 	ca := claudeAdapter{s: s}
 	se := sessionInfo{ID: "s1", Tool: "claude"}
 	ctx := context.Background()
@@ -115,8 +126,7 @@ func TestFollowResyncReopens(t *testing.T) {
 	frames := `printf '%s\n' '{"frame":"resync_required","reason":"source_rewritten"}'
 exec sleep 30`
 	bin, log := followBin(t, followTail, followTail, frames)
-	s := testServer(t, config{bin: bin, token: "tok"})
-	s.recall.follow = true
+	s := followTestServer(t, bin)
 	ca := claudeAdapter{s: s}
 	se := sessionInfo{ID: "s1", Tool: "claude"}
 	ca.historyWindow(context.Background(), se, 5)
@@ -142,8 +152,7 @@ exec sleep 30`
 // the follower (bound to the old file) is replaced by a fresh tail read.
 func TestFollowRestartsOnClear(t *testing.T) {
 	bin, log := followBin(t, followTail, followTail, "exec sleep 30")
-	s := testServer(t, config{bin: bin, token: "tok"})
-	s.recall.follow = true
+	s := followTestServer(t, bin)
 	ca := claudeAdapter{s: s}
 	ctx := context.Background()
 	ca.historyWindow(ctx, sessionInfo{ID: "s1", Tool: "claude", ClaudeSessionID: "n1"}, 5)
@@ -154,32 +163,18 @@ func TestFollowRestartsOnClear(t *testing.T) {
 		t.Errorf("tail reads after /clear = %d, want 2\n%s", n, argv)
 	}
 	waitFor(t, 5*time.Second, "second follower", func() bool { return strings.Count(readFile(t, log), "recall follow") == 2 })
-	for _, sv := range s.recall.sessions {
-		sv.mu.Lock()
-		sv.stopFollow()
-		sv.mu.Unlock()
-	}
 }
 
 // The follower count is capped; sessions over the cap keep polling.
 func TestFollowCap(t *testing.T) {
 	bin, _ := followBin(t, followTail, followTail, "exec sleep 30")
-	s := testServer(t, config{bin: bin, token: "tok"})
-	s.recall.follow = true
+	s := followTestServer(t, bin)
 	ca := claudeAdapter{s: s}
 	for i := 0; i < recallMaxFollowers+3; i++ {
 		ca.historyWindow(context.Background(), sessionInfo{ID: "s" + string(rune('a'+i)), Tool: "claude"}, 5)
 	}
-	waitFor(t, 5*time.Second, "followers", func() bool { return s.recall.nFollowers.Load() == recallMaxFollowers })
-	time.Sleep(50 * time.Millisecond)
+	// ensureFollow acquires its slot synchronously, before starting the loop.
 	if n := s.recall.nFollowers.Load(); n != recallMaxFollowers {
 		t.Errorf("followers = %d, want cap %d", n, recallMaxFollowers)
 	}
-	s.recall.mu.Lock()
-	for _, sv := range s.recall.sessions {
-		sv.mu.Lock()
-		sv.stopFollow()
-		sv.mu.Unlock()
-	}
-	s.recall.mu.Unlock()
 }

@@ -16,7 +16,9 @@ import (
 func askTestServer(t *testing.T, bin string) *server {
 	t.Helper()
 	t.Setenv("DECK_REMOTE_STATE_DIR", t.TempDir())
-	return testServer(t, config{bin: bin, token: "tok", homeDir: t.TempDir()})
+	s := testServer(t, config{bin: bin, token: "tok", homeDir: t.TempDir()})
+	s.sends.running = true // tests drive pollSendsOnce manually, even for sends left queued
+	return s
 }
 
 // fakeAdeckAskQueue stubs agent-deck for the ask path. `list` returns one idle
@@ -127,14 +129,20 @@ func TestAsk_NeverBlockedByLongTurn(t *testing.T) {
 
 // Delivery order is arrival order, and each text reaches agent-deck once.
 func TestAsk_DeliveredInOrderExactlyOnce(t *testing.T) {
-	bin, argvLog, _ := fakeAdeckAskQueue(t)
+	bin, _, _ := fakeAdeckAskQueue(t)
 	s := askTestServer(t, bin)
+	events := s.hub.subscribe()
+	defer s.hub.unsubscribe(events)
 	want := []string{"first", "second", "third"}
 	for _, txt := range want {
 		postAsk(t, s, txt)
 	}
-	waitFor(t, 5*time.Second, "3 queued sends", func() bool { return len(sendLines(t, argvLog)) >= 3 })
-	time.Sleep(100 * time.Millisecond)
+	// The CLI logs argv before reading stdin. Wait for the receipts instead.
+	for queued := 0; queued < len(want); {
+		if nextAskEvent(t, events, 3*time.Second).State == "queued" {
+			queued++
+		}
+	}
 	got := strings.Split(strings.TrimSpace(readFile(t, filepath.Join(os.Getenv("FAKE_ADECK_DIR"), "msgs.log"))), "\n")
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("delivery order = %v, want %v", got, want)

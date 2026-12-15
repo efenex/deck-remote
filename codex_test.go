@@ -388,6 +388,18 @@ func testServer(t *testing.T, cfg config) *server {
 	s.recall.follow = false // tests opt in; a follower is a background process
 	s.tmux.interval = 0     // unpaced; the budget tests set their own
 	s.hub.tap = nil         // the phone-row log writes from background turns, racing TempDir cleanup; its tests install it
+	t.Cleanup(func() {
+		// All submitters have returned. Drain each worker before its fake CLI
+		// and state directory disappear, then end its range loop.
+		for _, ch := range s.queue.q {
+			if cap(ch) > 0 { // the queue-full fixture has no worker
+				drained := make(chan struct{})
+				ch <- func() { close(drained) }
+				<-drained
+			}
+			close(ch)
+		}
+	})
 	return s
 }
 
