@@ -58,3 +58,19 @@ func testSessionsServedStaleWhileRevalidate(t *testing.T) {
 		t.Fatalf("want refreshed hit, got %s %s", w.Header().Get("X-Sessions-Cache"), w.Body.String())
 	}
 }
+
+func TestRefreshSessionsReusesJustPublished(t *testing.T) {
+	s := testServer(t, config{token: "t", homeDir: t.TempDir()})
+	builds := 0
+	s.sessBuild = func(context.Context, bool) ([]byte, string, error) {
+		builds++
+		return []byte("{}"), "", nil
+	}
+	// A rebuild published and cleared its flight after handleSessions read a stale entry.
+	const key = "default|false"
+	s.sess.m[key] = &sessionsEntry{body: []byte("{}"), at: time.Now()}
+	<-s.refreshSessions(key, "default", false)
+	if builds != 0 {
+		t.Fatalf("rebuilt an entry published after the caller's lookup: %d builds", builds)
+	}
+}

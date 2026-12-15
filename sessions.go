@@ -71,6 +71,11 @@ func (s *server) refreshSessions(key, profile string, all bool) <-chan struct{} 
 	if ch, ok := c.flight[key]; ok {
 		return ch
 	}
+	if e := c.m[key]; e != nil && time.Since(e.at) < sessionsFresh {
+		done := make(chan struct{})
+		close(done)
+		return done
+	}
 	ch := make(chan struct{})
 	c.flight[key] = ch
 	go func() {

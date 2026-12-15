@@ -9,11 +9,15 @@ On Go 1.27.4, darwin/arm64, with a temporary HOME, ran `go test -run 'TestFollow
 | Normal | 0/50 | 0/50 | 49 → 0 |
 | Race | 0/50 | 0/50 | 50 → 0 |
 
-The timeout did not reproduce. The second history read started another follower that retried after the test removed its CLI. The cache test used a separate server. Its two-second poll accepted only a `hit`. A GET that joined the rebuild could return `refreshed` and leave the test dependent on scheduling another GET before the deadline. The runs confirm the leak but cannot attribute the timeout to it.
+These paired runs exposed a separate leak. The second history read started another follower that retried after the test removed its CLI. The cache test reproduced the “refreshed body never became visible” timeout in isolation, without that follower.
+
+The old test polled for a cache hit with build 2's body. A GET could read a stale entry in `handleSessions`, then build 2 could publish and clear its in-flight marker before `refreshSessions` acquired the lock. Seeing no build in progress, it started build 3, which replaced the body the poll was waiting for.
+
+With `sessionsGrace` shortened to 5 ms, the reviewer saw 13 timeouts in 36,400 runs of the old test. All 10 failures with build logging showed build 3. Rechecking freshness under the cache lock prevented a redundant rebuild, with zero timeouts in 25,200 runs. The virtual-time test waits for publication before its final GET, so `TestRefreshSessionsReusesJustPublished` covers the gap directly.
 
 A temporary Go test overlay counted stacks with `runtime.Stack` after the ask, photo-send, send-restart, resync and tower-reply tests. It found 1 follow loop, 10 queue workers and 9 send pollers before cleanup and zero of each after cleanup.
 
-The full suite passed with 1,350 top-level passes, 9 skips and 0 failures across three iterations. One race run passed with 450 passes, 3 skips, 0 failures and no race reports. The skips each time were TestMultiSelectLiveFixture, TestFakeAdeckHelper and TestPlaytestFakeDeck.
+With the freshness check and regression test, the full suite recorded 1,353 top-level passes, 9 skips and 0 failures across three iterations. One race run recorded 451 passes, 3 skips, 0 failures and no race reports. The skips each time were TestMultiSelectLiveFixture, TestFakeAdeckHelper and TestPlaytestFakeDeck.
 
 ## Fixed in tests
 
