@@ -499,7 +499,7 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
 
 for (const [label, kind, body] of [
   ['permission', 'approval', 'Permission requested — tap to review'],
-  ['question', 'question', 'Question waiting — tap to answer'],
+  ['question', 'question', 'Which file?'],
   ['AskUserQuestion', 'question', 'Which colour? (+1 more)'],
   ['menu review', 'question', 'Question waiting — tap to answer'],
 ]) {
@@ -534,7 +534,7 @@ for (const [label, kind, body] of [
       badge: env.els.get('#inboxBadge').textContent,
       seen: env.store.get('dr-inbox-seen-at'),
     }, { unread: false, dot: false, prompt: false, badge: '2', seen: '500' });
-    if (label === 'AskUserQuestion') assert.ok(card('done').innerHTML.includes(body));
+    if (body.startsWith('Which')) assert.ok(card('done').innerHTML.includes(body));
   });
 }
 
@@ -560,4 +560,48 @@ test('Inbox badge reconciles when a filtered session arrives after notifications
   const env = hiddenFilterEnv(false);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(env.els.get('#inboxBadge').hidden, true);
+});
+
+test('Inbox checks each pending session once and keeps only its latest prompt live', async () => {
+  const items = ['new', 'old', 'cleared'].map((id, i) => ({
+    id, at: 3000 - i, sessionId: id === 'cleared' ? id : 'live', kind: 'approval',
+  }));
+  const probes = [];
+  const env = makeEnv(items, null, u => {
+    if (u.startsWith('/api/rc/sessions')) return { sessions: ['live', 'cleared'].map(id =>
+      ({ id, title: id, needsAttention: true, attentionKind: 'approval' })) };
+    if (u.startsWith('/api/rc/attention?')) {
+      const id = new URL(u, 'http://x').searchParams.get('id');
+      probes.push(id);
+      return id === 'live' ? { pending: false, unavailable: true } : { pending: false };
+    }
+  });
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  assert.deepStrictEqual(probes, [], 'no automatic live probes');
+  await env.listeners.get('#inboxRefresh').click();
+  assert.deepStrictEqual(probes.sort(), ['cleared', 'live']);
+  const unread = env.els.get('#inboxList').children.filter(c => c.innerHTML.includes('unread-dot'));
+  assert.deepStrictEqual(unread.map(c => c.dataset.id), ['new']);
+  assert.equal(env.els.get('#inboxBadge').textContent, '1');
+  assert.ok(env.ctx.document.body.children.some(c => c.innerHTML.includes('Inbox refresh failed')),
+    'unavailable is not a successful live check');
+});
+
+test('Inbox refresh verifies a prompt newer than the idle session snapshot', async () => {
+  const item = { id: 'fresh', at: Date.now(), sessionId: 's', kind: 'approval' };
+  const env = makeEnv([item], null, u => {
+    if (u.startsWith('/api/rc/sessions')) return { sessions: [{ id: 's', title: 'Session' }] };
+    if (u.startsWith('/api/rc/attention?')) return { pending: true, kind: 'approval' };
+  });
+  env.ctx.DeckRecovery = { ...env.ctx.DeckRecovery, listResponse: () => ({ at: item.at - 5000 }) };
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  await env.listeners.get('#inboxRefresh').click();
+  assert.equal(env.els.get('#inboxBadge').textContent, '1');
+  assert.match(env.els.get('#inboxList').children.at(-1).innerHTML, /unread-dot/);
 });

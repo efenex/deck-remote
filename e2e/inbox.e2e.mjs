@@ -68,7 +68,8 @@ test('Inbox refresh reconciles terminal answers, pending prompts and phone appro
     const args = ['session', 'send-keys', id, ...keys.flatMap(k => ['--text', k]), '--enter'];
     const res = await fetch(st.fake + '/cli', { method: 'POST', body: JSON.stringify({ args }) });
     assert.equal((await res.json()).code, 0);
-    assert.ok(!(await api('attention?id=' + id)).pending, id + ' answered in-session');
+    const current = await api('attention?id=' + id);
+    assert.ok(!current.unavailable && current.pending === false, id + ' answered in-session');
   }
   await refresh();
   const summary = () => page.locator('.notif').evaluateAll(cards => ({
@@ -85,7 +86,8 @@ test('Inbox refresh reconciles terminal answers, pending prompts and phone appro
   await live.locator('.notif-open').tap();
   await page.locator('.attention-action.approve').click({ delay: 950 });
   await page.locator('.approve-card').waitFor({ state: 'detached' });
-  assert.ok(!(await api('attention?id=pt-unsupported')).pending);
+  const current = await api('attention?id=pt-unsupported');
+  assert.ok(!current.unavailable && current.pending === false);
   await page.locator('#sheetBack').tap();
   await inbox.tap();
   await refresh();
