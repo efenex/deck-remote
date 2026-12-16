@@ -37,6 +37,7 @@ type occurrence struct {
 	id, pane, transcriptID string
 	frames                 []string
 	carded, unanchored     bool
+	lastSweep              uint64
 	phone                  bool // key sent successfully, no positive receipt yet
 }
 
@@ -215,8 +216,12 @@ func (a *attentionSession) identify(s *server, id string, info *attentionInfo) *
 	return o
 }
 
-// A different frame alone is not evidence that the earlier prompt was answered.
-func (a *attentionSession) shouldRecord(current *occurrence) bool {
+// An unseen frame under an open card might be a rewrap or amendment.
+// Let it settle over two consecutive sweeps (never probes), then give it
+// its own card once. Do not lose a different command by folding whitespace.
+func (a *attentionSession) shouldRecord(current *occurrence, tick uint64) bool {
+	settled := current.lastSweep != 0 && current.lastSweep+1 == tick
+	current.lastSweep = tick
 	if current.carded {
 		return false
 	}
@@ -225,7 +230,7 @@ func (a *attentionSession) shouldRecord(current *occurrence) bool {
 	}
 	for _, o := range a.open {
 		if o.carded && !o.phone && o.pane == current.pane {
-			return false
+			return settled
 		}
 	}
 	return true
@@ -234,11 +239,12 @@ func (a *attentionSession) shouldRecord(current *occurrence) bool {
 // Inputs and deferred delivery for one serialized capture. No network I/O
 // takes place under the session gate.
 type attentionRead struct {
-	sweep, notify, dead bool
-	receipt             string
-	payload             pushPayload
-	card                notification
-	silent              bool
+	tick         uint64 // zero for operator probes
+	notify, dead bool
+	receipt      string
+	payload      pushPayload
+	card         notification
+	silent       bool
 }
 
 func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[string]bool {
@@ -279,7 +285,7 @@ func (s *server) commitAttention(id string, a *attentionSession, info attentionI
 func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attentionInfo, read *attentionRead) attentionInfo {
 	c := s.attn
 	prev, _ := c.get(se.ID)
-	if read.sweep {
+	if read.tick != 0 {
 		read.silent = !a.baselined
 		a.baselined = true
 	}
@@ -301,13 +307,13 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 	var current *occurrence
 	if info.Pending && !info.Unavailable {
 		current = a.identify(s, se.ID, &info)
-		if read.sweep && read.notify && s.push != nil && a.shouldRecord(current) {
+		if read.tick != 0 && a.shouldRecord(current, read.tick) && read.notify && s.push != nil {
 			read.payload, read.card = s.recordAttention(se, info)
 			current.carded = read.card.ID != ""
 		}
 		// A key is not a receipt. Re-observing its frame on a sweep cancels
 		// the mark. A replacement must have its own card before we close anything.
-		if read.sweep {
+		if read.tick != 0 {
 			for _, o := range a.open {
 				if !o.phone || o.pane != current.pane {
 					continue
@@ -341,7 +347,7 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 	if len(proven) > 0 && s.push != nil {
 		resolved = s.push.resolve(se.ID, info.Obs, proven)
 	}
-	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || read.sweep && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
+	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || read.tick != 0 && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
 		s.hub.publish(map[string]any{
 			"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
 			"attentionId": row.ID, "n": len(row.Questions), "readOnly": row.ReadOnly, "ts": time.Now().Unix(),

@@ -137,7 +137,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			} else if snapErr != nil || snap.DegradedReason != "" || sctx.Err() != nil {
 				info = attentionInfo{Unavailable: true}
 			}
-			read := attentionRead{sweep: true, notify: notify, dead: dead && !info.Pending}
+			read := attentionRead{tick: tick, notify: notify, dead: dead && !info.Pending}
 			info = s.applyAttention(se, a, info, &read)
 			a.unlock()
 			if read.card.ID != "" {
