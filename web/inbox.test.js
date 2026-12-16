@@ -605,3 +605,105 @@ test('Inbox refresh verifies a prompt newer than the idle session snapshot', asy
   assert.equal(env.els.get('#inboxBadge').textContent, '1');
   assert.match(env.els.get('#inboxList').children.at(-1).innerHTML, /unread-dot/);
 });
+
+// A prompt is handled only once a read made after it says so. Until then it stays actionable:
+// the session list is served stale-while-revalidate, and a live check can fail.
+function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt } = {}) {
+  const note = { id: 'n', at, sessionId: 's', title: 'S', kind: 'approval', body: 'Permission requested — tap to review' };
+  const server = { row: {}, ageMs, buildMs, listStatus: 200, attention: { pending: true, kind: 'approval' }, attentionStatus: 200, items: [note] };
+  const env = makeEnv([], null), sources = [];
+  if (cachedAt) env.store.set('dr-deck-cache', JSON.stringify({ at: cachedAt, profile: '', view: {}, sessions: [{ id: 's', title: 'S' }] }));
+  const base = env.ctx.fetch, Source = env.ctx.EventSource;
+  const reply = (status, body, headers) => ({ ok: status === 200, status, headers: new Headers(headers), text: async () => JSON.stringify(status === 200 ? body : { error: 'unavailable' }) });
+  env.ctx.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('/api/rc/notifications')) return reply(200, { notifications: server.items });
+    if (u.includes('/api/rc/attention?')) return reply(server.attentionStatus, server.attention);
+    if (u.includes('/api/rc/sessions')) return reply(server.listStatus, { sessions: [{ id: 's', title: 'S', ...server.row }] },
+      { 'X-Sessions-Cache': 'stale', 'X-Sessions-Age-Ms': String(server.ageMs), 'Server-Timing': 'list;dur=1, build;dur=' + server.buildMs });
+    return base(url, opts);
+  };
+  env.ctx.EventSource = function () { Source.call(this); sources.push(this); };
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  env.els.get('#screenInbox').hidden = false;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  return {
+    server, note, settle,
+    event: ev => sources.at(-1).onmessage({ data: JSON.stringify(ev) }),
+    tap: async id => { await env.listeners.get(id).click(); await settle(); },
+    view() {
+      const card = env.els.get('#inboxList').children.find(c => c.dataset.id === 'n'), badge = env.els.get('#inboxBadge');
+      return { unread: /\bunread\b/.test(card.className), dot: card.innerHTML.includes('unread-dot'),
+        prompt: card.innerHTML.includes('tap to review'), handled: /\bhandled\b/.test(card.className), badge: badge.hidden ? '0' : badge.textContent };
+    },
+  };
+}
+const PENDING = { unread: true, dot: true, prompt: true, handled: false, badge: '1' };
+const RESOLVED = { unread: false, dot: false, prompt: false, handled: true, badge: '0' };
+// Pending must not mean stuck: a later successful check that finds nothing resolves the card.
+async function answeredInSession(env) {
+  Object.assign(env.server, { row: {}, ageMs: 0, buildMs: 0, listStatus: 200, attention: { pending: false }, attentionStatus: 200 });
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED, 'resolved by a successful check');
+}
+
+test('Inbox keeps a prompt pending when the session row is older than it', async () => {
+  const env = pendingEnv({ ageMs: 5000 });
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await answeredInSession(env);
+});
+
+test('Inbox keeps a prompt pending on a cached deck while the session list is down', async () => {
+  const env = pendingEnv({ cachedAt: Date.now() - 3600000 });
+  env.server.listStatus = 502;
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), PENDING, 'a failed refresh answers nothing');
+  await answeredInSession(env);
+});
+
+for (const [label, change] of [
+  ['fails', { attentionStatus: 502 }],
+  ['is unavailable', { attention: { pending: false, unavailable: true } }],
+]) {
+  test('Inbox refresh keeps a prompt pending when its live check ' + label, async () => {
+    const env = pendingEnv({ ageMs: 5000 });
+    Object.assign(env.server, change);
+    await env.settle();
+    await env.tap('#inboxRefresh');
+    assert.deepStrictEqual(env.view(), PENDING);
+    await answeredInSession(env);
+  });
+}
+
+for (const [label, list] of [
+  ['an older list', { ageMs: 20000 }],
+  // The body is stamped when its build ends, but the rows were read while it ran.
+  ['a list whose build started before the prompt', { buildMs: 5000 }],
+]) {
+  test('Inbox keeps a live prompt pending when a poll returns ' + label, async () => {
+    const env = pendingEnv();
+    env.server.items = [];
+    await env.settle();
+    env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', n: 0 });
+    env.note.at = Date.now();
+    env.event({ type: 'notification', notification: env.note });
+    env.server.items = [env.note];
+    assert.deepStrictEqual(env.view(), PENDING, 'before the poll');
+    Object.assign(env.server, list);
+    await env.tap('#goRefresh');
+    assert.deepStrictEqual(env.view(), PENDING, 'after the poll');
+    await answeredInSession(env);
+  });
+}
+
+test('Inbox resolves a prompt answered in the session after the last live event', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await answeredInSession(env);
+});

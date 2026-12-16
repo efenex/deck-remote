@@ -94,3 +94,57 @@ test('Inbox refresh reconciles terminal answers, pending prompts and phone appro
   assert.deepEqual(await summary(), { handled: 5, unread: 0, dots: 0, prompts: 0, count: '0' });
   assert.ok(await badge.isHidden());
 });
+
+test('Inbox keeps a pending approval through an older list and a failed live check', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dr-inbox-'));
+  const st = await startStack({ dir });
+  t.after(async () => { await st.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const call = (path, data) => fetch(st.origin + '/api/rc/' + path, {
+    headers: { Authorization: 'Bearer ' + st.token, 'Content-Type': 'application/json' },
+    method: data ? 'POST' : 'GET', body: JSON.stringify(data),
+  });
+  const id = 'pt-draft';
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  withDefaults(page.context());
+  await page.route('**/api/rc/version*', route => route.fulfill({ json: {} })); // no drift banner over the buttons
+  await page.goto(st.phoneURL);
+  await page.locator('#deck .card').first().waitFor();
+  const older = await (await call('sessions')).text();
+  assert.ok(!JSON.parse(older).sessions.find(s => s.id === id).needsAttention, 'no prompt yet');
+
+  // The prompt reaches the page through the watcher's own attention event.
+  assert.ok((await fetch(st.fake + '/approval?id=' + id, { method: 'POST' })).ok);
+  await page.locator('#deck .card.st-needs[data-id="' + id + '"]').waitFor();
+  assert.equal((await call('push/notify', { sessionId: id, title: id, kind: 'approval', body: 'Permission requested — tap to review' })).status, 200);
+  await page.locator('#inboxBadge', { hasText: /^1$/ }).waitFor();
+  const card = page.locator('.notif[data-session="' + id + '"]');
+  const view = async () => ({
+    badge: await page.locator('#inboxBadge').isVisible() && await page.locator('#inboxBadge').textContent(),
+    dots: await card.locator('.unread-dot').count(), prompt: /tap to review/.test(await card.innerText()),
+    handled: await card.evaluate(c => c.classList.contains('handled')),
+  });
+  const pending = { badge: '1', dots: 1, prompt: true, handled: false };
+  const refresh = async button => {
+    await page.locator(button).tap();
+    await page.locator(button + '[aria-busy=false]').waitFor();
+  };
+
+  await page.route('**/api/rc/sessions*', route => route.fulfill({ contentType: 'application/json', body: older,
+    headers: { 'X-Sessions-Cache': 'stale', 'X-Sessions-Age-Ms': '20000' } }));
+  await refresh('#goRefresh');
+  await page.locator('.tab[data-tab=inbox]').tap();
+  assert.deepEqual(await view(), pending, 'after an older list');
+  await page.route('**/api/rc/attention?*', route => route.fulfill({ status: 502, json: { error: 'unavailable' } }));
+  await refresh('#inboxRefresh');
+  assert.deepEqual(await view(), pending, 'after a failed live check');
+  assert.equal((await (await call('attention?id=' + id)).json()).pending, true, 'the session is still at the prompt');
+
+  await page.unrouteAll();
+  await page.route('**/api/rc/version*', route => route.fulfill({ json: {} }));
+  const answer = await fetch(st.fake + '/cli', { method: 'POST', body: JSON.stringify({ args: ['session', 'send-keys', id, '--text', '1', '--enter'] }) });
+  assert.equal((await answer.json()).code, 0);
+  await refresh('#inboxRefresh');
+  assert.deepEqual(await view(), { badge: false, dots: 0, prompt: false, handled: true }, 'answered in the session');
+});
