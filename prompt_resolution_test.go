@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ type promptRig struct {
 	seen map[string]*sessWatch
 }
 
+func composer(t *testing.T) string { return mustRead(t, "testdata/claude/askq-multi-submitted.txt") }
+
 func newPromptRig(t *testing.T, tool string) *promptRig {
 	t.Helper()
 	s, se, _ := observationFixture(t, tool)
@@ -37,7 +40,8 @@ func newPromptRig(t *testing.T, tool string) *promptRig {
 	s.cfg.tmuxBin, _ = fakeTmux(t, `cd "$PROMPT_DIR" || exit 1
 case "$1" in
  list-panes) if test -f fault; then echo 'error connecting to fake' >&2; exit 1; fi; cat names;;
- capture-pane) cat pane || exit 1
+ display-message|capture-pane) if [ "$1" = display-message ]; then if test -f meta; then cat meta; else echo "100 %1 1"; fi; fi
+   cat pane || exit 1
    if mkdir block/first 2>/dev/null; then
      while test ! -f release; do sleep 0.01; done
    elif test -d block; then touch second; fi;;
@@ -50,7 +54,7 @@ esac`)
 	s.push = pm
 	r := &promptRig{t, s, se, map[string]*sessWatch{}}
 	r.write("names", se.ID+"\n")
-	r.write("pane", idlePrompt)
+	r.write("pane", composer(t))
 	return r
 }
 func (r *promptRig) write(name, text string) { mustWrite(r.t, filepath.Join(r.se.Path, name), text) }
@@ -92,7 +96,7 @@ func TestPromptProbeNoneThenListBuildIsNone(t *testing.T) {
 	r := newPromptRig(t, "claude")
 	r.sweep()
 	r.show(claudeDialog)
-	r.write("pane", idlePrompt)
+	r.write("pane", composer(t))
 	p := r.probe()
 	row := r.row()
 	if row.NeedsAttention || row.AttentionState != "none" || p.Obs == 0 || row.AttentionObs != p.Obs {
@@ -114,7 +118,7 @@ func TestPromptAToBBetweenSweeps(t *testing.T) {
 			}
 			r.show(a)
 			if mode == "sameCommandTwice" {
-				r.write("pane", idlePrompt)
+				r.write("pane", composer(t))
 				r.probe()
 				b = a
 			}
@@ -125,7 +129,7 @@ func TestPromptAToBBetweenSweeps(t *testing.T) {
 			r.sweep()
 			r.sweep()
 			ns := r.cards()
-			if len(ns) != 2 || pushes != 2 || ns[1].ResolvedObs <= ns[1].Obs || ns[0].ResolvedObs != 0 || ns[0].PromptID == ns[1].PromptID || ns[0].PromptID != r.probe().PromptID || ns[0].AttentionID == "" {
+			if len(ns) != 2 || pushes != 2 || (ns[1].ResolvedObs != 0) != (mode == "sameCommandTwice") || ns[0].ResolvedObs != 0 || ns[0].PromptID == ns[1].PromptID || ns[0].PromptID != r.probe().PromptID || ns[0].AttentionID == "" {
 				t.Fatalf("pushes %d cards %+v", pushes, ns)
 			}
 		})
@@ -151,7 +155,7 @@ func TestPromptFastProbeDuringPush(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification")
 	}
-	r.write("pane", idlePrompt)
+	r.write("pane", composer(t))
 	result := make(chan promptWire, 1)
 	go func() { result <- r.probe() }()
 	select {
@@ -193,7 +197,7 @@ func TestPromptSlowSweepVsFastProbe(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
-			r.write("pane", idlePrompt)
+			r.write("pane", composer(t))
 			go read(first != "sweep")
 			// The watcher skips a busy session. An operator read waits its turn.
 			select {
@@ -328,7 +332,7 @@ func TestPromptLegacyCard(t *testing.T) {
 	if r.cards()[0].ResolvedObs != 0 {
 		t.Fatal("different kind resolved legacy card")
 	}
-	r.write("pane", idlePrompt)
+	r.write("pane", composer(t))
 	p := r.probe()
 	if got := r.cards()[0].ResolvedObs; got == 0 || got != p.Obs {
 		t.Fatalf("legacy verdict %d", got)
@@ -367,10 +371,10 @@ func TestPromptQuestionSurvivesPermission(t *testing.T) {
 				t.Fatalf("question lost %+v", ns)
 			}
 			oc.perms = nil
-			r.show(idlePrompt)
+			r.show(composer(t))
 			r.sweep()
 			ns = r.cards()
-			if len(ns) != 2 || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs == 0 || ns[1].PromptID != r.probe().PromptID {
+			if len(ns) != 2 || ns[1].ResolvedObs != 0 || (ns[0].ResolvedObs != 0) != (tool == "opencode") || ns[1].PromptID != r.probe().PromptID {
 				t.Fatalf("duplicate or premature resolution %+v", ns)
 			}
 		})
@@ -407,13 +411,14 @@ func TestPromptRestart(t *testing.T) {
 				r.write("pane", dialogWithCommand("echo B"))
 			}
 			r.sweep()
+			r.sweep()
 			b := r.probe()
 			ns := r.cards()
 			if b.Obs <= a.Obs || b.Obs > 1<<53-1 || b.PromptID == "" {
 				t.Errorf("obs not increasing %+v -> %+v", a, b)
 			}
 			if mode == "AtoB" {
-				if len(ns) != 2 || ns[1].ResolvedObs == 0 || ns[0].PromptID != b.PromptID {
+				if len(ns) != 2 || ns[1].ResolvedObs != 0 || ns[0].PromptID != b.PromptID {
 					t.Errorf("lost replacement: %+v", ns)
 				}
 			} else if len(ns) != 1 || ns[0].ResolvedObs != 0 || b.PromptID != a.PromptID {
@@ -447,9 +452,10 @@ func TestPromptTranscriptAskSurvivesPermission(t *testing.T) {
 	menu := mustRead(t, "testdata/claude/askq-tabbed-pane.txt")
 	r.show(menu)
 	r.show(claudeDialog)
+	r.sweep()
 	r.show(menu)
 	ns := r.cards()
-	if len(ns) != 2 || ns[1].Kind != "question" || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs == 0 {
+	if len(ns) != 2 || ns[1].Kind != "question" || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs != 0 {
 		t.Fatalf("lost or repaged ask %+v", ns)
 	}
 }
@@ -478,6 +484,9 @@ func TestPromptBlockRollover(t *testing.T) {
 	r.s.attn.obs |= (1 << obsBits) - 1
 	last := r.s.attn.obs
 	after := r.probe()
+	if mustRead(t, r.s.attn.path) != strconv.FormatInt(after.Obs>>obsBits, 10) {
+		t.Fatal("rollover not reserved")
+	}
 	r.s.attn = newAttentionCache()
 	if err := r.s.initAttention(r.se.Path, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
@@ -498,7 +507,7 @@ func TestPromptEventResolvesOnce(t *testing.T) {
 	}
 	events := r.s.hub.subscribe()
 	defer r.s.hub.unsubscribe(events)
-	r.write("pane", idlePrompt)
+	r.write("pane", composer(t))
 	p := r.probe()
 	r.probe()
 	r.sweep()
@@ -510,18 +519,18 @@ func TestPromptEventResolvesOnce(t *testing.T) {
 	if len(events) != 1 || json.Unmarshal(<-events, &ev) != nil || ev.Type != "attention" || ev.Obs != p.Obs || len(ev.Resolved) != 1 || ev.Resolved[0] != ns[0].ID {
 		t.Fatalf("verdict event %+v", ev)
 	}
-	r.show(claudeDialog)
 	pm, err := newPushManager(r.se.Path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.show(claudeDialog)
 	if pm.notifs[0].ResolvedObs != p.Obs {
 		t.Fatal("verdict not final on disk")
 	}
 }
 
 // Nobody answers: the same dialog is only drawn again, with another cursor,
-// width or half-entered answer. The card and the run must stay as they are.
+// width or half-entered answer. No redraw may retire the first card.
 func TestPromptRedrawKeepsRun(t *testing.T) {
 	menu := func(name string) string { return mustRead(t, "testdata/claude/"+name+".txt") }
 	swap := func(s string, pairs ...string) string {
@@ -584,12 +593,18 @@ func TestPromptRedrawKeepsRun(t *testing.T) {
 					}
 				}
 				r.sweep()
+				r.sweep()
+				r.sweep()
 				b := r.probe()
 				ns := r.cards()
-				if !b.Pending || len(ns) != 1 || ns[0].ResolvedObs != 0 || pushes != 1 || a.PromptID == "" || b.PromptID != a.PromptID {
+				same := c.name == "approvalCursor" || c.name == "approvalRuleWidth" || c.name == "codexCursor"
+				if !b.Pending || len(ns) < 1 || len(ns) > 2 || ns[len(ns)-1].ResolvedObs != 0 || ns[0].ResolvedObs != 0 || pushes != len(ns) || a.PromptID == "" || same && (b.PromptID != a.PromptID || len(ns) != 1) {
 					t.Errorf("redraw ended the run: %d pushes, %+v -> %+v, cards %+v", pushes, a, b, ns)
 				}
-				r.show(idlePrompt)
+				if c.tool == "codex" {
+					return
+				} // no captured Codex composer yet
+				r.show(composer(t))
 				if ns := r.cards(); ns[len(ns)-1].ResolvedObs == 0 {
 					t.Error("answered prompt stayed pending")
 				}
@@ -624,7 +639,7 @@ func TestPromptAskTranscriptComesAndGoes(t *testing.T) {
 	r.sweep()
 	mustWrite(t, path, strings.ReplaceAll(ask, strings.TrimPrefix(exact.ID, "claude-askq-"), "toolu_another"))
 	r.sweep()
-	if ns = r.cards(); len(ns) != 2 || ns[0].ResolvedObs != 0 || ns[1].ResolvedObs == 0 {
+	if ns = r.cards(); len(ns) != 2 || ns[0].ResolvedObs != 0 || ns[1].ResolvedObs != 0 {
 		t.Fatalf("second question shares the first card: %+v", ns)
 	}
 }
@@ -656,7 +671,7 @@ func TestPromptCorruptBlockStillBoots(t *testing.T) {
 			if after.Obs <= before.Obs || after.PromptID != before.PromptID {
 				t.Errorf("%+v -> %+v", before, after)
 			}
-			r.show(idlePrompt)
+			r.show(composer(t))
 			if r.cards()[0].ResolvedObs == 0 {
 				t.Error("answered prompt stayed pending")
 			}

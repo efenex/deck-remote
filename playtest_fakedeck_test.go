@@ -288,6 +288,15 @@ func (d *ptDeck) tmux(args []string) (string, int) {
 		}
 		return "can't find session", 1
 	case "display-message":
+		for i, arg := range args {
+			if arg == "capture-pane" {
+				pane, code := d.tmux(args[i:])
+				if code == 0 {
+					return "100 %1 1\n" + pane, 0
+				}
+				return pane, code
+			}
+		}
 		return "claude\n", 0
 	case "show-environment":
 		return "", 1

@@ -8,6 +8,28 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startStack } from '../playtest/stack.mjs';
 import { launchBrowser, withDefaults, E2E_TIMEOUT_MS } from './harness.mjs';
 
+// A local, keyless subscription enables real sweep cards. Dismiss unused fake menus
+// before subscribing, so those unrelated sessions cannot contribute to the badge.
+async function sweepCards(st, keep) {
+  for (const id of ['pt-other', 'pt-dismiss', 'pt-single', 'pt-resumed', 'pt-review', 'pt-unsupported']) {
+    if (keep.includes(id)) continue;
+    const args = ['session', 'send-keys', id, '--named-key', 'Escape'];
+    const r = await fetch(st.fake + '/cli', { method: 'POST', body: JSON.stringify({ args }) });
+    assert.equal((await r.json()).code, 0);
+  }
+  const headers = { Authorization: 'Bearer ' + st.token, 'Content-Type': 'application/json' };
+  const api = st.origin + '/api/rc/';
+  const sub = await fetch(api + 'push/subscribe', { method: 'POST', headers, body: JSON.stringify({ endpoint: 'https://127.0.0.1:1' }) });
+  assert.ok(sub.ok);
+  const deadline = Date.now() + E2E_TIMEOUT_MS;
+  for (;;) {
+    const { notifications } = await (await fetch(api + 'notifications', { headers })).json();
+    if (keep.every(id => notifications.some(n => n.sessionId === id && n.promptId && !n.resolvedObs))) return;
+    assert.ok(Date.now() < deadline, 'sweep recorded prompt IDs');
+    await delay(250);
+  }
+}
+
 test('Inbox refresh reconciles terminal answers, pending prompts and phone approvals', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dr-inbox-'));
   const st = await startStack({ dir });
@@ -28,10 +50,8 @@ test('Inbox refresh reconciles terminal answers, pending prompts and phone appro
     if (kind === 'approval') {
       assert.ok((await fetch(st.fake + '/approval?id=' + sessionId, { method: 'POST' })).ok);
     }
-    // No push subscriptions in the stack. Seed the same persisted notification via the local API.
-    await api('push/notify', { sessionId, title: sessionId, kind, body: kind === 'approval'
-      ? 'Permission requested — tap to review' : 'Question waiting — tap to answer' });
   }
+  await sweepCards(st, prompts.map(([id]) => id));
   // Wait for the first watcher sweep and list rebuild, not a fixed sleep.
   const deadline = Date.now() + E2E_TIMEOUT_MS;
   for (;;) {
@@ -130,7 +150,7 @@ test('Inbox keeps a pending approval through an older list and a failed live che
   // The prompt reaches the page through the watcher's own attention event.
   assert.ok((await fetch(st.fake + '/approval?id=' + id, { method: 'POST' })).ok);
   await page.locator('#deck .card.st-needs[data-id="' + id + '"]').waitFor();
-  assert.equal((await call('push/notify', { sessionId: id, title: id, kind: 'approval', body: 'Permission requested — tap to review' })).status, 200);
+  await sweepCards(st, [id]);
   await page.locator('#inboxBadge', { hasText: /^1$/ }).waitFor();
   const card = page.locator('.notif[data-session="' + id + '"]');
   const view = async () => ({
@@ -227,7 +247,7 @@ test('Inbox keeps B after delayed idle A and probes with phone clock +30s', asyn
   assert.ok(!JSON.parse(body).sessions.find(s => s.id === id).needsAttention);
   await prompt();
   await waitSweep(true);
-  assert.ok((await call('push/notify', { sessionId: id, title: id, kind: 'approval', body: 'Permission requested — tap to review' })).ok);
+  await sweepCards(st, [id]);
   const note = (await (await call('notifications')).json()).notifications[0];
   const live = { badge: '1', dots: 1, prompt: true, handled: false, deck: true };
   await refresh(p);

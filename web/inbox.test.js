@@ -974,3 +974,18 @@ test('Inbox late notification cannot undo an earlier resolution event', async ()
   env.event({ type: 'notification', notification: env.note });
   assert.deepStrictEqual(env.view(), RESOLVED);
 });
+
+// Replay actual probe verdicts: run go test -v -run TestConfirmRedraw . > log, then set PROMPT_REPLAY=log.
+if (process.env.PROMPT_REPLAY) for (const name of ['realDashWidth','realCursor','wrappedAmend','codexCursor']) {
+  test('confirm replay ' + name, async () => {
+    const log = fs.readFileSync(process.env.PROMPT_REPLAY, 'utf8');
+    const sample = log.split('=== RUN   TestConfirmRedraw/' + name + '\n')[1].split('=== RUN')[0];
+    const [, pending, unknown, resolved] = sample.match(/probe: pending=(\w+) unknown=(\w+) sameRun=\w+ oldResolved=(\d+)/);
+    assert.equal(pending, 'true'); assert.equal(unknown, 'false');
+    const env = pendingEnv(); await env.settle(); assert.deepStrictEqual(env.view(), PENDING);
+    env.server.attention.obs = 4; env.server.resolveOnProbe = Number(resolved) !== 0;
+    await env.tap('#inboxRefresh');
+    assert.deepStrictEqual(env.view(), PENDING);
+    await answeredInSession(env);
+  });
+}
