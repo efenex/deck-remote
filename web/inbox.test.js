@@ -496,3 +496,68 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
   assert.strictEqual(boxes().find((b) => b.dataset.ask === 'ask-a').value, '');
   assert.strictEqual(env.store.get('dr-tower-drafts'), undefined);
 });
+
+for (const [label, kind, body] of [
+  ['permission', 'approval', 'Permission requested — tap to review'],
+  ['question', 'question', 'Question waiting — tap to answer'],
+  ['AskUserQuestion', 'question', 'Which colour? (+1 more)'],
+  ['menu review', 'question', 'Question waiting — tap to answer'],
+]) {
+  test('Inbox refresh excludes a handled ' + label + ' without reading other entries', async () => {
+    const items = [
+      { id: 'done', at: 3000, sessionId: 'done', kind, body },
+      { id: 'live', at: 2000, sessionId: 'live', kind, body },
+      { id: 'other', at: 1000, sessionId: 'done', kind: 'reply', body: 'Reply' },
+    ];
+    const env = makeEnv(items, 500, u => {
+      if (u.startsWith('/api/rc/sessions')) return { sessions: [
+        { id: 'done', title: 'Done' },
+        { id: 'live', title: 'Live', needsAttention: true, attentionKind: kind },
+      ] };
+      if (u.startsWith('/api/rc/attention?')) return { pending: true, kind };
+    });
+    env.ctx.DeckThread = require('./thread.js');
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+    await new Promise(resolve => setImmediate(resolve));
+    env.els.get('#screenInbox').hidden = false;
+    await env.listeners.get('#inboxRefresh').click();
+    const card = id => env.els.get('#inboxList').children.find(c => c.dataset.id === id);
+    assert.match(card('live').className, /\bunread\b/);
+    assert.match(card('live').innerHTML, /unread-dot/);
+    assert.ok(card('live').innerHTML.includes(body));
+    assert.match(card('other').innerHTML, /unread-dot/);
+    assert.match(card('done').className, /\bhandled\b/);
+    assert.deepEqual({
+      unread: /\bunread\b/.test(card('done').className),
+      dot: card('done').innerHTML.includes('unread-dot'),
+      prompt: /tap to|k-needs/.test(card('done').innerHTML),
+      badge: env.els.get('#inboxBadge').textContent,
+      seen: env.store.get('dr-inbox-seen-at'),
+    }, { unread: false, dot: false, prompt: false, badge: '2', seen: '500' });
+    if (label === 'AskUserQuestion') assert.ok(card('done').innerHTML.includes(body));
+  });
+}
+
+test('Inbox follows attention events for a filtered session without moving the read cursor', async () => {
+  const sources = [];
+  const env = hiddenFilterEnv(true, es => sources.push(es));
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  const badge = env.els.get('#inboxBadge');
+  assert.equal(badge.textContent, '1');
+  const attention = (pending, kind) => sources.at(-1).onmessage({ data: JSON.stringify({
+    type: 'attention', sessionId: 'hid', pending, kind,
+  }) });
+  attention(false);
+  assert.equal(badge.hidden, true);
+  assert.match(env.els.get('#inboxList').children.at(-1).className, /handled/);
+  attention(true, 'question');
+  assert.equal(badge.hidden, true, 'a question cannot reopen an approval');
+  assert.equal(env.store.has('dr-inbox-seen-at'), false);
+});
+
+test('Inbox badge reconciles when a filtered session arrives after notifications', async () => {
+  const env = hiddenFilterEnv(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.els.get('#inboxBadge').hidden, true);
+});

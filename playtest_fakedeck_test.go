@@ -11,7 +11,7 @@ package main
 //
 //	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -run TestPlaytestFakeDeck -timeout 0 .
 //
-// Control API (used by the driver): GET /state (sessions, panes, key/send log), POST /reset.
+// Control API (used by the driver): GET /state, POST /reset, POST /approval?id=...
 
 import (
 	"context"
@@ -28,7 +28,7 @@ import (
 )
 
 type ptSession struct {
-	ID, Title, Kind string // Kind: single | multi | static | idle
+	ID, Title, Kind string // Kind: single | multi | static | idle | approval
 	sim             *askSim
 	static          string // static pane (unsupported format) until Escape
 	escaped         bool
@@ -126,6 +126,8 @@ func (d *ptDeck) reset() {
 func (d *ptDeck) pane(se *ptSession) string {
 	idle := "⏺ Ready for the next instruction.\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
 	switch se.Kind {
+	case "approval":
+		return claudeDialog
 	case "static":
 		if se.escaped {
 			return idle
@@ -221,6 +223,10 @@ func (d *ptDeck) cli(args []string, stdin string) (string, int) {
 func (d *ptDeck) key(se *ptSession, kind, v string) {
 	d.log = append(d.log, map[string]any{"t": time.Now().UnixMilli(), "session": se.ID, "op": "key", "kind": kind, "value": v})
 	switch se.Kind {
+	case "approval":
+		if kind == "enter" {
+			se.Kind = "idle"
+		}
 	case "static":
 		if kind == "named" && v == "Escape" {
 			se.escaped = true
@@ -309,6 +315,16 @@ func TestPlaytestFakeDeck(t *testing.T) {
 		}
 	}
 	mux.HandleFunc("POST /cli", call(d.cli))
+	mux.HandleFunc("POST /approval", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		se := d.find(r.URL.Query().Get("id"))
+		if se == nil {
+			http.NotFound(w, r)
+			return
+		}
+		se.Kind = "approval"
+	})
 	mux.HandleFunc("POST /tmux", call(func(a []string, _ string) (string, int) { return d.tmux(a) }))
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
