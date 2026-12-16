@@ -65,12 +65,13 @@ func (a claudeAdapter) Attention(_ context.Context, se sessionInfo, pane string,
 }
 
 func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior *replyState) (attentionInfo, error) {
-	if !paneOK {
+	if !paneOK || strings.TrimSpace(stripANSI(pane)) == "" {
 		return attentionInfo{Unavailable: true}, nil
 	}
 	if !isClaudePermissionPrompt(pane) {
 		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
-		if ap, parsed := parseAskPane(pane); parsed {
+		ap, parsed := parseAskPane(pane)
+		if parsed {
 			if ask, ok := a.pendingAskWith(se, prior); ok {
 				if info, ok := askMenuInfo(pane, ask); ok {
 					return info, nil
@@ -83,16 +84,20 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 		if info, ok := claudeQuestionInfo(pane); ok {
 			return info, nil
 		}
-		return attentionInfo{}, nil
+		return attentionInfo{Unavailable: parsed}, nil
 	}
 	// The "will automatically block this request in M:SS" line ticks every second; it is
 	// not part of the dialog's identity (the fingerprint must survive the tick) and goes to
 	// the card as a deadline instead of text.
 	stable, remaining := stripClaudeCountdown(pane)
-	text := dialogExcerpt(stable)
+	text, anchored := dialogExcerptAnchor(stable)
 	info := attentionInfo{
 		Pending: true, Kind: "approval", ID: fmt.Sprintf("claude-approval-%x", hashStr(text)),
 		Text: text, Actions: []string{"approve-once"},
+	}
+	info.unanchored = !anchored
+	if ask, ok := a.pendingAskWith(se, prior); ok {
+		info.alsoPending = []string{"claude-askq-" + ask.ToolUseID}
 	}
 	if remaining >= 0 {
 		info.ExpiresAt = claudeNow().Add(remaining).Unix()
@@ -149,7 +154,7 @@ func (a claudeAdapter) pendingAsk(se sessionInfo) (pendingAsk, bool) {
 
 func (a claudeAdapter) pendingAskWith(se sessionInfo, e *replyState) (pendingAsk, bool) {
 	if e == nil {
-		if a.s == nil {
+		if a.s == nil || a.s.replies == nil {
 			return pendingAsk{}, false
 		}
 		state := a.s.replies.confirmed(se.ID)

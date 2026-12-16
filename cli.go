@@ -155,6 +155,9 @@ type sessionInfo struct {
 	NeedsAttention bool   `json:"needsAttention,omitempty"`
 	// AttentionKind/AttentionN: what the pending request is ("question" | "approval") and how many
 	// questions it holds, for the Deck row's badge.
+	AttentionObs   int64               `json:"attentionObs,omitempty"`
+	AttentionState string              `json:"attentionState,omitempty"`
+	PromptID       string              `json:"promptId,omitempty"`
 	AttentionKind  string              `json:"attentionKind,omitempty"`
 	AttentionN     int                 `json:"attentionN,omitempty"`
 	Ctx            *ctxInfo            `json:"ctx,omitempty"` // context occupancy + model from the statusline record (statusline.go)

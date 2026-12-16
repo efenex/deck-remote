@@ -159,6 +159,9 @@ func main() {
 		log.Fatalf("push init: %v", err)
 	}
 	srv.push = pm
+	if err := srv.initAttention(stateDir(home), time.Now()); err != nil {
+		log.Fatalf("attention init: %v", err)
+	}
 	pm.onNotify = func(n notification) {
 		srv.hub.publish(map[string]any{"type": "notification", "notification": n})
 	}

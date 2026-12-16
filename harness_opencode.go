@@ -616,6 +616,7 @@ func (a opencodeAdapter) snapshot(ctx context.Context, se sessionInfo, max int) 
 func (a opencodeAdapter) snapshotForID(ctx context.Context, sid string, max int) (harnessSnapshot, error) {
 	snap := harnessSnapshot{State: "idle"}
 	if sid == "" {
+		snap.Attention.Unavailable = true
 		return snap, nil
 	}
 	msgs, err := a.messages(ctx, sid, max)
@@ -642,7 +643,10 @@ func (a opencodeAdapter) snapshotForID(ctx context.Context, sid string, max int)
 		snap.Activity.Activity = "Working…"
 		snap.Activity.CurrentTool = runningOpencodeTool(msgs)
 	}
-	snap.Attention, _ = a.attention(ctx, sid)
+	snap.Attention, err = a.attention(ctx, sid)
+	if err != nil {
+		snap.Attention = attentionInfo{Unavailable: true}
+	}
 	return snap, nil
 }
 
@@ -747,6 +751,19 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/permission", &perms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
+	var forms struct {
+		Data []ocForm `json:"data"`
+	}
+	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
+		return attentionInfo{Unavailable: true}, err
+	}
+	var ids []string
+	for _, p := range perms.Data {
+		ids = append(ids, p.ID)
+	}
+	for _, f := range forms.Data {
+		ids = append(ids, f.ID)
+	}
 	if len(perms.Data) > 0 {
 		p := perms.Data[0]
 		text := strings.TrimSpace(p.Action + ": " + strings.Join(p.Resources, "\n"))
@@ -758,17 +775,11 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 			actions = []string{"approve-once", "approve-prefix", "decline"}
 			text += "\n(always allows: " + strings.Join(p.Save, ", ") + ")"
 		}
-		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions}, nil
-	}
-	var forms struct {
-		Data []ocForm `json:"data"`
-	}
-	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
-		return attentionInfo{Unavailable: true}, err
+		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, alsoPending: ids[1:]}, nil
 	}
 	if len(forms.Data) > 0 {
 		f := forms.Data[0]
-		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title}
+		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title, alsoPending: ids[1:]}
 		for _, fl := range f.Fields {
 			if fl.Hidden {
 				continue
@@ -793,7 +804,7 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 func (a opencodeAdapter) Attention(ctx context.Context, se sessionInfo, _ string, _ bool) (attentionInfo, error) {
 	sid, err := a.sessionID(ctx, se)
 	if err != nil || sid == "" {
-		return attentionInfo{}, err
+		return attentionInfo{Unavailable: true}, err
 	}
 	return a.attention(ctx, sid)
 }

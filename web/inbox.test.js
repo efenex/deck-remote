@@ -783,6 +783,7 @@ for (const failure of ['check', 'list']) {
     }
     env.server.attentionStatus = 502;
     await env.tap('#inboxRefresh');
+    env.server.listStatus = 200; // let the scheduled retry settle
     assert.deepStrictEqual(env.view(), PENDING);
     assert.equal(env.server.probes, 1);
   });
@@ -952,4 +953,24 @@ test('Inbox probes at most four sessions and skips only missing rows', async () 
   await env.listeners.get('#inboxRefresh').click();
   assert.equal(peak, 4);
   assert.equal(total, 9);
+});
+
+test('Inbox unknown row retains its last definitive mark across a stale list', async () => {
+  const env = pendingEnv();
+  env.server.row = { ...liveRow, attentionState: 'unknown' };
+  await env.settle();
+  assert.ok(env.chip());
+  env.server.row = { attentionState: 'none', attentionObs: 1 };
+  await env.tap('#goRefresh');
+  assert.ok(env.chip());
+  assert.deepStrictEqual(env.view(), PENDING);
+});
+
+test('Inbox late notification cannot undo an earlier resolution event', async () => {
+  const env = pendingEnv();
+  env.server.items = [];
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: false, obs: 7, resolved: ['n'] });
+  env.event({ type: 'notification', notification: env.note });
+  assert.deepStrictEqual(env.view(), RESOLVED);
 });

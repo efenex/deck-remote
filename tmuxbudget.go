@@ -254,7 +254,10 @@ func (s *server) tmuxExec(ctx context.Context, socket string, args ...string) ([
 // refreshLive runs one list-panes per distinct socket among the sessions and
 // stores the live-session sets. A refused or failed list leaves the previous
 // answer in place (it simply ages out); "no server" means nothing is alive there.
-func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) {
+// The return value contains only successful answers from THIS sweep, not
+// cached answers or connection failures used for subprocess backoff.
+func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) map[string]map[string]bool {
+	live := map[string]map[string]bool{}
 	seen := map[string]bool{}
 	for _, se := range sessions {
 		if se.TmuxSession == "" || seen[se.TmuxSocket] {
@@ -275,7 +278,9 @@ func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) {
 			}
 		}
 		s.tmux.setLive(se.TmuxSocket, names)
+		live[se.TmuxSocket] = names
 	}
+	return live
 }
 
 // order sorts sessions in place for a sweep: working or waiting ones first (the

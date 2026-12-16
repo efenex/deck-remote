@@ -167,7 +167,7 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 			"type": "approve-result", "sessionId": se.ID,
 			"approved": result.Responded, "cleared": result.Cleared, "ts": time.Now().Unix(),
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": result.Responded, "cleared": result.Cleared})
+		s.writeApproval(ctx, w, se, result.Responded, result.Cleared)
 		return
 	}
 
@@ -198,7 +198,16 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		"type": "approve-result", "sessionId": se.ID,
 		"approved": true, "cleared": cleared, "ts": time.Now().Unix(),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": true, "cleared": cleared})
+	s.writeApproval(ctx, w, se, true, cleared)
+}
+
+func (s *server) writeApproval(ctx context.Context, w http.ResponseWriter, se sessionInfo, approved, cleared bool) {
+	writeJSON(w, http.StatusOK, struct {
+		attentionInfo
+		SessionID string `json:"sessionId"`
+		Approved  bool   `json:"approved"`
+		Cleared   bool   `json:"cleared"`
+	}{s.probeAttention(ctx, se), se.ID, approved, cleared})
 }
 
 // pollDialogCleared re-reads the pane a few times to confirm the permission

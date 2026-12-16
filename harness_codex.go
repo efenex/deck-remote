@@ -47,14 +47,7 @@ func (a codexAdapter) observe(ctx context.Context, se sessionInfo, pane string, 
 		obs.harnessSnapshot = snap
 		return obs, nil
 	}
-	if paneOK {
-		// Pane parsing is deliberately limited to attention/draft verification;
-		// rollout task events remain the source of working/completed state.
-		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			snap.Attention = attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text,
-				Actions: availableCodexApprovalActions(dialog)}
-		}
-	}
+	snap.Attention = codexAttention(snap, pane, paneOK)
 	if cached, ok := a.s.acts.get(se.ID); ok && cached.Working == snap.Activity.Working {
 		obs.cachedStall = cached.Stalled
 	}
@@ -83,19 +76,23 @@ func (a codexAdapter) Attention(ctx context.Context, se sessionInfo, pane string
 	if err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
-	if paneOK {
-		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text,
-				Actions: availableCodexApprovalActions(dialog)}, nil
+	return codexAttention(snap, pane, paneOK), nil
+}
+
+func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInfo {
+	// A rollout alone cannot rule out a pane approval, even if a stale
+	// activity sample says idle. The watcher handles confirmed death separately.
+	if !paneOK || strings.TrimSpace(stripANSI(pane)) == "" {
+		return attentionInfo{Unavailable: true}
+	}
+	if dialog, ok := parseCodexApprovalDialog(pane); ok {
+		info := attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog)}
+		if snap.Attention.Pending {
+			info.alsoPending = []string{snap.Attention.ID}
 		}
+		return info
 	}
-	if snap.Attention.Pending {
-		return snap.Attention, nil
-	}
-	if !paneOK && snap.Activity.Working {
-		return attentionInfo{Unavailable: true}, nil
-	}
-	return attentionInfo{}, nil
+	return snap.Attention
 }
 
 func availableCodexApprovalActions(dialog codexDialog) []string {

@@ -42,9 +42,6 @@ func (s *server) observeAndApply(ctx context.Context, se sessionInfo, pane strin
 	}
 	obs, err := s.adapterFor(se).observe(ctx, se, pane, paneOK)
 	if err != nil {
-		if caller == legacySweep {
-			s.applyLegacy(se, observation{harnessSnapshot: harnessSnapshot{DegradedReason: err.Error()}}, caller)
-		}
 		return obs.harnessSnapshot, activityState{}, err
 	}
 	snap, st := s.applyLegacy(se, obs, caller)
@@ -53,7 +50,7 @@ func (s *server) observeAndApply(ctx context.Context, se sessionInfo, pane strin
 
 // applyLegacy preserves the original caller-dependent folds. Claude counts
 // every successful pane parse, even on a read. Other adapters count sweeps
-// only. A degraded sweep clears attention without advancing activity.
+// only. The watcher commits attention separately under its session gate.
 func (s *server) applyLegacy(se sessionInfo, obs observation, caller legacyCaller) (harnessSnapshot, activityState) {
 	snap := obs.harnessSnapshot
 	var st activityState
@@ -66,9 +63,6 @@ func (s *server) applyLegacy(se sessionInfo, obs observation, caller legacyCalle
 		s.oc.mu.Unlock()
 	}
 	if snap.DegradedReason != "" {
-		if caller == legacySweep {
-			s.noteAttention(se.ID, attentionInfo{})
-		}
 		return snap, st
 	}
 
@@ -82,11 +76,8 @@ func (s *server) applyLegacy(se sessionInfo, obs observation, caller legacyCalle
 	} else {
 		snap.Activity.Stalled = obs.cachedStall
 	}
-	if caller == legacySweep {
-		if se.Tool == "claude" {
-			st, _ = s.acts.get(se.ID)
-		}
-		s.noteAttention(se.ID, snap.Attention)
+	if caller == legacySweep && se.Tool == "claude" {
+		st, _ = s.acts.get(se.ID)
 	}
 	return snap, st
 }

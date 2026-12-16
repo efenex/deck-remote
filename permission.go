@@ -74,17 +74,18 @@ func claudeDialogStart(lines []string, selected int) int {
 // dialogExcerpt supplies both the card and its ID. Anchor both edges to the
 // live selector so progress above or below cannot change the fingerprint or
 // push the first lines of a long command out of it.
-func dialogExcerpt(pane string) string {
+func dialogExcerpt(pane string) string { text, _ := dialogExcerptAnchor(pane); return text }
+func dialogExcerptAnchor(pane string) (string, bool) {
 	lines := cleanPaneLines(pane)
 	selected := claudeSelectedRow(lines)
 	if start := claudeDialogStart(lines, selected); start >= 0 {
 		for end := selected + 1; end < len(lines); end++ {
 			if claudeDialogBottom.MatchString(strings.TrimSpace(lines[end])) {
-				return strings.Join(lines[start:end+1], "\n")
+				return strings.Join(lines[start:end+1], "\n"), true
 			}
 		}
 	}
 	// Unrecognized layout: keep the previous excerpt, including any
 	// uncertain surrounding rows, rather than guessing what can be omitted.
-	return strings.Join(lines[max(0, len(lines)-16):], "\n")
+	return strings.Join(lines[max(0, len(lines)-16):], "\n"), false
 }

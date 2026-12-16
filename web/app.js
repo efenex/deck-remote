@@ -1671,7 +1671,7 @@
   const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
 
   function inboxSeenAt() { return Number(localStorage.getItem(INBOX_SEEN_KEY) || 0); }
-  function inboxUnread(n, seen) { return n.at > seen && !n.handled; }
+  function inboxUnread(n, seen) { return n.at > seen && !cardResolved(n); }
   function renderInboxBadge() {
     const b = $('#inboxBadge');
     if (!b) return;
@@ -1689,69 +1689,99 @@
     renderInboxBadge();
   }
   function isInboxPrompt(n) { return n.kind === 'approval' || n.kind === 'question'; }
-  // Every attention read carries the earliest time it can describe (s.attentionAt), so a slow
-  // reply or an older list never replaces newer state. A failed read records nothing.
-  function setAttention(s, pending, kind, n, at) {
-    if (s.attentionAt > at && s.attentionAt <= Date.now()) return;
-    s.needsAttention = pending;
-    s.attentionKind = pending ? kind || '' : '';
-    s.attentionN = pending ? n || 0 : 0;
-    s.attentionAt = at;
-  }
-  // Notifications arrive newest first. Only the latest matching prompt can be live
-  // for a session. Neither an unknown session nor a read older than the prompt is
-  // evidence of an answer.
-  function updateInbox(itemsChanged = false) {
-    const pending = new Set();
-    let changed = itemsChanged;
-    for (const n of inbox.items) {
-      if (!isInboxPrompt(n)) continue;
-      const s = n.sessionId && lookupSession(n.sessionId);
-      const handled = !!s && (pending.has(s.id) || (s.attentionAt >= n.at &&
-        (!s.needsAttention || (!!s.attentionKind && s.attentionKind !== n.kind))));
-      if (s && !handled) pending.add(s.id);
-      if (n.handled !== handled) { n.handled = handled; changed = true; }
+  // Cards have final, per-notification verdicts. The row is a separate,
+  // ordered projection of the currently displayed prompt, not a verdict.
+  const resolvedCards = new Set(), attentionMarks = new Map();
+  function cardResolved(n) { return isInboxPrompt(n) && resolvedCards.has(n.id); }
+  // true: current; false: superseded; undefined: no usable observation.
+  function noteAttention(id, r) {
+    if (!id || r?.unavailable || typeof r?.pending !== 'boolean' || !Number.isSafeInteger(r.obs) || r.obs <= 0) return;
+    const prev = attentionMarks.get(id);
+    if (prev && prev.attentionObs >= r.obs) return prev.attentionObs === r.obs;
+    const mark = {
+      attentionObs: r.obs, needsAttention: r.pending, promptId: r.promptId || '',
+      attentionState: r.pending ? 'pending' : 'none', attentionKind: r.kind || '',
+      attentionN: r.n || r.questions?.length || 0,
+    };
+    attentionMarks.set(id, mark);
+    for (const rows of [state.sessions, state.allSessions]) {
+      if (rows.has(id)) Object.assign(rows.get(id), mark);
     }
-    // Session polls shouldn't rebuild up to 200 cards while someone is reading.
+    return true;
+  }
+  function putRow(rows, fresh) {
+    const id = fresh.id;
+    const row = DeckThread.mergeSessionRow(rows.get(id), fresh);
+    // Old servers have no ordering contract. Display those rows as delivered.
+    if (fresh.attentionState) {
+      // An unknown row still carries the last definitive value and its obs.
+      // Without one there is nothing to compare; preserve any existing mark.
+      noteAttention(id, {
+        obs: fresh.attentionObs, pending: !!fresh.needsAttention, kind: fresh.attentionKind,
+        n: fresh.attentionN, promptId: fresh.promptId,
+      });
+      Object.assign(row, attentionMarks.get(id));
+    }
+    rows.set(id, row);
+  }
+  function listed(n) { return !n.sessionId || !state.sessions.size || !!lookupSession(n.sessionId); }
+  function updateInbox(changed = false) {
+    // Don't rebuild the list on every poll while someone is reading it.
+    for (const n of inbox.items) {
+      const known = listed(n);
+      if (n.listed !== known) { n.listed = known; changed = true; }
+    }
     if (!changed) return;
     renderInboxBadge();
     if (!$('#screenInbox').hidden) renderInbox();
   }
+  let inboxRead = 0, appliedInboxRead = 0;
   async function loadInbox(userInitiated = false) {
+    const read = ++inboxRead, before = new Set(inbox.items.map(n => n.id));
     try {
       const r = await api('GET', '/api/rc/notifications?limit=200');
-      inbox.items = (r && r.notifications) || [];
-      inbox.loaded = true;
+      const items = r.notifications;
+      for (const n of items) if (n.resolvedObs) resolvedCards.add(n.id);
+      if (read > appliedInboxRead) {
+        appliedInboxRead = read;
+        // SSE can deliver a new card while this older body is in flight.
+        const ids = new Set(items.map(n => n.id));
+        const arrived = inbox.items.filter(n => !before.has(n.id) && !ids.has(n.id));
+        inbox.items = arrived.concat(items).slice(0, 200);
+        inbox.loaded = true;
+      }
+      updateInbox(true);
     } catch (e) { if (userInitiated) throw e; }
-    updateInbox(true);
   }
   async function refreshInbox() {
-    await Promise.all([loadInbox(true), loadSessions(false, true)]);
-    // The cached list can predate either the answer or the prompt itself.
-    // Probe once per affected session, only on an explicit refresh.
-    const pending = new Set();
+    const [notes, list] = await Promise.allSettled([loadInbox(true), loadSessions(false, true)]);
+    const ids = new Set();
     for (const n of inbox.items) {
-      if (!isInboxPrompt(n)) continue;
-      const s = lookupSession(n.sessionId);
-      if (s && (s.needsAttention || !(s.attentionAt >= n.at))) pending.add(s.id);
+      if (isInboxPrompt(n) && !cardResolved(n) && n.sessionId && (!list.value || lookupSession(n.sessionId))) ids.add(n.sessionId);
     }
-    if (!pending.size) return;
-    const checks = await Promise.allSettled(Array.from(pending, async id => {
-      const at = Date.now();
-      const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(id));
-      if (r?.unavailable || typeof r?.pending !== 'boolean') throw new Error('Could not verify a pending prompt.');
-      const s = lookupSession(id); // a list may have replaced the row meanwhile
-      if (s) setAttention(s, r.pending, r.kind, (r.questions || []).length, at);
-    }));
+    let error = notes.reason || list.reason;
+    if (list.value === false) error ||= new Error('Could not load hidden sessions.');
+    const queue = ids.values();
+    async function worker() {
+      for (const id of queue) {
+        try {
+          const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(id));
+          if (noteAttention(id, r) === undefined) throw new Error('Could not verify a pending prompt.');
+        } catch (e) { error ||= e; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, ids.size) }, worker));
     renderDeck();
-    updateInbox();
-    const failed = checks.find(c => c.status === 'rejected');
-    if (failed) throw failed.reason;
+    await loadInbox(true); // collect verdicts even when SSE was lost
+    if (error) throw error;
   }
   function addInboxItem(n) {
-    if (!n || !n.id || inbox.items.some((x) => x.id === n.id)) return;
-    inbox.items.unshift(n);
-    if (inbox.items.length > 200) inbox.items.length = 200;
+    if (!n?.id) return;
+    if (n.resolvedObs) resolvedCards.add(n.id);
+    if (!inbox.items.some(x => x.id === n.id)) {
+      inbox.items.unshift(n);
+      if (inbox.items.length > 200) inbox.items.length = 200;
+    }
     updateInbox(true);
   }
   function fmtWhen(ms) {
@@ -1776,8 +1806,8 @@
   }
   function inboxBody(n) {
     // Preserve the actual question in history, but retire the watcher's calls to action.
-    if (n.handled && n.body === 'Permission requested — tap to review') return 'Permission request no longer pending.';
-    if (n.handled && n.body === 'Question waiting — tap to answer') return 'Question no longer pending.';
+    if (cardResolved(n) && n.body === 'Permission requested — tap to review') return 'Permission request no longer pending.';
+    if (cardResolved(n) && n.body === 'Question waiting — tap to answer') return 'Question no longer pending.';
     return n.body || '';
   }
   function renderInbox() {
@@ -1785,7 +1815,7 @@
     if (!list) return;
     const bar = $('#inboxFilter');
     if (bar) $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === inbox.filter));
-    const items = inbox.filter === 'needs' ? inbox.items.filter((n) => NEEDS_KINDS.has(n.kind) && !n.handled) : inbox.items;
+    const items = inbox.filter === 'needs' ? inbox.items.filter((n) => NEEDS_KINDS.has(n.kind) && !cardResolved(n)) : inbox.items;
     if (!items.length) {
       list.innerHTML = '<div class="inbox-empty">' + (!inbox.loaded ? 'Loading…'
         : inbox.filter === 'needs' ? 'Nothing waiting on you.' : 'No notifications yet.') + '</div>';
@@ -1800,7 +1830,7 @@
     for (const n of items) {
       const d = dayLabel(n.at);
       if (d !== day) { day = d; list.appendChild(el('div', 'inbox-day', d)); }
-      const handled = n.handled;
+      const handled = cardResolved(n);
       const unread = inboxUnread(n, seen);
       const kind = INBOX_KIND[n.kind] || [n.kind || '', ''];
       const cls = 'card notif' + (unread ? ' unread' : '') + (handled ? ' handled' : '') +
@@ -1808,7 +1838,7 @@
       const card = el('div', cls);
       card.dataset.id = n.id;
       if (n.sessionId) card.dataset.session = n.sessionId;
-      const known = !n.sessionId || !state.sessions.size || !!lookupSession(n.sessionId);
+      const known = listed(n);
       card.innerHTML =
         '<div class="card-top">' + (unread ? '<span class="unread-dot" title="Unread"></span>' : '') +
           '<div class="card-title">' + esc(n.title || 'deck-remote') + '</div>' +
@@ -1864,13 +1894,13 @@
     if (!state.sessions.has(id)) {
       try { await loadSessions(false); } catch (_) {}
     }
-    if (!state.sessions.has(id) && state.allSessions.has(id)) state.sessions.set(id, state.allSessions.get(id));
+    if (!state.sessions.has(id) && state.allSessions.has(id)) putRow(state.sessions, state.allSessions.get(id));
     if (!state.sessions.has(id)) {
       // Hidden by the synced agent-deck filter: fetch it unfiltered.
       try {
         const r = await api('GET', '/api/rc/sessions?all=1');
         const s = ((r && r.sessions) || []).find((x) => x.id === id);
-        if (s) state.sessions.set(id, s);
+        if (s) putRow(state.sessions, s);
       } catch (_) {}
     }
     if (!state.sessions.has(id)) {
@@ -3567,13 +3597,12 @@
     const read = mount.attnRead = (mount.attnRead || 0) + 1;
     const current = () => $('#approveMount') === mount && state.openSheetId === s.id && mount.attnRead === read;
     if (btn) { btn.classList.add('busy'); btn.disabled = true; }
-    const at = Date.now();
     try {
       const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(s.id));
       if (!current()) return;
-      if (r && r.pending) {
-        setAttention(s, true, r.kind, (r.questions || []).length, at);
-        updateInbox();
+      const currentRead = noteAttention(s.id, r);
+      if (currentRead === false) return; // superseded by a newer mark
+      if (currentRead && r.pending) {
         // The same request is already docked: keep the form (a half-filled answer, a send in progress).
         // An explicit check or a refused send takes the pane's current menu snapshot, so a stale-card
         // refusal is answered by sending again, not by closing and reopening the sheet.
@@ -3589,14 +3618,12 @@
         }
         if (r.kind === 'question') renderQuestionPanel(s, r);
         else renderApprovePanel(s, r);
-      } else if (r && r.unavailable) {
+      } else if (!currentRead) {
         // A transient pane error must not wipe a docked card (a half-filled answer); only a read that
         // says nothing is pending removes it.
         if (!mount.querySelector('.approve-card')) mount.innerHTML = '';
         if (userInitiated) mount.appendChild(approveNote('Couldn\'t verify this session\'s live attention state.'));
       } else {
-        setAttention(s, false, '', 0, at);
-        updateInbox();
         mount.innerHTML = '';
         if (userInitiated) mount.appendChild(approveNote('No pending approval or question.'));
       }
@@ -3895,24 +3922,15 @@
     clearInterval(attnSend.timer);
     attnSend.timer = setInterval(attnSendTick, 500);
     attnSendTick();
-    const at = Date.now();
     try {
       const r = await api('POST', '/api/rc/attention/respond', {
         sessionId: s.id, profile: CURRENT_PROFILE, attentionId: info.id, menuState: info.menuState, action, answers: answers || [],
       }, false, action === 'answer' ? DeckNetwork.answerBudget((info.questions || []).length) : undefined);
       if (r && r.responded) {
+        noteAttention(s.id, r);
         if (current()) {
-          if (r.cleared) {
-            setAttention(s, false, '', 0, at);
-            updateInbox();
-            $('#approveMount').innerHTML = '';
-            syncComposerLock();
-            // Supersede any pre-response poll and surface a following dialog.
-            await checkAttention(s, false, true);
-          } else {
-            attnLock(false);
-            await checkAttention(s, false, true);
-          }
+          attnLock(false);
+          await checkAttention(s, false, true);
         }
         const secs = ((Date.now() - attnSend.t0) / 1000).toFixed(1);
         const label = !r.cleared ? 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
@@ -4132,14 +4150,14 @@
         attnSendTick();
       }
     } else if (ev.type === 'attention') {
-      // A request appeared, changed or went away on the sweep: the row and an open sheet follow at once.
-      const s = lookupSession(id);
-      if (s) {
-        setAttention(s, !!ev.pending, ev.kind, ev.n, Date.now());
-        updateInbox();
-        renderDeck();
-        if (state.openSheetId === id) checkAttention(s, false);
+      // Even an old event can carry a final verdict for a different card.
+      if (Array.isArray(ev.resolved) && ev.resolved.length) {
+        for (const key of ev.resolved) resolvedCards.add(key);
+        updateInbox(true);
       }
+      const s = lookupSession(id);
+      if (noteAttention(id, ev)) renderDeck();
+      if (s && state.openSheetId === id) checkAttention(s, false);
     } else if (ev.type === 'attention-result') {
       // A walk that failed after the phone stopped waiting (the host kept going): say how far it got.
       if (id && state.openSheetId === id && ev.error && !attnSend.key) {
@@ -4152,8 +4170,6 @@
       if (id && state.openSheetId === id && ev.responded) {
         const s = state.sessions.get(id);
         if (s) {
-          // Keys sent is not an answer seen: only a cleared dialog, or the check below, resolves it.
-          if (ev.cleared) { setAttention(s, false, '', 0, Date.now()); updateInbox(); }
           checkAttention(s, false);
         }
       }
@@ -4605,35 +4621,22 @@
       if (document.visibilityState === 'visible') loadSessions(false);
     }, delay);
   }
-  // Stamp a list's rows with the earliest time they can describe. Counting back from the request,
-  // not the reply, keeps a slow reply from making them look newer. The deck cache keeps the stamp.
-  function stampList(list, headers, requestedAt) {
-    const at = DeckRecovery.listResponse(headers, requestedAt).at - DeckRecovery.listBuildMs(headers);
-    list.forEach((s) => { s.attentionAt = at; });
-    return list;
-  }
-  function mergeListRow(prev, fresh) {
-    const row = DeckThread.mergeSessionRow(prev, fresh);
-    if (prev && prev.attentionAt > fresh.attentionAt && prev.attentionAt <= Date.now()) {
-      setAttention(row, !!prev.needsAttention, prev.attentionKind, prev.attentionN, prev.attentionAt);
-    }
-    return row;
-  }
   // While a synced view filter hides rows, also fetch the unfiltered list so
   // inbox/toast/sheet lookups still see the hidden sessions. Skipped when
   // nothing is filtered (the main list is already complete).
   async function loadAllSessions() {
-    if (state.showAll || !(state.view && state.view.hidden > 0)) { state.allSessions.clear(); return; }
-    const generation = listGeneration, profile = CURRENT_PROFILE, requestedAt = Date.now();
+    if (state.showAll || !(state.view && state.view.hidden > 0)) { state.allSessions.clear(); return true; }
+    const generation = listGeneration, profile = CURRENT_PROFILE;
     try {
-      let headers;
-      const r = await api('GET', '/api/rc/sessions?all=1', undefined, false, undefined, res => { headers = res.headers; });
-      if (generation !== listGeneration || profile !== CURRENT_PROFILE) return;
+      const r = await api('GET', '/api/rc/sessions?all=1');
+      if (generation !== listGeneration || profile !== CURRENT_PROFILE) return false;
       const next = new Map();
-      stampList((r && r.sessions) || [], headers, requestedAt).forEach((s) => next.set(s.id, mergeListRow(state.allSessions.get(s.id), s)));
+      r.sessions.forEach(s => putRow(next, s));
       state.allSessions = next;
       updateInbox();
-    } catch (_) { /* keep the previous copy; the filtered list still loaded */ }
+      renderDeck();
+      return true;
+    } catch (_) { return false; } // keep the previous copy; the filtered list still loaded
   }
   async function loadSessions(initial, userInitiated = false) {
     let hiddenRows;
@@ -4641,14 +4644,13 @@
     const current = () => generation === listGeneration && profile === CURRENT_PROFILE && showAll === state.showAll;
     listFreshness.loading = true;
     renderConnection();
-    const requestedAt = Date.now();
     try {
-      let freshness, headers;
+      let freshness;
       const r = await api('GET', '/api/rc/sessions' + (showAll ? '?all=1' : ''), undefined, false, undefined,
-        res => { headers = res.headers; freshness = DeckRecovery.listResponse(headers); });
+        res => { freshness = DeckRecovery.listResponse(res.headers); });
       if (!current()) return;
       if (!r || !Array.isArray(r.sessions)) throw new Error('Invalid session-list response');
-      const list = stampList(r.sessions, headers, requestedAt);
+      const list = r.sessions;
       state.view = (r && r.view) || {};
       state.quota = (r && r.quota) || [];
       // Merge: keep ids stable so an open sheet isn't disrupted; replace fields
@@ -4656,8 +4658,7 @@
       const seen = new Set();
       list.forEach((s) => {
         seen.add(s.id);
-        const prev = state.sessions.get(s.id);
-        state.sessions.set(s.id, mergeListRow(prev, s));
+        putRow(state.sessions, s);
       });
       Array.from(state.sessions.keys()).forEach((id) => { if (!seen.has(id) && id !== state.openSheetId) state.sessions.delete(id); });
       Object.assign(listFreshness, freshness, { loading: false, error: freshness.serverStale ? listFreshness.error : '' });
@@ -4683,7 +4684,7 @@
     }
     renderDeck();
     if (initial) deepLinkFromURL();
-    if (userInitiated) await hiddenRows;
+    if (userInitiated) return hiddenRows; // only a complete list can rule out a missing session
   }
 
   function deepLinkFromURL() {
@@ -4743,6 +4744,7 @@
     clearTimeout(retryTimer); retryTimer = null; listRetryAttempt = 0;
     localStorage.setItem(PROFILE_KEY, name);
     if ($('#sheet')) closeSheet(); // the open session belongs to the old profile
+    attentionMarks.clear();
     state.sessions.clear();
     state.allSessions.clear();
     state.convos.clear();
@@ -4767,7 +4769,7 @@
     try {
       const c = JSON.parse(localStorage.getItem(DECK_CACHE_KEY) || 'null');
       if (!c || !Array.isArray(c.sessions) || (c.profile || '') !== (CURRENT_PROFILE || '')) return false;
-      c.sessions.forEach((s) => state.sessions.set(s.id, s));
+      c.sessions.forEach(({ attentionAt, ...row }) => putRow(state.sessions, row));
       state.view = c.view || {};
       listFreshness.at = Number.isFinite(c.at) && c.at > 0 && c.at <= Date.now() ? c.at : 0;
       listFreshness.cached = true;

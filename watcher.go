@@ -26,9 +26,7 @@ type sessWatch struct {
 	replyHash     uint64          // hash of the last-seen reply content
 	changedAt     time.Time       // when replyHash last changed
 	notifiedHash  uint64          // hash we last pushed for (dedupe)
-	permNotified  bool            // a permission push is outstanding for the current dialog
 	stallNotified bool            // a stall push is outstanding for the current frozen run
-	attentionID   string          // pending approval/question already pushed
 	sentSeen      map[string]bool // SendUserFile cards already seen (sentfile.go); nil = not baselined
 	sentPath      string          // the transcript sentSeen was baselined on
 }
@@ -95,6 +93,7 @@ func (s *server) runWatcher(ctx context.Context) {
 func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify bool) {
 	sctx, cancel := context.WithTimeout(ctx, watchInterval-time.Second)
 	defer cancel()
+	tick, startObs := s.attn.beginSweep()
 	sessions, err := s.listSessions(sctx)
 	if err != nil {
 		return
@@ -103,7 +102,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 	// are never captured (tmuxbudget.go). Then the sessions longest without a
 	// refresh go first, so a tick that runs out of tmux budget starves nobody.
 	sessions = append([]sessionInfo(nil), sessions...) // the list may be a shared cached slice
-	s.refreshLive(sctx, sessions)
+	live := s.refreshLive(sctx, sessions)
 	s.tmux.order(sessions)
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -118,16 +117,36 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			// Single capture-pane for this session, shared by activity caching and
-			// (best-effort) permission/stall detection. paneFor (tmux-direct) —
-			// the sweep already holds the resolved session.
-			pctx, pc := context.WithTimeout(sctx, 5*time.Second)
-			pane, paneErr := s.paneFor(pctx, se)
-			pc()
+			a := s.attn.session(se.ID)
+			if !a.tryLock() {
+				return // never queue a background sweep behind an operator
+			}
+			// The shared list-panes predates our gate. A newer probe vetoes its absence.
+			prev, _ := s.attn.get(se.ID)
+			dead := prev.Obs <= startObs && a.deadSession(se, tick, live[se.TmuxSocket])
+			pane, paneErr := s.paneFor(sctx, se)
 			if errors.Is(paneErr, errTmuxThrottled) {
-				return // over the tmux budget this tick: keep the cached state, first in line next tick
+				s.commitAttention(se.ID, a, attentionInfo{Unavailable: true})
+				a.unlock()
+				return
 			}
 			snap, st, snapErr := s.observeAndApply(sctx, se, pane, paneErr == nil, legacySweep)
+			info := snap.Attention
+			if dead && !info.Pending {
+				info = attentionInfo{}
+			} else if snapErr != nil || snap.DegradedReason != "" || sctx.Err() != nil {
+				info = attentionInfo{Unavailable: true}
+			}
+			info = s.commitAttention(se.ID, a, info)
+			var p pushPayload
+			var n notification
+			if notify && !info.Unavailable && a.takeUnnotified(info) {
+				p, n = s.recordAttention(se, info)
+			}
+			a.unlock()
+			if n.ID != "" {
+				s.push.deliver(p, n)
+			}
 			if snapErr != nil || snap.DegradedReason != "" {
 				return
 			}
@@ -159,14 +178,6 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			} else {
 				s.watchSnapshotReply(se, sw, isNew, snap)
 			}
-			if se.Tool == "claude" && paneErr == nil {
-				s.watchPermissionPane(se, sw, isNew, pane)
-			}
-			// Claude approvals push through watchPermissionPane; only its question
-			// menus come through here (else a permission dialog would push twice).
-			if snapshotHarness(se.Tool) || (se.Tool == "claude" && snap.Attention.Kind == "question") {
-				s.watchAttention(se, sw, isNew, snap.Attention)
-			}
 			s.watchStall(se, sw, isNew, st)
 		}(se)
 	}
@@ -191,7 +202,7 @@ func (s *server) watchSnapshotReply(se sessionInfo, sw *sessWatch, isNew bool, s
 }
 
 // pushDenyPrefixes are the session-title prefixes that must never trigger an
-// attention push (watchAttention). "zz-" marks local scratch/test sessions;
+// attention push (recordAttention). "zz-" marks local scratch/test sessions;
 // extra test-group prefixes come from DECK_REMOTE_PUSH_DENY_PREFIXES
 // (comma-separated, matched literally against the title).
 func pushDenyPrefixes() []string {
@@ -217,12 +228,9 @@ func pushDenylisted(title string) bool {
 	return false
 }
 
-func (s *server) watchAttention(se sessionInfo, sw *sessWatch, isNew bool, info attentionInfo) {
-	notify := stepAttentionNotification(sw, isNew, info)
-	// The latch is stepped even for denylisted sessions so an attention that is
-	// pending while a test session is denied can't fire if it is renamed later.
-	if !notify || pushDenylisted(se.Title) {
-		return
+func (s *server) recordAttention(se sessionInfo, info attentionInfo) (pushPayload, notification) {
+	if pushDenylisted(se.Title) || !s.push.allow(info.Kind) {
+		return pushPayload{}, notification{}
 	}
 	body := "Permission requested — tap to review"
 	kind := "approval"
@@ -235,22 +243,8 @@ func (s *server) watchAttention(se sessionInfo, sw *sessWatch, isNew bool, info 
 			}
 		}
 	}
-	s.push.send(pushPayload{Title: se.Title, Body: body, SessionID: se.ID, Kind: kind})
-}
-
-func stepAttentionNotification(sw *sessWatch, isNew bool, info attentionInfo) bool {
-	if !info.Pending {
-		sw.attentionID = ""
-		return false
-	}
-	if sw.attentionID == info.ID {
-		return false
-	}
-	sw.attentionID = info.ID
-	if isNew {
-		return false
-	}
-	return true
+	p := pushPayload{Title: se.Title, Body: body, SessionID: se.ID, Kind: kind, prompt: info}
+	return p, s.push.record(p)
 }
 
 func (s *server) watchReply(ctx context.Context, se sessionInfo, sw *sessWatch, isNew bool) {
@@ -287,27 +281,6 @@ func (s *server) watchReply(ctx context.Context, se sessionInfo, sw *sessWatch, 
 			SessionID: se.ID,
 			Kind:      "reply",
 		})
-	}
-}
-
-// watchPermissionPane runs permission detection off an already-captured pane
-// (the sweep captures once and shares it with activity caching).
-func (s *server) watchPermissionPane(se sessionInfo, sw *sessWatch, isNew bool, pane string) {
-	if isClaudePermissionPrompt(pane) {
-		if !sw.permNotified {
-			sw.permNotified = true
-			if !isNew { // don't fire for a dialog that was already up when we started
-				log.Printf("watcher: permission dialog session=%s", se.ID)
-				s.push.send(pushPayload{
-					Title:     se.Title,
-					Body:      "Permission requested — tap to review",
-					SessionID: se.ID,
-					Kind:      "approval",
-				})
-			}
-		}
-	} else {
-		sw.permNotified = false
 	}
 }
 

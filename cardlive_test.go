@@ -173,13 +173,13 @@ func TestAttentionEventOnlyOnChange(t *testing.T) {
 	ch := s.hub.subscribe()
 	defer s.hub.unsubscribe(ch)
 	q := attentionInfo{Pending: true, Kind: "question", ID: "a", Questions: make([]attentionQuestion, 2)}
-	s.noteAttention("s1", q)
-	s.noteAttention("s1", q)                  // same request: silent
-	q.Actions = []string{"submit", "dismiss"} // review of the same request must refresh the card
-	s.noteAttention("s1", q)
-	s.noteAttention("s1", q)
-	s.noteAttention("s1", attentionInfo{})
-	s.noteAttention("s1", attentionInfo{}) // still none: silent
+	s.commitAttention("s1", s.attn.session("s1"), q)
+	s.commitAttention("s1", s.attn.session("s1"), q) // same request: silent
+	q.Actions = []string{"submit", "dismiss"}        // review of the same request must refresh the card
+	s.commitAttention("s1", s.attn.session("s1"), q)
+	s.commitAttention("s1", s.attn.session("s1"), q)
+	s.commitAttention("s1", s.attn.session("s1"), attentionInfo{})
+	s.commitAttention("s1", s.attn.session("s1"), attentionInfo{}) // still none: silent
 	var got []string
 	for len(ch) > 0 {
 		got = append(got, string(<-ch))

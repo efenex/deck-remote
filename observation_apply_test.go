@@ -96,7 +96,7 @@ func TestOpencodeObservedBindingStored(t *testing.T) {
 func TestDegradedSweepKeepsAttention(t *testing.T) {
 	s, se, _ := observationFixture(t, "codex")
 	s.pulse = nil
-	s.attn.swap(se.ID, attentionInfo{Pending: true, Kind: "approval", ID: "seeded"})
+	s.commitAttention(se.ID, s.attn.session(se.ID), attentionInfo{Pending: true, Kind: "approval", ID: "seeded"})
 	var mu sync.Mutex
 	var events []map[string]any
 	s.hub.tap = func(e any) {

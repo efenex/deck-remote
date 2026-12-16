@@ -221,10 +221,12 @@ func TestPromptSlowSweepVsFastProbe(t *testing.T) {
 }
 
 func TestPromptUnreadableKeepsPending(t *testing.T) {
-	for _, kind := range []string{"claude", "blank", "throttled", "codex", "opencode", "unparsedMenu"} {
+	for _, kind := range []string{"claude", "blank", "throttled", "codex", "codexIdle", "opencode", "unparsedMenu"} {
 		t.Run(kind, func(t *testing.T) {
 			tool := "claude"
-			if kind == "codex" || kind == "opencode" {
+			if kind == "codexIdle" {
+				tool = "codex"
+			} else if kind == "codex" || kind == "opencode" {
 				tool = kind
 			}
 			r := newPromptRig(t, tool)
@@ -234,7 +236,7 @@ func TestPromptUnreadableKeepsPending(t *testing.T) {
 			}
 			r.sweep()
 			pane := claudeDialog
-			if kind == "codex" {
+			if tool == "codex" {
 				pane = mustRead(t, obsDir+"codex.txt")
 			}
 			r.show(pane)
@@ -250,7 +252,11 @@ func TestPromptUnreadableKeepsPending(t *testing.T) {
 			case "throttled":
 				r.s.tmux.until = time.Now().Add(time.Minute)
 			case "unparsedMenu":
-				r.write("pane", mustRead(t, "testdata/claude/askq-tabbed-pane.txt"))
+				menu := strings.ReplaceAll(mustRead(t, "testdata/claude/askq-tabbed-pane.txt"), "❯", " ")
+				if _, parsed := parseAskPane(menu); !parsed || isClaudeQuestionMenu(menu) {
+					t.Fatal("want parsed but undockable menu")
+				}
+				r.write("pane", menu)
 			case "opencode":
 				orig := r.s.oc.http.Transport.(fixtureTransport)
 				r.s.oc.http.Transport = fixtureTransport{http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -385,10 +391,8 @@ func TestPromptRestart(t *testing.T) {
 				r.s.push = pm
 				r.s.attn = newAttentionCache()
 				r.seen = map[string]*sessWatch{}
-				if b, ok := any(r.s).(interface{ initAttention(string, time.Time) error }); ok {
-					if err := b.initAttention(r.se.Path, now); err != nil {
-						t.Fatal(err)
-					}
+				if err := r.s.initAttention(r.se.Path, now); err != nil {
+					t.Fatal(err)
 				}
 			}
 			boot()
@@ -447,5 +451,71 @@ func TestPromptTranscriptAskSurvivesPermission(t *testing.T) {
 	ns := r.cards()
 	if len(ns) != 2 || ns[1].Kind != "question" || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs == 0 {
 		t.Fatalf("lost or repaged ask %+v", ns)
+	}
+}
+
+func TestPromptLockTimeout(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	r.show(claudeDialog)
+	a := r.s.attn.session(r.se.ID)
+	a.tryLock()
+	defer a.unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	got := r.s.probeAttention(ctx, r.se)
+	if !got.Unavailable || got.Obs != 0 || !r.row().NeedsAttention || r.cards()[0].ResolvedObs != 0 {
+		t.Fatal("timeout retired a prompt")
+	}
+}
+
+func TestPromptBlockRollover(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	now := time.Now()
+	if err := r.s.initAttention(r.se.Path, now); err != nil {
+		t.Fatal(err)
+	}
+	r.s.attn.obs |= (1 << obsBits) - 1
+	last := r.s.attn.obs
+	after := r.probe()
+	r.s.attn = newAttentionCache()
+	if err := r.s.initAttention(r.se.Path, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	restart := r.probe()
+	if after.Obs != last+1 || restart.Obs <= after.Obs {
+		t.Fatalf("obs %d -> %d -> %d", last, after.Obs, restart.Obs)
+	}
+}
+
+func TestPromptEventResolvesOnce(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	r.show(claudeDialog)
+	ns := r.cards()
+	if len(ns) != 1 {
+		t.Fatalf("want one card, got %d", len(ns))
+	}
+	events := r.s.hub.subscribe()
+	defer r.s.hub.unsubscribe(events)
+	r.write("pane", idlePrompt)
+	p := r.probe()
+	r.probe()
+	r.sweep()
+	var ev struct {
+		Type     string
+		Obs      int64
+		Resolved []string
+	}
+	if len(events) != 1 || json.Unmarshal(<-events, &ev) != nil || ev.Type != "attention" || ev.Obs != p.Obs || len(ev.Resolved) != 1 || ev.Resolved[0] != ns[0].ID {
+		t.Fatalf("verdict event %+v", ev)
+	}
+	r.show(claudeDialog)
+	pm, err := newPushManager(r.se.Path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pm.notifs[0].ResolvedObs != p.Obs {
+		t.Fatal("verdict not final on disk")
 	}
 }

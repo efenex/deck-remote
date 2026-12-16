@@ -23,12 +23,17 @@ const (
 )
 
 type notification struct {
-	ID        string `json:"id"`
-	At        int64  `json:"at"` // unix milliseconds
-	Kind      string `json:"kind"`
-	SessionID string `json:"sessionId,omitempty"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
+	PromptID    string `json:"promptId,omitempty"`
+	AttentionID string `json:"attentionId,omitempty"`
+	Obs         int64  `json:"obs,omitempty"`
+	ResolvedObs int64  `json:"resolvedObs,omitempty"`
+	Unanchored  bool   `json:"unanchored,omitempty"`
+	ID          string `json:"id"`
+	At          int64  `json:"at"` // unix milliseconds
+	Kind        string `json:"kind"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
 	// File is set on kind "file": the SendUserFile card (sentfile.go).
 	File *sentCard `json:"file,omitempty"`
 }
@@ -58,8 +63,8 @@ func (pm *pushManager) saveNotifsLocked() {
 	}
 }
 
-// record appends p to the inbox, trims it to notifKeep, persists it and
-// notifies the live hook (SSE). IDs are base-36 nanoseconds: unique, and they
+// record appends p to the inbox, trims it to notifKeep, persists it before
+// any live delivery. IDs are base-36 nanoseconds: unique, and they
 // sort in arrival order.
 func (pm *pushManager) record(p pushPayload) notification {
 	body := []rune(strings.TrimSpace(p.Body))
@@ -68,6 +73,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 	}
 	now := time.Now()
 	n := notification{
+		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored,
 		ID:        strconv.FormatInt(now.UnixNano(), 36),
 		At:        now.UnixMilli(),
 		Kind:      p.Kind,
@@ -82,11 +88,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 		pm.notifs = append([]notification(nil), pm.notifs[over:]...)
 	}
 	pm.saveNotifsLocked()
-	hook := pm.onNotify
 	pm.mu.Unlock()
-	if hook != nil {
-		hook(n)
-	}
 	return n
 }
 
@@ -122,4 +124,37 @@ func (s *server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		list = s.push.listNotifs(limit, r.URL.Query().Get("before"))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
+}
+
+// resolve is monotone. A card from an older binary or an external push
+// cannot be tied to a run: only a later, definitive empty set retires it.
+func (pm *pushManager) resolve(id string, obs int64, runs map[string]promptRun) []string {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	var ids []string
+	for i := range pm.notifs {
+		n := &pm.notifs[i]
+		if n.SessionID != id || n.ResolvedObs != 0 || n.Obs >= obs || (n.Kind != "question" && n.Kind != "approval") {
+			continue
+		}
+		if n.PromptID == "" && len(runs) != 0 {
+			continue
+		}
+		pending := false
+		for _, run := range runs {
+			if run.id == n.PromptID {
+				pending = true
+				break
+			}
+		}
+		if pending {
+			continue
+		}
+		n.ResolvedObs = obs
+		ids = append(ids, n.ID)
+	}
+	if len(ids) > 0 {
+		pm.saveNotifsLocked()
+	}
+	return ids
 }
