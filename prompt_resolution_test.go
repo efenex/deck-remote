@@ -519,3 +519,165 @@ func TestPromptEventResolvesOnce(t *testing.T) {
 		t.Fatal("verdict not final on disk")
 	}
 }
+
+// Nobody answers: the same dialog is only drawn again, with another cursor,
+// width or half-entered answer. The card and the run must stay as they are.
+func TestPromptRedrawKeepsRun(t *testing.T) {
+	menu := func(name string) string { return mustRead(t, "testdata/claude/"+name+".txt") }
+	swap := func(s string, pairs ...string) string {
+		for i := 0; i < len(pairs); i += 2 {
+			if !strings.Contains(s, pairs[i]) {
+				t.Fatalf("fixture lacks %q", pairs[i])
+			}
+			s = strings.Replace(s, pairs[i], pairs[i+1], 1)
+		}
+		return s
+	}
+	bash := dialogWithCommand("echo one two three four")
+	edit := strings.Repeat("─", 120) + "\n Edit file\n x.go\n Do you want to make this edit to x.go?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n"
+	codex := mustRead(t, obsDir+"codex.txt")
+	single := menu("askq-single-pane")
+	for _, c := range []struct{ name, tool, before, after string }{
+		{"approvalCursor", "claude", bash, swap(bash, " ❯ 1.", "   1.", "   2.", " ❯ 2.")},
+		{"approvalCursorAndFooter", "claude", bash, swap(bash, " ❯ 1.", "   1.", "   2.", " ❯ 2.", " · Tab to amend", "")},
+		{"approvalAmending", "claude", bash, swap(bash, "1. Yes", "1. Yes, and run 1. the tests")},
+		{"approvalRewrapped", "claude", bash, swap(bash, "two three", "two\n   three")},
+		{"approvalRuleWidth", "claude", edit, swap(edit, strings.Repeat("─", 120), strings.Repeat("─", 60))},
+		{"codexCursor", "codex", codex, swap(codex, "› 1.", "  1.", "  2.", "› 2.")},
+		{"codexRewrapped", "codex", codex, swap(codex, "deploy staging", "deploy\n    staging")},
+		{"questionTyping", "claude", single, swap(single, "❯ 1. One", "  1. One", "  4. Type something.", "❯ 4. 5. my own words")},
+		{"questionRewrapped", "claude", single, swap(single, "Pick one?", "Pick\none?", "First option", "First\n     option")},
+		{"questionToggled", "claude", menu("askq-multi-empty"), menu("askq-multi-toggled")},
+		{"questionNextPage", "claude", menu("askq-multi-toggled"), menu("askq-multi-right")},
+		{"questionReview", "claude", menu("askq-multi-toggled"), menu("askq-multi-review")},
+	} {
+		for _, mode := range []string{"sweep", "probeFirst", "pushesOff", "restart"} {
+			t.Run(c.name+"/"+mode, func(t *testing.T) {
+				r := newPromptRig(t, c.tool)
+				r.sweep()
+				pushes := 0
+				r.s.push.onNotify = func(n notification) {
+					if n.Kind == "approval" || n.Kind == "question" {
+						pushes++
+					}
+				}
+				r.show(c.before)
+				a := r.probe()
+				if !a.Pending || len(r.cards()) != 1 {
+					t.Fatalf("fixture not pending: %+v", a)
+				}
+				r.write("pane", c.after)
+				switch mode {
+				case "probeFirst": // the phone refreshes before the next sweep
+					r.probe()
+					if ns := r.cards(); len(ns) != 1 || ns[0].ResolvedObs != 0 {
+						t.Errorf("refresh resolved a pending prompt: %+v", ns)
+					}
+				case "pushesOff": // then no second card would ever replace the first
+					r.s.push.prefs.Approve = false
+					r.sweep()
+					r.s.push.prefs.Approve = true
+				case "restart":
+					r.s.attn = newAttentionCache()
+					if err := r.s.initAttention(r.se.Path, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.sweep()
+				b := r.probe()
+				ns := r.cards()
+				if !b.Pending || len(ns) != 1 || ns[0].ResolvedObs != 0 || pushes != 1 || a.PromptID == "" || b.PromptID != a.PromptID {
+					t.Errorf("redraw ended the run: %d pushes, %+v -> %+v, cards %+v", pushes, a, b, ns)
+				}
+				r.show(idlePrompt)
+				if ns := r.cards(); ns[len(ns)-1].ResolvedObs == 0 {
+					t.Error("answered prompt stayed pending")
+				}
+			})
+		}
+	}
+}
+
+// The transcript names the question. Losing or finding it mid-prompt is not
+// an answer, but another tool_use ID is another question, whatever it looks like.
+func TestPromptAskTranscriptComesAndGoes(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	path := filepath.Join(claudeConfigDir(), "projects", convertToClaudeDirName(r.se.Path), "cid.jsonl")
+	idle, ask := mustRead(t, path), mustRead(t, "testdata/claude/askq-pending.jsonl")
+	menu := mustRead(t, "testdata/claude/askq-tabbed-pane.txt")
+	r.show(menu)
+	fallback := r.probe()
+	mustWrite(t, path, ask)
+	r.sweep()
+	exact := r.probe()
+	mustWrite(t, path, idle)
+	r.sweep()
+	ns := r.cards()
+	if fallback.ID == exact.ID || !strings.HasPrefix(exact.ID, "claude-askq-") {
+		t.Fatalf("fixture must change the ID: %q %q", fallback.ID, exact.ID)
+	}
+	if len(ns) != 1 || ns[0].ResolvedObs != 0 || r.probe().PromptID != fallback.PromptID {
+		t.Fatalf("transcript change ended the run: %+v", ns)
+	}
+	mustWrite(t, path, ask)
+	r.sweep()
+	mustWrite(t, path, strings.ReplaceAll(ask, strings.TrimPrefix(exact.ID, "claude-askq-"), "toolu_another"))
+	r.sweep()
+	if ns = r.cards(); len(ns) != 2 || ns[0].ResolvedObs != 0 || ns[1].ResolvedObs == 0 {
+		t.Fatalf("second question shares the first card: %+v", ns)
+	}
+}
+
+func TestPromptCorruptBlockStillBoots(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty": "", "zeroed": "\x00\x00\x00\x00", "partial": "17654x", "outOfRange": "99999999999", "negative": "-5",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			now := time.Now()
+			if err := r.s.initAttention(r.se.Path, now); err != nil {
+				t.Fatal(err)
+			}
+			r.sweep()
+			r.show(claudeDialog)
+			before := r.probe()
+			block := filepath.Join(r.se.Path, "deck-remote-attention-block")
+			mustWrite(t, block, body)
+			r.s.attn = newAttentionCache()
+			// The clock also stepped back, so only the cards still know the old counter.
+			if err := r.s.initAttention(r.se.Path, now.Add(-time.Hour)); err != nil {
+				t.Fatalf("server does not boot: %v", err)
+			}
+			if row := r.row(); !row.NeedsAttention || row.AttentionState != "unknown" || r.cards()[0].ResolvedObs != 0 {
+				t.Errorf("prompt lost at boot: %+v", row)
+			}
+			after := r.probe()
+			if after.Obs <= before.Obs || after.PromptID != before.PromptID {
+				t.Errorf("%+v -> %+v", before, after)
+			}
+			r.show(idlePrompt)
+			if r.cards()[0].ResolvedObs == 0 {
+				t.Error("answered prompt stayed pending")
+			}
+			r.s.attn = newAttentionCache()
+			if err := r.s.initAttention(r.se.Path, now); err != nil || mustRead(t, block) == body {
+				t.Errorf("block not repaired: %v", err)
+			}
+		})
+	}
+}
+
+func TestPromptUnsupportedHarnessIsUnknown(t *testing.T) {
+	for _, tool := range []string{"shell", "gemini"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			r.s.lists.m[r.s.cfg.profile].sessions[0].Tool = tool
+			r.s.push.record(pushPayload{SessionID: r.se.ID, Kind: "approval"})
+			p := r.probe()
+			if !p.Unavailable || p.Pending || p.Obs != 0 || r.cards()[0].ResolvedObs != 0 || r.row().AttentionState != "unknown" {
+				t.Fatalf("unread pane answered: %+v %+v", p, r.cards())
+			}
+		})
+	}
+}
