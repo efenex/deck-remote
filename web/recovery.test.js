@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { listFeedback, listResponse, listIsStale, updateWorker } = require('./recovery.js');
+const { listFeedback, listResponse, listBuildMs, listIsStale, updateWorker } = require('./recovery.js');
 
 test('list age and failure are independent of healthy generic contact', () => {
   const now = Date.now();
@@ -84,4 +84,13 @@ test('Live is not claimed over a list older than 90 s while visible', () => {
   assert.equal(listIsStale({ at: 0 }, true, now), true);
   assert.equal(listIsStale({ at: now, cached: true }, true, now), true);
   assert.equal(listIsStale({ at: now, error: 'x' }, true, now), true);
+});
+
+test('listBuildMs reads the whole build from Server-Timing, and is 0 without one', () => {
+  const ms = value => listBuildMs(new Headers(value ? { 'Server-Timing': value } : {}));
+  assert.equal(ms('list;dur=700, snapshots;dur=4100, view;dur=12, build;dur=4830'), 4830);
+  assert.equal(ms('build;dur=1'), 1);
+  assert.equal(ms('rebuild;dur=9'), 0);
+  assert.equal(ms(''), 0);
+  assert.equal(listBuildMs(undefined), 0);
 });

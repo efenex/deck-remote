@@ -161,7 +161,7 @@ function refreshEnv(serverState, postError) {
       if (method === 'POST') { posts.push(body); if (postError) throw postError; return { responded: true }; }
       return { pending: true, kind: 'question', id: 'ask1', menuState: serverState, questions: [question()] };
     },
-    renderDeck() {}, updateInbox() {}, syncComposerLock() {}, toast() {}, renderConvo() {}, ensureConvo: () => [],
+    renderDeck() {}, setAttention() {}, updateInbox() {}, syncComposerLock() {}, toast() {}, renderConvo() {}, ensureConvo: () => [],
     renderQuestionPanel() { throw new Error('kept card must not be re-rendered'); }, renderApprovePanel() {},
     attnLock() {}, attnSendTick() {}, setInterval: () => 1, clearInterval() {}, Date,
     DeckThread: require('./thread.js'), DeckNetwork: require('./network.js'),

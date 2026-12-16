@@ -35,6 +35,12 @@
       cached: stale, serverStale: stale };
   }
 
+  // The list's age counts from the end of its build, but its rows were read while the build ran.
+  function listBuildMs(headers) {
+    const m = /(?:^|,)\s*build;dur=(\d+)/.exec((headers && headers.get('Server-Timing')) || '');
+    return m ? Number(m[1]) : 0;
+  }
+
   // update() resolves once the update check finishes, not once installation/activation does.
   // Keep Resync bounded if an update is stalled; do not reload into the old controller.
   async function updateWorker(reg, timeout = 12000) {
@@ -64,7 +70,7 @@
     } finally { finished = true; clearTimeout(timer); cleanup(); }
   }
 
-  const api = { listFeedback, listResponse, listIsStale, updateWorker };
+  const api = { listFeedback, listResponse, listBuildMs, listIsStale, updateWorker };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRecovery = api;
 })(typeof window !== 'undefined' ? window : globalThis);

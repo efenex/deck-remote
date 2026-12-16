@@ -1689,16 +1689,26 @@
     renderInboxBadge();
   }
   function isInboxPrompt(n) { return n.kind === 'approval' || n.kind === 'question'; }
+  // Every attention read carries the earliest time it can describe (s.attentionAt), so a slow
+  // reply or an older list never replaces newer state. A failed read records nothing.
+  function setAttention(s, pending, kind, n, at) {
+    if (s.attentionAt > at && s.attentionAt <= Date.now()) return;
+    s.needsAttention = pending;
+    s.attentionKind = pending ? kind || '' : '';
+    s.attentionN = pending ? n || 0 : 0;
+    s.attentionAt = at;
+  }
   // Notifications arrive newest first. Only the latest matching prompt can be live
-  // for a session. Unknown sessions aren't evidence of an answer.
+  // for a session. Neither an unknown session nor a read older than the prompt is
+  // evidence of an answer.
   function updateInbox(itemsChanged = false) {
     const pending = new Set();
     let changed = itemsChanged;
     for (const n of inbox.items) {
       if (!isInboxPrompt(n)) continue;
       const s = n.sessionId && lookupSession(n.sessionId);
-      const handled = !!s && (!s.needsAttention || pending.has(s.id) ||
-        (!!s.attentionKind && s.attentionKind !== n.kind));
+      const handled = !!s && (pending.has(s.id) || (s.attentionAt >= n.at &&
+        (!s.needsAttention || (!!s.attentionKind && s.attentionKind !== n.kind))));
       if (s && !handled) pending.add(s.id);
       if (n.handled !== handled) { n.handled = handled; changed = true; }
     }
@@ -1723,18 +1733,15 @@
     for (const n of inbox.items) {
       if (!isInboxPrompt(n)) continue;
       const s = lookupSession(n.sessionId);
-      if (s && (s.needsAttention || n.at > listFreshness.at)) pending.add(s);
+      if (s && (s.needsAttention || !(s.attentionAt >= n.at))) pending.add(s.id);
     }
     if (!pending.size) return;
-    const checks = await Promise.allSettled(Array.from(pending, async s => {
-      const { needsAttention, attentionKind } = s;
-      const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(s.id));
-      // A newer list or attention event wins over an in-flight check.
-      if (lookupSession(s.id) !== s || s.needsAttention !== needsAttention || s.attentionKind !== attentionKind) return;
+    const checks = await Promise.allSettled(Array.from(pending, async id => {
+      const at = Date.now();
+      const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(id));
       if (r?.unavailable || typeof r?.pending !== 'boolean') throw new Error('Could not verify a pending prompt.');
-      s.needsAttention = r.pending;
-      s.attentionKind = r.kind || '';
-      s.attentionN = (r.questions || []).length;
+      const s = lookupSession(id); // a list may have replaced the row meanwhile
+      if (s) setAttention(s, r.pending, r.kind, (r.questions || []).length, at);
     }));
     renderDeck();
     updateInbox();
@@ -3560,13 +3567,12 @@
     const read = mount.attnRead = (mount.attnRead || 0) + 1;
     const current = () => $('#approveMount') === mount && state.openSheetId === s.id && mount.attnRead === read;
     if (btn) { btn.classList.add('busy'); btn.disabled = true; }
+    const at = Date.now();
     try {
       const r = await api('GET', '/api/rc/attention?id=' + encodeURIComponent(s.id));
       if (!current()) return;
       if (r && r.pending) {
-        s.needsAttention = true;
-        s.attentionKind = r.kind;
-        s.attentionN = (r.questions || []).length;
+        setAttention(s, true, r.kind, (r.questions || []).length, at);
         updateInbox();
         // The same request is already docked: keep the form (a half-filled answer, a send in progress).
         // An explicit check or a refused send takes the pane's current menu snapshot, so a stale-card
@@ -3589,7 +3595,7 @@
         if (!mount.querySelector('.approve-card')) mount.innerHTML = '';
         if (userInitiated) mount.appendChild(approveNote('Couldn\'t verify this session\'s live attention state.'));
       } else {
-        s.needsAttention = false;
+        setAttention(s, false, '', 0, at);
         updateInbox();
         mount.innerHTML = '';
         if (userInitiated) mount.appendChild(approveNote('No pending approval or question.'));
@@ -3889,6 +3895,7 @@
     clearInterval(attnSend.timer);
     attnSend.timer = setInterval(attnSendTick, 500);
     attnSendTick();
+    const at = Date.now();
     try {
       const r = await api('POST', '/api/rc/attention/respond', {
         sessionId: s.id, profile: CURRENT_PROFILE, attentionId: info.id, menuState: info.menuState, action, answers: answers || [],
@@ -3896,7 +3903,7 @@
       if (r && r.responded) {
         if (current()) {
           if (r.cleared) {
-            s.needsAttention = false;
+            setAttention(s, false, '', 0, at);
             updateInbox();
             $('#approveMount').innerHTML = '';
             syncComposerLock();
@@ -4128,9 +4135,7 @@
       // A request appeared, changed or went away on the sweep: the row and an open sheet follow at once.
       const s = lookupSession(id);
       if (s) {
-        s.needsAttention = !!ev.pending;
-        s.attentionKind = ev.pending ? ev.kind : '';
-        s.attentionN = ev.pending ? (ev.n || 0) : 0;
+        setAttention(s, !!ev.pending, ev.kind, ev.n, Date.now());
         updateInbox();
         renderDeck();
         if (state.openSheetId === id) checkAttention(s, false);
@@ -4146,7 +4151,11 @@
       }
       if (id && state.openSheetId === id && ev.responded) {
         const s = state.sessions.get(id);
-        if (s) { s.needsAttention = false; checkAttention(s, false); }
+        if (s) {
+          // Keys sent is not an answer seen: only a cleared dialog, or the check below, resolves it.
+          if (ev.cleared) { setAttention(s, false, '', 0, Date.now()); updateInbox(); }
+          checkAttention(s, false);
+        }
       }
     }
   }
@@ -4596,17 +4605,32 @@
       if (document.visibilityState === 'visible') loadSessions(false);
     }, delay);
   }
+  // Stamp a list's rows with the earliest time they can describe. Counting back from the request,
+  // not the reply, keeps a slow reply from making them look newer. The deck cache keeps the stamp.
+  function stampList(list, headers, requestedAt) {
+    const at = DeckRecovery.listResponse(headers, requestedAt).at - DeckRecovery.listBuildMs(headers);
+    list.forEach((s) => { s.attentionAt = at; });
+    return list;
+  }
+  function mergeListRow(prev, fresh) {
+    const row = DeckThread.mergeSessionRow(prev, fresh);
+    if (prev && prev.attentionAt > fresh.attentionAt && prev.attentionAt <= Date.now()) {
+      setAttention(row, !!prev.needsAttention, prev.attentionKind, prev.attentionN, prev.attentionAt);
+    }
+    return row;
+  }
   // While a synced view filter hides rows, also fetch the unfiltered list so
   // inbox/toast/sheet lookups still see the hidden sessions. Skipped when
   // nothing is filtered (the main list is already complete).
   async function loadAllSessions() {
     if (state.showAll || !(state.view && state.view.hidden > 0)) { state.allSessions.clear(); return; }
-    const generation = listGeneration, profile = CURRENT_PROFILE;
+    const generation = listGeneration, profile = CURRENT_PROFILE, requestedAt = Date.now();
     try {
-      const r = await api('GET', '/api/rc/sessions?all=1');
+      let headers;
+      const r = await api('GET', '/api/rc/sessions?all=1', undefined, false, undefined, res => { headers = res.headers; });
       if (generation !== listGeneration || profile !== CURRENT_PROFILE) return;
       const next = new Map();
-      ((r && r.sessions) || []).forEach((s) => next.set(s.id, DeckThread.mergeSessionRow(state.allSessions.get(s.id), s)));
+      stampList((r && r.sessions) || [], headers, requestedAt).forEach((s) => next.set(s.id, mergeListRow(state.allSessions.get(s.id), s)));
       state.allSessions = next;
       updateInbox();
     } catch (_) { /* keep the previous copy; the filtered list still loaded */ }
@@ -4617,13 +4641,14 @@
     const current = () => generation === listGeneration && profile === CURRENT_PROFILE && showAll === state.showAll;
     listFreshness.loading = true;
     renderConnection();
+    const requestedAt = Date.now();
     try {
-      let freshness;
+      let freshness, headers;
       const r = await api('GET', '/api/rc/sessions' + (showAll ? '?all=1' : ''), undefined, false, undefined,
-        res => { freshness = DeckRecovery.listResponse(res.headers); });
+        res => { headers = res.headers; freshness = DeckRecovery.listResponse(headers); });
       if (!current()) return;
       if (!r || !Array.isArray(r.sessions)) throw new Error('Invalid session-list response');
-      const list = r.sessions;
+      const list = stampList(r.sessions, headers, requestedAt);
       state.view = (r && r.view) || {};
       state.quota = (r && r.quota) || [];
       // Merge: keep ids stable so an open sheet isn't disrupted; replace fields
@@ -4632,7 +4657,7 @@
       list.forEach((s) => {
         seen.add(s.id);
         const prev = state.sessions.get(s.id);
-        state.sessions.set(s.id, DeckThread.mergeSessionRow(prev, s));
+        state.sessions.set(s.id, mergeListRow(prev, s));
       });
       Array.from(state.sessions.keys()).forEach((id) => { if (!seen.has(id) && id !== state.openSheetId) state.sessions.delete(id); });
       Object.assign(listFreshness, freshness, { loading: false, error: freshness.serverStale ? listFreshness.error : '' });

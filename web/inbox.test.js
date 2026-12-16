@@ -631,6 +631,14 @@ function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt } = {}) 
   return {
     server, note, settle,
     event: ev => sources.at(-1).onmessage({ data: JSON.stringify(ev) }),
+    // From another tab: leaving the Inbox marks it read.
+    openSheet() {
+      env.els.get('#screenInbox').hidden = true;
+      this.event({ type: 'reply', sessionId: 's', error: 'boom' });
+      env.ctx.document.body.children.findLast(c => c.className === 'toast')._ls.click();
+      assert.ok(env.ctx.document.body.children.some(c => c.id === 'sheet'), 'sheet opened');
+      env.els.get('#screenInbox').hidden = false;
+    },
     tap: async id => { await env.listeners.get(id).click(); await settle(); },
     view() {
       const card = env.els.get('#inboxList').children.find(c => c.dataset.id === 'n'), badge = env.els.get('#inboxBadge');
@@ -706,4 +714,42 @@ test('Inbox resolves a prompt answered in the session after the last live event'
   await env.settle();
   assert.deepStrictEqual(env.view(), PENDING);
   await answeredInSession(env);
+});
+
+test('Inbox keeps a prompt pending when an answer was sent but neither cleared nor verified', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  env.openSheet();
+  await env.settle();
+  Object.assign(env.server, { attentionStatus: 502, ageMs: 20000 });
+  env.event({ type: 'attention-result', sessionId: 's', responded: true });
+  await env.settle();
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), PENDING);
+  env.event({ type: 'attention-result', sessionId: 's', responded: true, cleared: true });
+  assert.deepStrictEqual(env.view(), RESOLVED);
+});
+
+test('Inbox keeps a prompt resolved when a poll returns a list from before the answer', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: false });
+  assert.deepStrictEqual(env.view(), RESOLVED);
+  env.server.ageMs = 20000;
+  await env.tap('#goRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED);
+});
+
+test('Inbox accepts a newer list after the phone clock steps back', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  await env.settle();
+  const real = Date.now;
+  Date.now = () => real() + 3600000;
+  env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', n: 0 });
+  Date.now = real;
+  assert.deepStrictEqual(env.view(), PENDING);
+  await env.tap('#goRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED);
 });
