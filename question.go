@@ -96,6 +96,29 @@ func parseClaudeQuestion(pane string) (attentionQuestion, string, bool) {
 	return q, strings.Join(block, "\n"), true
 }
 
+// claudeQuestionRunKey identifies a menu by what stays on screen while it is
+// being answered: the tab headers, or a lone question's header and text. Pages,
+// ticks, the cursor and typed text all change before anything is sent.
+func claudeQuestionRunKey(pane string) string {
+	lines := cleanPaneLines(pane)
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-claudeMenuMax; i-- {
+		if tabs, ok := parseTabRow(lines[i]); ok {
+			key := "tabs"
+			for _, t := range tabs {
+				key += "\n" + t.Header
+			}
+			return foldRunKey(key)
+		}
+		if claudeMenuHeader.MatchString(lines[i]) {
+			break
+		}
+	}
+	if q, _, ok := parseClaudeQuestion(pane); ok {
+		return foldRunKey("question\n" + q.Header + "\n" + q.Question)
+	}
+	return ""
+}
+
 func isClaudeQuestionMenu(pane string) bool {
 	_, _, ok := parseClaudeQuestion(pane)
 	return ok

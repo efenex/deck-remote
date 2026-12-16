@@ -31,6 +31,7 @@ type attentionInfo struct {
 	PromptID    string `json:"promptId,omitempty"`
 	alsoPending []string
 	unanchored  bool
+	runKey      string              // identity across redraws (promptRunKey); ID stays exact for the respond guard
 	MenuState   string              `json:"menuState,omitempty"`
 	Pending     bool                `json:"pending"`
 	Kind        string              `json:"kind,omitempty"` // approval | question
@@ -159,6 +160,7 @@ type codexDialogChoice struct {
 type codexDialog struct {
 	Text       string
 	ID         string
+	runKey     string
 	Choices    []codexDialogChoice
 	SelectedAt int
 }
@@ -226,7 +228,7 @@ func parseCodexApprovalDialog(pane string) (codexDialog, bool) {
 		return codexDialog{}, false
 	}
 	text := dialogExcerptLines(dialogText, 24)
-	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), Choices: choices, SelectedAt: selected}, true
+	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), runKey: promptRunKey(dialogText), Choices: choices, SelectedAt: selected}, true
 }
 
 func dialogExcerptLines(pane string, maxLines int) string {

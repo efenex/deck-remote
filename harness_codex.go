@@ -86,7 +86,7 @@ func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInf
 		return attentionInfo{Unavailable: true}
 	}
 	if dialog, ok := parseCodexApprovalDialog(pane); ok {
-		info := attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog)}
+		info := attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), runKey: dialog.runKey}
 		if snap.Attention.Pending {
 			info.alsoPending = []string{snap.Attention.ID}
 		}

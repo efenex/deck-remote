@@ -6,11 +6,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // A reader owns the session from before capture through recording any card.
@@ -27,13 +29,14 @@ type attentionCache struct {
 
 type attentionSession struct {
 	gate      chan struct{}
-	runs      map[string]promptRun // keyed by the harness's current attention ID
+	runs      map[string]promptRun // keyed by attention ID and, when there is one, run key
 	lastMiss  uint64
 	baselined bool
 }
 
 type promptRun struct {
-	id       string // stable even if an unanchored excerpt changes during a redraw
+	id       string // stable across redraws of the same prompt
+	exact    string // the transcript's own question ID, once known
 	notified bool
 }
 
@@ -51,11 +54,18 @@ func (s *server) initAttention(dir string, now time.Time) error {
 	var saved int64
 	if b, err := os.ReadFile(c.path); err == nil {
 		saved, err = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-		if err != nil {
-			return err
+		if err != nil || !validBlock(saved+1) {
+			// The cards below still know the counter; a fresh file is written.
+			log.Printf("attention: resetting unreadable %s", c.path)
+			saved = 0
 		}
 	} else if !os.IsNotExist(err) {
 		return err
+	}
+	for _, n := range s.push.notifs {
+		if b := max(n.Obs, n.ResolvedObs) >> obsBits; validBlock(b + 1) {
+			saved = max(saved, b)
+		}
 	}
 	block := max(saved+1, now.Unix())
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -75,18 +85,21 @@ func (s *server) initAttention(dir string, now time.Time) error {
 		if a.runs == nil {
 			a.runs = make(map[string]promptRun)
 		}
-		a.runs[n.AttentionID] = promptRun{id: n.PromptID, notified: true}
+		seed := attentionInfo{ID: n.AttentionID, runKey: n.RunKey}
+		a.putRun(seed, promptRun{id: n.PromptID, exact: seed.exactID(), notified: true})
 		a.baselined = true
 		c.m[n.SessionID] = attentionInfo{
 			Pending: true, Unavailable: true, Kind: n.Kind, ID: n.AttentionID,
-			PromptID: n.PromptID, Obs: n.Obs, unanchored: n.Unanchored,
+			PromptID: n.PromptID, Obs: n.Obs, unanchored: n.Unanchored, runKey: n.RunKey,
 		}
 	}
 	return nil
 }
 
+func validBlock(block int64) bool { return block >= 0 && block < 1<<(53-obsBits) }
+
 func (c *attentionCache) reserve(block int64) error {
-	if block < 0 || block >= 1<<(53-obsBits) {
+	if !validBlock(block) {
 		return fmt.Errorf("attention counter outside safe integer range")
 	}
 	if c.path == "" { // in-memory server
@@ -159,19 +172,71 @@ func (a *attentionSession) updateRuns(prev attentionInfo, info *attentionInfo) {
 		a.runs = nil
 		return
 	}
-	next := make(map[string]promptRun, 1+len(info.alsoPending))
-	for _, id := range append([]string{info.ID}, info.alsoPending...) {
-		run, ok := a.runs[id]
-		if !ok && id == info.ID && prev.Kind == "approval" && info.Kind == "approval" && (prev.unanchored || info.unanchored) {
-			run, ok = a.runs[prev.ID]
-		}
+	old := a.runs
+	a.runs = make(map[string]promptRun, 2+len(info.alsoPending))
+	for _, id := range info.alsoPending {
+		run, ok := old[id]
 		if !ok {
 			run.id = id + "@" + strconv.FormatInt(info.Obs, 10)
 		}
-		next[id] = run
+		a.runs[id] = run
 	}
-	a.runs = next
-	info.PromptID = next[info.ID].id
+	run, ok := old[info.ID]
+	if !ok && info.runKey != "" {
+		run, ok = old[info.runKey]
+		if exact := info.exactID(); ok && exact != "" && run.exact != "" && run.exact != exact {
+			run, ok = promptRun{}, false // the transcript says it is another question
+		}
+	}
+	if !ok && prev.Kind == "approval" && info.Kind == "approval" && (prev.unanchored || info.unanchored) {
+		run, ok = old[prev.ID]
+	}
+	if !ok {
+		run.id = info.ID + "@" + strconv.FormatInt(info.Obs, 10)
+	}
+	if exact := info.exactID(); exact != "" {
+		run.exact = exact
+	}
+	a.putRun(*info, run)
+	info.PromptID = run.id
+}
+
+func (a *attentionSession) putRun(info attentionInfo, run promptRun) {
+	a.runs[info.ID] = run
+	if info.runKey != "" {
+		a.runs[info.runKey] = run
+	}
+}
+
+// exactID is set when the ID names one question for certain, unlike a
+// fingerprint of what the pane shows.
+func (i attentionInfo) exactID() string {
+	if strings.HasPrefix(i.ID, "claude-askq-") {
+		return i.ID
+	}
+	return ""
+}
+
+var promptFirstOption = regexp.MustCompile(`(?m)^[ \t│]*[❯›>•*]?[ \t]*1[.)][ \t]`)
+
+// promptRunKey identifies a dialog by what it asks, in the text above its
+// options. The cursor, a typed amendment, the footer, line wraps and frames
+// change while it waits. Two dialogs that share a key without an idle read in
+// between share a card, so a live prompt is never resolved by mistake.
+func promptRunKey(dialog string) string {
+	if at := promptFirstOption.FindAllStringIndex(dialog, -1); len(at) > 0 {
+		dialog = dialog[:at[len(at)-1][0]]
+	}
+	return foldRunKey(dialog)
+}
+
+func foldRunKey(text string) string {
+	return "run-" + strconv.FormatUint(hashStr(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || strings.ContainsRune("│─╭╮╰╯", r) {
+			return -1
+		}
+		return r
+	}, text)), 16)
 }
 
 // The first notifying sweep baselines pre-existing prompts. A probe seeing
@@ -187,7 +252,7 @@ func (a *attentionSession) takeUnnotified(info attentionInfo) bool {
 		return false
 	}
 	run.notified = true
-	a.runs[info.ID] = run
+	a.putRun(info, run)
 	return !first
 }
 

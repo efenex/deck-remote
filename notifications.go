@@ -28,6 +28,7 @@ type notification struct {
 	Obs         int64  `json:"obs,omitempty"`
 	ResolvedObs int64  `json:"resolvedObs,omitempty"`
 	Unanchored  bool   `json:"unanchored,omitempty"`
+	RunKey      string `json:"runKey,omitempty"`
 	ID          string `json:"id"`
 	At          int64  `json:"at"` // unix milliseconds
 	Kind        string `json:"kind"`
@@ -73,7 +74,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 	}
 	now := time.Now()
 	n := notification{
-		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored,
+		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored, RunKey: p.prompt.runKey,
 		ID:        strconv.FormatInt(now.UnixNano(), 36),
 		At:        now.UnixMilli(),
 		Kind:      p.Kind,

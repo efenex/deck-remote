@@ -69,19 +69,24 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 		return attentionInfo{Unavailable: true}, nil
 	}
 	if !isClaudePermissionPrompt(pane) {
+		key := claudeQuestionRunKey(pane)
 		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
 		ap, parsed := parseAskPane(pane)
 		if parsed {
 			if ask, ok := a.pendingAskWith(se, prior); ok {
 				if info, ok := askMenuInfo(pane, ask); ok {
+					info.runKey = key
 					return info, nil
 				}
 			}
 			if ap.Review {
-				return reviewInfo(ap, "claude-review-"+ap.state()), nil
+				info := reviewInfo(ap, "claude-review-"+ap.state())
+				info.runKey = key
+				return info, nil
 			}
 		}
 		if info, ok := claudeQuestionInfo(pane); ok {
+			info.runKey = key
 			return info, nil
 		}
 		return attentionInfo{Unavailable: parsed}, nil
@@ -96,6 +101,7 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 		Text: text, Actions: []string{"approve-once"},
 	}
 	info.unanchored = !anchored
+	info.runKey = promptRunKey(text)
 	if ask, ok := a.pendingAskWith(se, prior); ok {
 		info.alsoPending = []string{"claude-askq-" + ask.ToolUseID}
 	}
