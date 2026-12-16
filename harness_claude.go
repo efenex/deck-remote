@@ -105,7 +105,7 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 		Text: text, Actions: []string{"approve-once"},
 	}
 	info.unanchored = !anchored
-	info.frame = promptFrame(text)
+	info.frame = approvalFrame(text)
 	info.answered = answered
 	if remaining >= 0 {
 		info.ExpiresAt = claudeNow().Add(remaining).Unix()

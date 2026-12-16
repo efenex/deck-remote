@@ -111,7 +111,7 @@ func TestPromptSuppression(t *testing.T) {
 				r.sweep()
 				o, total := cardCounts(r)
 				want := 1
-				if change == "rewrap" || change == "amend" {
+				if change == "rewrap" {
 					want = 2
 				}
 				if o != want || total != want || *n != want {
@@ -121,6 +121,26 @@ func TestPromptSuppression(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptAmendmentPauses(t *testing.T) {
+	r, pushes := confirmRig(t, "claude")
+	original := dialogWithCommand("echo one two three")
+	r.show(original)
+	first := r.probe()
+	for _, amendment := range []string{"run", "run the", "run the tests", "run the tests too"} {
+		r.show(strings.Replace(original, "1. Yes", "1. Yes, and "+amendment, 1))
+		r.sweep()
+		r.sweep()
+		p := r.probe()
+		if !p.Pending || p.ID == first.ID || p.PromptID != first.PromptID {
+			t.Error("an amendment should change the guard but not the occurrence")
+		}
+	}
+	if open, total := cardCounts(r); open != 1 || total != 1 || *pushes != 1 {
+		t.Fatalf("after four pauses: open=%d/%d pushes=%d", open, total, *pushes)
+	}
+}
+
 func TestPromptSettled(t *testing.T) {
 	for _, mode := range []string{"countdown", "unanchored", "lostKey"} {
 		t.Run(mode, func(t *testing.T) {
