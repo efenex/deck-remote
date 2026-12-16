@@ -1,0 +1,451 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Read through the wire contract, not the ledger's internal representation.
+type promptWire struct {
+	ID, AttentionID, PromptID, Kind, AttentionState string
+	Obs, ResolvedObs, AttentionObs                  int64
+	Pending, Unavailable, NeedsAttention            bool
+}
+
+type promptRig struct {
+	t    *testing.T
+	s    *server
+	se   sessionInfo
+	seen map[string]*sessWatch
+}
+
+func newPromptRig(t *testing.T, tool string) *promptRig {
+	t.Helper()
+	s, se, _ := observationFixture(t, tool)
+	s.pulse = nil
+	se.TmuxSession = se.ID
+	se.Status = "waiting"
+	s.lists.m[s.cfg.profile].sessions[0] = se
+	t.Setenv("PROMPT_DIR", se.Path)
+	s.cfg.tmuxBin, _ = fakeTmux(t, `cd "$PROMPT_DIR" || exit 1
+case "$1" in
+ list-panes) if test -f fault; then echo 'error connecting to fake' >&2; exit 1; fi; cat names;;
+ capture-pane) cat pane || exit 1
+   if mkdir block/first 2>/dev/null; then
+     while test ! -f release; do sleep 0.01; done
+   elif test -d block; then touch second; fi;;
+ *) exit 1;;
+esac`)
+	pm, err := newPushManager(se.Path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.push = pm
+	r := &promptRig{t, s, se, map[string]*sessWatch{}}
+	r.write("names", se.ID+"\n")
+	r.write("pane", idlePrompt)
+	return r
+}
+func (r *promptRig) write(name, text string) { mustWrite(r.t, filepath.Join(r.se.Path, name), text) }
+func (r *promptRig) sweep()                  { r.s.sweep(context.Background(), r.seen, true) }
+func (r *promptRig) show(text string)        { r.write("pane", text); r.sweep() }
+func (r *promptRig) probe() promptWire {
+	w := httptest.NewRecorder()
+	r.s.handleAttention(w, httptest.NewRequest("GET", "/api/rc/attention?id="+r.se.ID, nil))
+	var got promptWire
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		r.t.Errorf("probe status %d", w.Code)
+	}
+	return got
+}
+func (r *promptRig) row() promptWire {
+	body, _, err := r.s.buildSessions(context.Background(), true)
+	var list struct{ Sessions []promptWire }
+	if err != nil || json.Unmarshal(body, &list) != nil || len(list.Sessions) != 1 {
+		r.t.Fatal("sessions", err)
+	}
+	return list.Sessions[0]
+}
+func (r *promptRig) cards() []promptWire {
+	b, _ := json.Marshal(r.s.push.listNotifs(20, ""))
+	var ns []promptWire
+	if err := json.Unmarshal(b, &ns); err != nil {
+		r.t.Fatal(err)
+	}
+	var cards []promptWire
+	for _, n := range ns {
+		if n.Kind == "approval" || n.Kind == "question" {
+			cards = append(cards, n)
+		}
+	}
+	return cards
+}
+
+func TestPromptProbeNoneThenListBuildIsNone(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	r.show(claudeDialog)
+	r.write("pane", idlePrompt)
+	p := r.probe()
+	row := r.row()
+	if row.NeedsAttention || row.AttentionState != "none" || p.Obs == 0 || row.AttentionObs != p.Obs {
+		t.Fatalf("probe %+v row %+v", p, row)
+	}
+}
+
+func TestPromptAToBBetweenSweeps(t *testing.T) {
+	for _, mode := range []string{"sweep", "probeFirst", "sameCommandTwice"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			r.sweep()
+			a, b := dialogWithCommand("echo A"), dialogWithCommand("echo B")
+			var pushes int
+			r.s.push.onNotify = func(n notification) {
+				if n.Kind == "approval" {
+					pushes++
+				}
+			}
+			r.show(a)
+			if mode == "sameCommandTwice" {
+				r.write("pane", idlePrompt)
+				r.probe()
+				b = a
+			}
+			r.write("pane", b)
+			if mode == "probeFirst" {
+				r.probe()
+			}
+			r.sweep()
+			r.sweep()
+			ns := r.cards()
+			if len(ns) != 2 || pushes != 2 || ns[1].ResolvedObs <= ns[1].Obs || ns[0].ResolvedObs != 0 || ns[0].PromptID == ns[1].PromptID || ns[0].PromptID != r.probe().PromptID || ns[0].AttentionID == "" {
+				t.Fatalf("pushes %d cards %+v", pushes, ns)
+			}
+		})
+	}
+}
+
+func TestPromptFastProbeDuringPush(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	recorded := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	r.s.push.onNotify = func(n notification) {
+		if n.Kind == "approval" {
+			close(recorded)
+			<-release
+		}
+	}
+	go func() { defer close(done); r.show(claudeDialog) }()
+	defer func() { close(release); <-done }()
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification")
+	}
+	r.write("pane", idlePrompt)
+	result := make(chan promptWire, 1)
+	go func() { result <- r.probe() }()
+	select {
+	case p := <-result:
+		ns := r.cards()
+		if len(ns) != 1 || ns[0].ResolvedObs == 0 || ns[0].ResolvedObs != p.Obs {
+			t.Fatalf("probe %+v missed card %+v", p, ns)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("delivery holds session lock")
+	}
+}
+
+func TestPromptSlowSweepVsFastProbe(t *testing.T) {
+	for _, first := range []string{"sweep", "probe"} {
+		t.Run(first, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			r.sweep()
+			r.write("pane", claudeDialog)
+			block := filepath.Join(r.se.Path, "block")
+			mustMkdir(t, block)
+			exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+			done := make(chan struct{}, 2)
+			read := func(sweep bool) {
+				if sweep {
+					r.sweep()
+				} else {
+					r.probe()
+				}
+				done <- struct{}{}
+			}
+			go read(first == "sweep")
+			deadline := time.Now().Add(3 * time.Second)
+			for !exists(filepath.Join(block, "first")) {
+				if time.Now().After(deadline) {
+					r.write("release", "")
+					<-done
+					t.Fatal("first read not started")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			r.write("pane", idlePrompt)
+			go read(first != "sweep")
+			// The watcher skips a busy session. An operator read waits its turn.
+			select {
+			case <-done:
+				if first == "sweep" {
+					t.Error("probe overtook blocked sweep")
+				}
+				done <- struct{}{}
+			case <-time.After(200 * time.Millisecond):
+				if first == "probe" {
+					t.Error("busy sweep did not skip")
+				}
+			}
+			if exists(filepath.Join(r.se.Path, "second")) {
+				t.Error("overlapping captures")
+			}
+			r.write("release", "")
+			<-done
+			<-done
+			if got := r.row(); got.NeedsAttention != (first == "probe") {
+				t.Errorf("wrong final observation: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPromptUnreadableKeepsPending(t *testing.T) {
+	for _, kind := range []string{"claude", "blank", "throttled", "codex", "opencode", "unparsedMenu"} {
+		t.Run(kind, func(t *testing.T) {
+			tool := "claude"
+			if kind == "codex" || kind == "opencode" {
+				tool = kind
+			}
+			r := newPromptRig(t, tool)
+			if kind == "codex" {
+				rollout := writeRollout(t, filepath.Join(r.se.Path, ".codex"), codex164ID, codex164ID)
+				mustWrite(t, rollout, mustRead(t, rollout)+`{"timestamp":"2026-07-10T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}`+"\n")
+			}
+			r.sweep()
+			pane := claudeDialog
+			if kind == "codex" {
+				pane = mustRead(t, obsDir+"codex.txt")
+			}
+			r.show(pane)
+			before := r.row()
+			if !before.NeedsAttention {
+				t.Fatal("fixture not pending")
+			}
+			events := r.s.hub.subscribe()
+			defer r.s.hub.unsubscribe(events)
+			switch kind {
+			case "blank":
+				r.write("pane", " \n\t")
+			case "throttled":
+				r.s.tmux.until = time.Now().Add(time.Minute)
+			case "unparsedMenu":
+				r.write("pane", mustRead(t, "testdata/claude/askq-tabbed-pane.txt"))
+			case "opencode":
+				orig := r.s.oc.http.Transport.(fixtureTransport)
+				r.s.oc.http.Transport = fixtureTransport{http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if strings.HasSuffix(req.URL.Path, "/form") {
+						w.WriteHeader(503)
+						return
+					}
+					orig.ServeHTTP(w, req)
+				})}
+			default:
+				r.write("names", "")
+			}
+			r.sweep()
+			p := r.probe()
+			row := r.row()
+			// The old PWA consumes only needsAttention and attention events.
+			if !row.NeedsAttention || row.AttentionObs != before.AttentionObs || row.AttentionState != "unknown" || !p.Unavailable || p.Obs != 0 {
+				t.Errorf("before %+v probe %+v row %+v", before, p, row)
+			}
+			for len(events) > 0 {
+				var ev struct {
+					Type    string
+					Pending bool
+				}
+				json.Unmarshal(<-events, &ev)
+				if ev.Type == "attention" && !ev.Pending {
+					t.Error("false idle to old client")
+				}
+			}
+		})
+	}
+}
+
+func TestPromptDeadSessionResolves(t *testing.T) {
+	for _, status := range []string{"stopped", "error", "waiting"} {
+		t.Run(status, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			r.sweep()
+			r.show(claudeDialog)
+			r.s.lists.m[r.s.cfg.profile].sessions[0].Status = status
+			r.write("names", "")
+			r.sweep()
+			check := func(resolved bool) {
+				t.Helper()
+				ns := r.cards()
+				if len(ns) != 1 || (ns[0].ResolvedObs != 0) != resolved || r.row().NeedsAttention == resolved {
+					t.Fatalf("want resolved=%v cards %+v", resolved, ns)
+				}
+			}
+			check(false)
+			r.write("fault", "")
+			r.sweep()
+			check(false)
+			if err := os.Remove(filepath.Join(r.se.Path, "fault")); err != nil {
+				t.Fatal(err)
+			}
+			r.s.tmux.ok()
+			r.sweep()
+			check(false)
+			r.sweep()
+			check(status != "waiting")
+		})
+	}
+}
+func TestPromptLegacyCard(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.s.push.record(pushPayload{SessionID: r.se.ID, Kind: "question"})
+	r.show(claudeDialog)
+	if r.cards()[0].ResolvedObs != 0 {
+		t.Fatal("different kind resolved legacy card")
+	}
+	r.write("pane", idlePrompt)
+	p := r.probe()
+	if got := r.cards()[0].ResolvedObs; got == 0 || got != p.Obs {
+		t.Fatalf("legacy verdict %d", got)
+	}
+}
+
+func TestPromptQuestionSurvivesPermission(t *testing.T) {
+	for _, tool := range []string{"opencode", "codex"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newPromptRig(t, tool)
+			var oc fakeOpencode
+			if tool == "opencode" {
+				oc.sessions = []ocSession{mkOcSession("ses_b", r.se.Path, time.Unix(100, 0))}
+				r.s.oc.http.Transport = fixtureTransport{oc.handler(t)}
+			}
+			r.sweep()
+			if tool == "opencode" {
+				oc.forms = []ocForm{{ID: "form_Q", Title: "Which?", Fields: []ocFormField{{Key: "k", Type: "string"}}}}
+			} else {
+				path := writeRollout(t, filepath.Join(r.se.Path, ".codex"), codex164ID, codex164ID)
+				mustWrite(t, path, strings.ReplaceAll(mustRead(t, fixturePath("normal.jsonl")), normalCodexID, codex164ID))
+			}
+			r.sweep()
+			question := r.probe()
+			if !question.Pending || question.Kind != "question" {
+				t.Fatalf("no question: %+v", question)
+			}
+			oc.perms = []ocPermission{{ID: "per_B", Action: "shell"}}
+			r.show(mustRead(t, obsDir+"codex.txt"))
+			r.sweep()
+			if p := r.probe(); p.Kind != "approval" {
+				t.Fatalf("missing approval: %+v", p)
+			}
+			ns := r.cards()
+			if len(ns) != 2 || ns[1].ResolvedObs != 0 {
+				t.Fatalf("question lost %+v", ns)
+			}
+			oc.perms = nil
+			r.show(idlePrompt)
+			r.sweep()
+			ns = r.cards()
+			if len(ns) != 2 || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs == 0 || ns[1].PromptID != r.probe().PromptID {
+				t.Fatalf("duplicate or premature resolution %+v", ns)
+			}
+		})
+	}
+}
+
+func TestPromptRestart(t *testing.T) {
+	for _, mode := range []string{"continuesRun", "AtoB", "clockStepBack"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newPromptRig(t, "claude")
+			now := time.Now()
+			boot := func() {
+				// Boot against the same notification store with a fresh in-memory cache.
+				pm, err := newPushManager(r.se.Path, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.s.push = pm
+				r.s.attn = newAttentionCache()
+				r.seen = map[string]*sessWatch{}
+				if b, ok := any(r.s).(interface{ initAttention(string, time.Time) error }); ok {
+					if err := b.initAttention(r.se.Path, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			boot()
+			r.sweep()
+			r.show(dialogWithCommand("echo A"))
+			a := r.probe()
+			if mode == "clockStepBack" {
+				now = now.Add(-time.Hour)
+			}
+			boot()
+			if mode == "AtoB" {
+				r.write("pane", dialogWithCommand("echo B"))
+			}
+			r.sweep()
+			b := r.probe()
+			ns := r.cards()
+			if b.Obs <= a.Obs || b.Obs > 1<<53-1 || b.PromptID == "" {
+				t.Errorf("obs not increasing %+v -> %+v", a, b)
+			}
+			if mode == "AtoB" {
+				if len(ns) != 2 || ns[1].ResolvedObs == 0 || ns[0].PromptID != b.PromptID {
+					t.Errorf("lost replacement: %+v", ns)
+				}
+			} else if len(ns) != 1 || ns[0].ResolvedObs != 0 || b.PromptID != a.PromptID {
+				t.Errorf("restarted run: %+v", ns)
+			}
+		})
+	}
+}
+
+func TestPromptUnanchoredRedraw(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	pane := strings.Replace(dialogWithCommand("echo task"), " Bash command", " Tool", 1)
+	r.show("progress 1\n" + pane)
+	a := r.probe()
+	r.show("progress 2\n" + pane)
+	b := r.probe()
+	if a.ID == b.ID || !a.Pending || !b.Pending {
+		t.Fatal("fixture must change the fallback fingerprint")
+	}
+	if ns := r.cards(); len(ns) != 1 || ns[0].ResolvedObs != 0 || a.PromptID == "" || a.PromptID != b.PromptID {
+		t.Fatalf("redraw changed run: %+v", ns)
+	}
+}
+
+func TestPromptTranscriptAskSurvivesPermission(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	dir := filepath.Join(claudeConfigDir(), "projects", convertToClaudeDirName(r.se.Path))
+	mustWrite(t, filepath.Join(dir, "cid.jsonl"), mustRead(t, "testdata/claude/askq-pending.jsonl"))
+	menu := mustRead(t, "testdata/claude/askq-tabbed-pane.txt")
+	r.show(menu)
+	r.show(claudeDialog)
+	r.show(menu)
+	ns := r.cards()
+	if len(ns) != 2 || ns[1].Kind != "question" || ns[1].ResolvedObs != 0 || ns[0].ResolvedObs == 0 {
+		t.Fatalf("lost or repaged ask %+v", ns)
+	}
+}

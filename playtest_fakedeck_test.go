@@ -30,6 +30,7 @@ import (
 type ptSession struct {
 	ID, Title, Kind string // Kind: single | multi | static | idle | approval
 	sim             *askSim
+	unreadable      bool
 	static          string // static pane (unsupported format) until Escape
 	escaped         bool
 	transcript      string // path, multi only
@@ -278,6 +279,9 @@ func (d *ptDeck) tmux(args []string) (string, int) {
 			if args[i] == "-t" {
 				name := strings.TrimSuffix(args[i+1], ":^")
 				if se := d.find(name); se != nil {
+					if se.unreadable {
+						return "can't find session", 1
+					}
 					return d.pane(se), 0
 				}
 			}
@@ -324,6 +328,7 @@ func TestPlaytestFakeDeck(t *testing.T) {
 			return
 		}
 		se.Kind = "approval"
+		se.unreadable = r.URL.Query().Get("unreadable") == "1"
 	})
 	mux.HandleFunc("POST /tmux", call(func(a []string, _ string) (string, int) { return d.tmux(a) }))
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
