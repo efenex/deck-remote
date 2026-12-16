@@ -40,7 +40,6 @@ esac
 		t.Fatalf("shell validation: %s: %v", out, err)
 	}
 	s := askTestServer(t, bin)
-	s.sends.running = true // tests drive polling synchronously
 	it := &trackedSend{RequestID: "req1", SendID: "send1", SessionID: "s1", Profile: "phone", Created: time.Now().Add(-time.Minute).Unix()}
 	s.sends.items[it.RequestID] = it
 	putFixture(t, dir, "status", `{"send_id":"send1","session_id":"s1","state":"queued","reason":"composer occupied","attempts":1,"updated_at":"2026-11-10T20:04:00Z"}`)

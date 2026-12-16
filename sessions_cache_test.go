@@ -5,13 +5,19 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestSessionsServedStaleWhileRevalidate(t *testing.T) {
+	synctest.Test(t, testSessionsServedStaleWhileRevalidate)
+}
+
+func testSessionsServedStaleWhileRevalidate(t *testing.T) {
 	s := testServer(t, config{token: "t", homeDir: t.TempDir()})
 	var calls atomic.Int32
 	slow := make(chan struct{})
+	defer close(slow) // release any blocked builds even on Fatal
 	s.sessBuild = func(ctx context.Context, all bool) ([]byte, string, error) {
 		n := calls.Add(1)
 		if n > 1 {
@@ -30,32 +36,41 @@ func TestSessionsServedStaleWhileRevalidate(t *testing.T) {
 	if w := get(); w.Header().Get("X-Sessions-Cache") != "hit" || calls.Load() != 1 {
 		t.Fatalf("fresh request must not rebuild: %s calls=%d", w.Header().Get("X-Sessions-Cache"), calls.Load())
 	}
-	// age the entry past the fresh window; the slow rebuild must not hold the answer
-	s.sess.mu.Lock()
-	for _, e := range s.sess.m {
-		e.at = time.Now().Add(-time.Minute)
+	// Advance virtual time to expiry. Both requests should exhaust exactly
+	// one grace period while the same rebuild is blocked.
+	time.Sleep(sessionsFresh)
+	for range 2 {
+		start := time.Now()
+		w := get()
+		if state, elapsed := w.Header().Get("X-Sessions-Cache"), time.Since(start); state != "stale" || elapsed != sessionsGrace {
+			t.Fatalf("want stale after %v, got %s after %v", sessionsGrace, state, elapsed)
+		}
+		if w.Body.String() != `{"sessions":[],"n":1}` {
+			t.Fatalf("stale body: %s", w.Body.String())
+		}
 	}
-	s.sess.mu.Unlock()
-	start := time.Now()
-	w := get()
-	if w.Header().Get("X-Sessions-Cache") != "stale" || time.Since(start) > 3*time.Second {
-		t.Fatalf("stale request must answer within the grace window: %s after %v", w.Header().Get("X-Sessions-Cache"), time.Since(start))
-	}
-	if w.Body.String() != `{"sessions":[],"n":1}` {
-		t.Fatalf("stale body: %s", w.Body.String())
-	}
-	// a second stale request joins the in-flight rebuild instead of starting another
-	_ = get()
 	if calls.Load() != 2 {
 		t.Fatalf("rebuilds must be single-flight, got %d builds", calls.Load())
 	}
-	close(slow)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if w := get(); w.Header().Get("X-Sessions-Cache") == "hit" && w.Body.String() == `{"sessions":[],"n":2}` {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	slow <- struct{}{}
+	synctest.Wait() // let the builder publish before the next request
+	if w := get(); w.Header().Get("X-Sessions-Cache") != "hit" || w.Body.String() != `{"sessions":[],"n":2}` {
+		t.Fatalf("want refreshed hit, got %s %s", w.Header().Get("X-Sessions-Cache"), w.Body.String())
 	}
-	t.Fatal("refreshed body never became visible")
+}
+
+func TestRefreshSessionsReusesJustPublished(t *testing.T) {
+	s := testServer(t, config{token: "t", homeDir: t.TempDir()})
+	builds := 0
+	s.sessBuild = func(context.Context, bool) ([]byte, string, error) {
+		builds++
+		return []byte("{}"), "", nil
+	}
+	// A rebuild published and cleared its flight after handleSessions read a stale entry.
+	const key = "default|false"
+	s.sess.m[key] = &sessionsEntry{body: []byte("{}"), at: time.Now()}
+	<-s.refreshSessions(key, "default", false)
+	if builds != 0 {
+		t.Fatalf("rebuilt an entry published after the caller's lookup: %d builds", builds)
+	}
 }
