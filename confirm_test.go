@@ -314,7 +314,7 @@ func TestConfirmSplit(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	base := tm("", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", r.se.TmuxSession, "-x", "110", "-y", "100", "/usr/bin/sleep", "15")
+	base := tm("", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", r.se.TmuxSession, "-x", "160", "-y", "100", "/usr/bin/sleep", "15")
 	defer tm("", "kill-session", "-t", r.se.TmuxSession)
 	aText := dialogWithCommand("echo test")
 	bText := strings.NewReplacer("❯ 1.", "  1.", "  2. No", "❯ 2. No").Replace(aText)

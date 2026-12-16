@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -16,22 +17,45 @@ import (
 // target (no tmux_session in the list, or a capture error agent-deck might
 // recover from by reviving/resolving the session).
 
-// tmuxCapturePane replicates agent-deck's primary-window capture: the managed
-// first window (":^"), printed with ANSI escapes, last 2000 lines of history —
-// byte-parity with `session output --pane --primary` so every downstream
-// parser (activity, permission dialogs, slash snapshots) sees the same text.
-func (s *server) tmuxCapturePane(ctx context.Context, socket, tmuxSession string) (string, error) {
+type paneCapture struct {
+	text, key string
+	sole      bool
+}
+
+func paneKey(socket, start, id string) string {
+	if _, err := strconv.ParseUint(start, 10, 64); err != nil {
+		return ""
+	}
+	if !strings.HasPrefix(id, "%") {
+		return ""
+	}
+	if _, err := strconv.ParseUint(id[1:], 10, 64); err != nil {
+		return ""
+	}
+	return "tmux:" + socket + ":" + start + ":" + id
+}
+
+// Keep the target and its contents together, at the same one-exec cost as
+// agent-deck's primary-window capture. A server restart can reuse pane IDs.
+func (s *server) tmuxCapturePane(ctx context.Context, socket, tmuxSession string) (paneCapture, error) {
 	if tmuxSession == "" {
-		return "", fmt.Errorf("no tmux session name")
+		return paneCapture{}, fmt.Errorf("no tmux session name")
 	}
-	out, err := s.tmuxExec(ctx, socket, "capture-pane", "-t", tmuxSession+":^", "-p", "-e", "-S", "-2000")
+	target := tmuxSession + ":^"
+	out, err := s.tmuxExec(ctx, socket, "display-message", "-p", "-t", target, "#{start_time} #{pane_id} #{window_panes}", ";", "capture-pane", "-t", target, "-p", "-e", "-S", "-2000")
 	if err != nil {
-		if errors.Is(err, errTmuxThrottled) {
-			return "", err
-		}
-		return "", fmt.Errorf("tmux capture-pane %s: %w", tmuxSession, err)
+		return paneCapture{}, fmt.Errorf("tmux capture-pane %s: %w", tmuxSession, err)
 	}
-	return string(out), nil
+	header, text, ok := strings.Cut(string(out), "\n")
+	fields := strings.Fields(header)
+	if ok && len(fields) == 3 {
+		key := paneKey(socket, fields[0], fields[1])
+		count, err := strconv.Atoi(fields[2])
+		if key != "" && err == nil && count > 0 {
+			return paneCapture{text: text, key: key, sole: count == 1}, nil
+		}
+	}
+	return paneCapture{}, fmt.Errorf("missing tmux pane identity")
 }
 
 // tmuxSessionGone reports whether a capture error means the tmux session
@@ -52,12 +76,12 @@ func tmuxSessionGone(err error) bool {
 	return false
 }
 
-// paneFor captures the pane for an already-resolved session: tmux directly,
+// captureFor captures the pane for an already-resolved session: tmux directly,
 // agent-deck CLI as fallback for non-definitive failures only.
-func (s *server) paneFor(ctx context.Context, se sessionInfo) (string, error) {
+func (s *server) captureFor(ctx context.Context, se sessionInfo) (paneCapture, error) {
 	if s.tmux.gone(se.TmuxSocket, se.TmuxSession) {
 		// A recent list-panes did not list it: no exec, no CLI fallback.
-		return "", fmt.Errorf("tmux capture-pane %s: can't find session (not in list-panes)", se.TmuxSession)
+		return paneCapture{}, fmt.Errorf("tmux capture-pane %s: can't find session (not in list-panes)", se.TmuxSession)
 	}
 	out, err := s.tmuxCapturePane(ctx, se.TmuxSocket, se.TmuxSession)
 	if err == nil {
@@ -66,10 +90,28 @@ func (s *server) paneFor(ctx context.Context, se sessionInfo) (string, error) {
 	}
 	if tmuxSessionGone(err) {
 		s.tmux.touched(se.ID)
-		return "", err
+		return paneCapture{}, err
 	}
 	if errors.Is(err, errTmuxThrottled) {
-		return "", err // budget or backoff: not a reason to spend an agent-deck exec instead
+		return paneCapture{}, err // budget or backoff: not a reason to spend an agent-deck exec instead
 	}
-	return s.cliSessionPane(ctx, se.ID)
+	text, err := s.cliSessionPane(ctx, se.ID)
+	return paneCapture{text: text}, err
+}
+
+func (s *server) paneFor(ctx context.Context, se sessionInfo) (string, error) {
+	cap, err := s.captureFor(ctx, se)
+	return cap.text, err
+}
+
+// OpenCode binds itself to a service session. CLI fallback text can show a
+// prompt but has no pane identity with which to prove an idle screen.
+func (c paneCapture) bind(info attentionInfo) attentionInfo {
+	if info.pane == "" {
+		info.pane, info.sole = c.key, c.sole
+		if c.key == "" && !info.Pending {
+			info.Unavailable = true
+		}
+	}
+	return info
 }

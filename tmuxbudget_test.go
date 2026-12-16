@@ -84,7 +84,13 @@ func fakeTmux(t *testing.T, body string) (bin, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin, log = filepath.Join(dir, "tmux"), filepath.Join(dir, "argv.log")
-	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" + body + "\n"
+	// Emulate the metadata part of a combined primary-pane capture before
+	// dispatching the original capture command to the fixture.
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" + `if [ "$1" = display-message ] && [ "$7" = capture-pane ]; then
+  if [ -f "$PROMPT_DIR/meta" ]; then cat "$PROMPT_DIR/meta"; else echo "100 %1 1"; fi
+  shift 6
+fi
+` + body + "\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

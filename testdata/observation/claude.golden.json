@@ -9,7 +9,8 @@
   },
   "State": "working",
   "Attention": {
-    "pending": false
+    "pending": false,
+    "unavailable": true
   },
   "Sequence": 0,
   "DegradedReason": "",

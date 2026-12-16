@@ -124,28 +124,28 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			// The shared list-panes predates our gate. A newer probe vetoes its absence.
 			prev, _ := s.attn.get(se.ID)
 			dead := prev.Obs <= startObs && a.deadSession(se, tick, live[se.TmuxSocket])
-			pane, paneErr := s.paneFor(sctx, se)
+			capture, paneErr := s.captureFor(sctx, se)
 			if errors.Is(paneErr, errTmuxThrottled) {
 				s.commitAttention(se.ID, a, attentionInfo{Unavailable: true})
 				a.unlock()
 				return
 			}
-			snap, st, snapErr := s.observeAndApply(sctx, se, pane, paneErr == nil, legacySweep)
-			info := snap.Attention
+			snap, st, snapErr := s.observeAndApply(sctx, se, capture.text, paneErr == nil, legacySweep)
+			info := capture.bind(snap.Attention)
 			if dead && !info.Pending {
 				info = attentionInfo{}
 			} else if snapErr != nil || snap.DegradedReason != "" || sctx.Err() != nil {
 				info = attentionInfo{Unavailable: true}
 			}
-			info = s.commitAttention(se.ID, a, info)
-			var p pushPayload
-			var n notification
-			if notify && !info.Unavailable && a.takeUnnotified(info) {
-				p, n = s.recordAttention(se, info)
-			}
+			read := attentionRead{sweep: true, notify: notify, dead: dead && !info.Pending}
+			info = s.applyAttention(se, a, info, &read)
 			a.unlock()
-			if n.ID != "" {
-				s.push.deliver(p, n)
+			if read.card.ID != "" {
+				if read.silent {
+					s.hub.publish(map[string]any{"type": "notification", "notification": read.card})
+				} else {
+					s.push.deliver(read.payload, read.card)
+				}
 			}
 			if snapErr != nil || snap.DegradedReason != "" {
 				return

@@ -65,31 +65,35 @@ func (a claudeAdapter) Attention(_ context.Context, se sessionInfo, pane string,
 }
 
 func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior *replyState) (attentionInfo, error) {
-	if !paneOK || strings.TrimSpace(stripANSI(pane)) == "" {
-		return attentionInfo{Unavailable: true}, nil
+	ask, have, answered := a.askEvidence(se, prior)
+	if !paneOK {
+		return attentionInfo{Unavailable: true, answered: answered}, nil
+	}
+	if claudeIdle(pane) {
+		return attentionInfo{answered: answered}, nil
 	}
 	if !isClaudePermissionPrompt(pane) {
-		key := claudeQuestionRunKey(pane)
-		// A tabbed multi-question menu: the card is the transcript's pending tool_use.
 		ap, parsed := parseAskPane(pane)
-		if parsed {
-			if ask, ok := a.pendingAskWith(se, prior); ok {
-				if info, ok := askMenuInfo(pane, ask); ok {
-					info.runKey = key
-					return info, nil
-				}
-			}
-			if ap.Review {
-				info := reviewInfo(ap, "claude-review-"+ap.state())
-				info.runKey = key
-				return info, nil
+		var info attentionInfo
+		if parsed && have {
+			if menu, ok := askMenuInfo(pane, ask); ok {
+				info = menu
+				info.transcriptID = ask.ToolUseID
 			}
 		}
-		if info, ok := claudeQuestionInfo(pane); ok {
-			info.runKey = key
-			return info, nil
+		if !info.Pending && ap.Review && parsed {
+			info = reviewInfo(ap, "claude-review-"+ap.state())
 		}
-		return attentionInfo{Unavailable: parsed}, nil
+		if !info.Pending {
+			info, _ = claudeQuestionInfo(pane)
+		}
+		if info.Pending {
+			info.frame = questionFrame(pane)
+		} else {
+			info.Unavailable = true
+		}
+		info.answered = answered
+		return info, nil
 	}
 	// The "will automatically block this request in M:SS" line ticks every second; it is
 	// not part of the dialog's identity (the fingerprint must survive the tick) and goes to
@@ -101,10 +105,8 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 		Text: text, Actions: []string{"approve-once"},
 	}
 	info.unanchored = !anchored
-	info.runKey = promptRunKey(text)
-	if ask, ok := a.pendingAskWith(se, prior); ok {
-		info.alsoPending = []string{"claude-askq-" + ask.ToolUseID}
-	}
+	info.frame = promptFrame(text)
+	info.answered = answered
 	if remaining >= 0 {
 		info.ExpiresAt = claudeNow().Add(remaining).Unix()
 	}
@@ -155,29 +157,35 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 // pendingAsk finds the session's unanswered AskUserQuestion in its transcript. The candidate
 // Claude ids are the ones claudeReply trusts (live env, last confirmed, the list's).
 func (a claudeAdapter) pendingAsk(se sessionInfo) (pendingAsk, bool) {
-	return a.pendingAskWith(se, nil)
+	ask, ok, _ := a.askEvidence(se, nil)
+	return ask, ok
 }
 
-func (a claudeAdapter) pendingAskWith(se sessionInfo, e *replyState) (pendingAsk, bool) {
+func (a claudeAdapter) askEvidence(se sessionInfo, e *replyState) (pendingAsk, bool, []string) {
 	if e == nil {
 		if a.s == nil || a.s.replies == nil {
-			return pendingAsk{}, false
+			return pendingAsk{}, false, nil
 		}
 		state := a.s.replies.confirmed(se.ID)
 		e = &state
 	}
-	ids := []string{e.envID, e.claudeID, se.ClaudeSessionID}
-	for _, id := range ids {
-		if id == "" {
+	var ask pendingAsk
+	var answered []string
+	seen := make(map[string]bool)
+	for _, id := range []string{e.envID, e.claudeID, se.ClaudeSessionID} {
+		if id == "" || seen[id] {
 			continue
 		}
-		if p := findTranscript(id, se.Path); p != "" {
-			if ask, ok := pendingAskFromTranscript(p); ok {
-				return ask, true
+		seen[id] = true
+		if path := findTranscript(id, se.Path); path != "" {
+			candidate, ok, results := askEvidence(path)
+			answered = append(answered, results...)
+			if ok && ask.ToolUseID == "" {
+				ask = candidate
 			}
 		}
 	}
-	return pendingAsk{}, false
+	return ask, ask.ToolUseID != "" && !slices.Contains(answered, ask.ToolUseID), answered
 }
 
 // askRunning keeps two phones from walking the same menu at once.

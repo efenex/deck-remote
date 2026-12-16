@@ -240,11 +240,17 @@ func (s *server) sessionReply(ctx context.Context, id string) (replyOutput, erro
 // Resolves the session via the cached list and captures with tmux directly
 // (paneFor); the CLI exec survives only as cliSessionPane, the fallback.
 func (s *server) sessionPane(ctx context.Context, id string) (string, error) {
+	cap, err := s.sessionCapture(ctx, id)
+	return cap.text, err
+}
+
+func (s *server) sessionCapture(ctx context.Context, id string) (paneCapture, error) {
 	se, err := s.findSession(ctx, id)
 	if err != nil {
-		return s.cliSessionPane(ctx, id)
+		text, e := s.cliSessionPane(ctx, id)
+		return paneCapture{text: text}, e
 	}
-	return s.paneFor(ctx, se)
+	return s.captureFor(ctx, se)
 }
 
 // cliSessionPane is the legacy exec path: `agent-deck session output --pane

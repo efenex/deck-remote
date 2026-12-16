@@ -31,7 +31,7 @@ func (s *server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !structuredHarness(se.Tool) {
-		writeJSON(w, http.StatusOK, map[string]any{"pending": false})
+		writeJSON(w, http.StatusOK, map[string]any{"pending": false, "unavailable": true})
 		return
 	}
 	pane, err := s.sessionPane(ctx, se.ID)
@@ -40,7 +40,7 @@ func (s *server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, infoErr := s.adapterFor(se).Attention(ctx, se, pane, true)
-	if infoErr != nil {
+	if infoErr != nil || info.Unavailable {
 		writeJSON(w, http.StatusOK, map[string]any{"pending": false, "unavailable": true})
 		return
 	}

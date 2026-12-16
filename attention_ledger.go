@@ -6,13 +6,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 // A reader owns the session from before capture through recording any card.
@@ -29,15 +28,15 @@ type attentionCache struct {
 
 type attentionSession struct {
 	gate      chan struct{}
-	runs      map[string]promptRun // keyed by attention ID and, when there is one, run key
+	open      []*occurrence // oldest first; carded prompts plus the current candidate
 	lastMiss  uint64
 	baselined bool
 }
 
-type promptRun struct {
-	id       string // stable across redraws of the same prompt
-	exact    string // the transcript's own question ID, once known
-	notified bool
+type occurrence struct {
+	id, pane, transcriptID string
+	frames                 []string
+	carded, unanchored     bool
 }
 
 const obsBits = 20
@@ -51,10 +50,11 @@ func newAttentionCache() *attentionCache {
 func (s *server) initAttention(dir string, now time.Time) error {
 	c := s.attn
 	c.path = filepath.Join(dir, "deck-remote-attention-block")
+	ceiling := now.Unix() + (1 << 30)
 	var saved int64
 	if b, err := os.ReadFile(c.path); err == nil {
 		saved, err = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-		if err != nil || !validBlock(saved+1) {
+		if err != nil || saved < 0 || saved > ceiling || !validBlock(saved+1) {
 			// The cards below still know the counter; a fresh file is written.
 			log.Printf("attention: resetting unreadable %s", c.path)
 			saved = 0
@@ -63,7 +63,7 @@ func (s *server) initAttention(dir string, now time.Time) error {
 		return err
 	}
 	for _, n := range s.push.notifs {
-		if b := max(n.Obs, n.ResolvedObs) >> obsBits; validBlock(b + 1) {
+		if b := max(n.Obs, n.ResolvedObs) >> obsBits; b <= ceiling && validBlock(b+1) {
 			saved = max(saved, b)
 		}
 	}
@@ -82,15 +82,11 @@ func (s *server) initAttention(dir string, now time.Time) error {
 			continue
 		}
 		a := c.session(n.SessionID)
-		if a.runs == nil {
-			a.runs = make(map[string]promptRun)
-		}
-		seed := attentionInfo{ID: n.AttentionID, runKey: n.RunKey}
-		a.putRun(seed, promptRun{id: n.PromptID, exact: seed.exactID(), notified: true})
+		a.open = append(a.open, &occurrence{id: n.PromptID, pane: n.Pane, transcriptID: n.TranscriptID, frames: []string{n.Frame}, carded: true, unanchored: n.Unanchored})
 		a.baselined = true
 		c.m[n.SessionID] = attentionInfo{
 			Pending: true, Unavailable: true, Kind: n.Kind, ID: n.AttentionID,
-			PromptID: n.PromptID, Obs: n.Obs, unanchored: n.Unanchored, runKey: n.RunKey,
+			PromptID: n.PromptID, Obs: n.Obs, unanchored: n.Unanchored, pane: n.Pane, frame: n.Frame, transcriptID: n.TranscriptID,
 		}
 	}
 	return nil
@@ -167,128 +163,171 @@ func (a *attentionSession) deadSession(se sessionInfo, tick uint64, live map[str
 	return dead
 }
 
-func (a *attentionSession) updateRuns(prev attentionInfo, info *attentionInfo) {
-	if !info.Pending {
-		a.runs = nil
-		return
-	}
-	old := a.runs
-	a.runs = make(map[string]promptRun, 2+len(info.alsoPending))
-	for _, id := range info.alsoPending {
-		run, ok := old[id]
-		if !ok {
-			run.id = id + "@" + strconv.FormatInt(info.Obs, 10)
+// Prefer a transcript identity over every frame alias. When the transcript
+// is missing, the newest matching occurrence in this pane wins.
+func (a *attentionSession) match(info attentionInfo) *occurrence {
+	var byFrame, unanchored *occurrence
+	for _, o := range a.open {
+		if o.pane != info.pane {
+			continue
 		}
-		a.runs[id] = run
-	}
-	run, ok := old[info.ID]
-	if !ok && info.runKey != "" {
-		run, ok = old[info.runKey]
-		if exact := info.exactID(); ok && exact != "" && run.exact != "" && run.exact != exact {
-			run, ok = promptRun{}, false // the transcript says it is another question
+		if info.transcriptID != "" {
+			if o.transcriptID == info.transcriptID {
+				return o
+			}
+			if o.transcriptID != "" {
+				continue
+			}
+		}
+		if slices.Contains(o.frames, info.frame) {
+			byFrame = o
+		}
+		if info.unanchored && o.unanchored && info.transcriptID == "" {
+			unanchored = o
 		}
 	}
-	if !ok && prev.Kind == "approval" && info.Kind == "approval" && (prev.unanchored || info.unanchored) {
-		run, ok = old[prev.ID]
+	if byFrame != nil {
+		return byFrame
 	}
-	if !ok {
-		run.id = info.ID + "@" + strconv.FormatInt(info.Obs, 10)
-	}
-	if exact := info.exactID(); exact != "" {
-		run.exact = exact
-	}
-	a.putRun(*info, run)
-	info.PromptID = run.id
+	return unanchored
 }
 
-func (a *attentionSession) putRun(info attentionInfo, run promptRun) {
-	a.runs[info.ID] = run
-	if info.runKey != "" {
-		a.runs[info.runKey] = run
+func (a *attentionSession) identify(s *server, id string, info *attentionInfo) *occurrence {
+	if info.frame == "" {
+		info.frame = info.ID
 	}
-}
-
-// exactID is set when the ID names one question for certain, unlike a
-// fingerprint of what the pane shows.
-func (i attentionInfo) exactID() string {
-	if strings.HasPrefix(i.ID, "claude-askq-") {
-		return i.ID
+	o := a.match(*info)
+	if o == nil {
+		o = &occurrence{id: info.ID + "@" + strconv.FormatInt(info.Obs, 10), pane: info.pane, unanchored: info.unanchored}
+		a.open = append(a.open, o)
 	}
-	return ""
-}
-
-var promptFirstOption = regexp.MustCompile(`(?m)^[ \t│]*[❯›>•*]?[ \t]*1[.)][ \t]`)
-
-// promptRunKey identifies a dialog by what it asks, in the text above its
-// options. The cursor, a typed amendment, the footer, line wraps and frames
-// change while it waits. Two dialogs that share a key without an idle read in
-// between share a card, so a live prompt is never resolved by mistake.
-func promptRunKey(dialog string) string {
-	if at := promptFirstOption.FindAllStringIndex(dialog, -1); len(at) > 0 {
-		dialog = dialog[:at[len(at)-1][0]]
-	}
-	return foldRunKey(dialog)
-}
-
-func foldRunKey(text string) string {
-	return "run-" + strconv.FormatUint(hashStr(strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || strings.ContainsRune("│─╭╮╰╯", r) {
-			return -1
+	if info.transcriptID != "" && o.transcriptID == "" {
+		o.transcriptID = info.transcriptID
+		if o.carded {
+			s.push.learnTranscript(id, o.id, o.transcriptID)
 		}
-		return r
-	}, text)), 16)
+	}
+	if len(o.frames) == 0 || info.transcriptID != "" && !slices.Contains(o.frames, info.frame) {
+		o.frames = append(o.frames, info.frame)
+	}
+	info.PromptID = o.id
+	return o
 }
 
-// The first notifying sweep baselines pre-existing prompts. A probe seeing
-// the next run first must not consume its one notification.
-func (a *attentionSession) takeUnnotified(info attentionInfo) bool {
-	first := !a.baselined
-	a.baselined = true
-	if !info.Pending {
+// A different frame alone is not evidence that the earlier prompt was answered.
+func (a *attentionSession) shouldRecord(current *occurrence) bool {
+	if current.carded {
 		return false
 	}
-	run := a.runs[info.ID]
-	if run.notified {
-		return false
+	if current.transcriptID != "" {
+		return true
 	}
-	run.notified = true
-	a.putRun(info, run)
-	return !first
+	for _, o := range a.open {
+		if o.carded && o.pane == current.pane {
+			return false
+		}
+	}
+	return true
 }
 
-// Caller holds the session gate. Unknown changes only the availability flag:
-// it never advances obs, ends a run, or emits a false negative to older PWAs.
-func (s *server) commitAttention(id string, a *attentionSession, info attentionInfo) attentionInfo {
-	c := s.attn
+// Inputs and deferred delivery for one serialized capture. No network I/O
+// takes place under the session gate.
+type attentionRead struct {
+	sweep, notify, dead bool
+	payload             pushPayload
+	card                notification
+	silent              bool
+}
+
+func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[string]bool {
+	proven := make(map[string]bool)
+	idle := !info.Unavailable && !info.Pending && info.pane != ""
+	if read.dead || idle && info.sole {
+		proven[""] = true
+	}
+	for _, o := range a.open {
+		if read.dead || idle && (o.pane == info.pane || o.pane == "" && info.sole) ||
+			o.transcriptID != "" && (slices.Contains(info.answered, o.transcriptID) || info.pane == o.pane && info.listed != nil && !slices.Contains(info.listed, o.transcriptID)) {
+			proven[o.id] = true
+		}
+	}
+	return proven
+}
+
+func (c *attentionCache) nextObservation() (int64, error) {
 	c.mu.Lock()
-	prev := c.m[id]
+	defer c.mu.Unlock()
 	next := c.obs + 1
-	if !info.Unavailable && next>>obsBits != c.obs>>obsBits {
+	if next>>obsBits != c.obs>>obsBits {
 		if err := c.reserve(next >> obsBits); err != nil {
-			log.Printf("attention: %v", err)
-			info.Unavailable = true
+			return 0, err
 		}
-	}
-	if info.Unavailable || (info.Pending && info.ID == "") {
-		prev.Unavailable = true
-		c.m[id] = prev
-		c.mu.Unlock()
-		return attentionInfo{Unavailable: true}
 	}
 	c.obs = next
-	info.Obs = next
-	a.updateRuns(prev, &info)
-	c.m[id] = info
+	return next, nil
+}
+
+func (s *server) commitAttention(id string, a *attentionSession, info attentionInfo) attentionInfo {
+	return s.applyAttention(sessionInfo{ID: id}, a, info, &attentionRead{})
+}
+
+// The caller owns the session gate from before capture through this commit.
+// A parser miss affects availability only. Independent proofs can still
+// arrive on that read, e.g. a tool_result while the terminal is redrawing.
+func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attentionInfo, read *attentionRead) attentionInfo {
+	c := s.attn
+	prev, _ := c.get(se.ID)
+	if read.sweep {
+		read.silent = !a.baselined
+		a.baselined = true
+	}
+	if info.Pending && info.ID == "" {
+		info = attentionInfo{Unavailable: true}
+	}
+	proven := a.proofs(info, read)
+	if !info.Unavailable || len(proven) > 0 {
+		obs, err := c.nextObservation()
+		if err != nil {
+			log.Printf("attention: %v", err)
+			info = attentionInfo{Unavailable: true}
+			proven = nil
+		} else {
+			info.Obs = obs
+		}
+	}
+	a.open = slices.DeleteFunc(a.open, func(o *occurrence) bool { return proven[o.id] })
+	var current *occurrence
+	if info.Pending && !info.Unavailable {
+		current = a.identify(s, se.ID, &info)
+		if read.sweep && read.notify && s.push != nil && a.shouldRecord(current) {
+			read.payload, read.card = s.recordAttention(se, info)
+			current.carded = read.card.ID != ""
+		}
+	}
+	if !info.Unavailable {
+		// Do not retain an unbounded history of uncaptured redraws or muted frames.
+		a.open = slices.DeleteFunc(a.open, func(o *occurrence) bool { return !o.carded && o != current })
+	}
+	row := info
+	if info.Unavailable {
+		row = prev
+		row.Unavailable = true
+		if prev.Pending && prev.PromptID != "" && proven[prev.PromptID] {
+			row = attentionInfo{Unavailable: true, Obs: info.Obs}
+		}
+	}
+	c.mu.Lock()
+	c.m[se.ID] = row
 	c.mu.Unlock()
 	var resolved []string
-	if s.push != nil {
-		resolved = s.push.resolve(id, info.Obs, a.runs)
+	if len(proven) > 0 && s.push != nil {
+		resolved = s.push.resolve(se.ID, info.Obs, proven)
 	}
-	if s.hub != nil && (len(resolved) > 0 || prev.Pending != info.Pending || prev.ID != info.ID || !slices.Equal(prev.Actions, info.Actions)) {
+	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || read.sweep && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
 		s.hub.publish(map[string]any{
-			"type": "attention", "sessionId": id, "pending": info.Pending, "kind": info.Kind,
-			"attentionId": info.ID, "n": len(info.Questions), "readOnly": info.ReadOnly, "ts": time.Now().Unix(),
-			"obs": info.Obs, "promptId": info.PromptID, "resolved": resolved,
+			"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
+			"attentionId": row.ID, "n": len(row.Questions), "readOnly": row.ReadOnly, "ts": time.Now().Unix(),
+			"obs": info.Obs, "promptId": row.PromptID, "resolved": resolved,
 		})
 	}
 	return info
@@ -300,11 +339,12 @@ func (s *server) probeAttention(ctx context.Context, se sessionInfo) attentionIn
 		return attentionInfo{Unavailable: true}
 	}
 	defer a.unlock()
-	pane, paneErr := s.paneFor(ctx, se)
-	info, err := s.adapterFor(se).Attention(ctx, se, pane, paneErr == nil)
+	capture, paneErr := s.captureFor(ctx, se)
+	info, err := s.adapterFor(se).Attention(ctx, se, capture.text, paneErr == nil)
 	if err != nil || ctx.Err() != nil {
 		info = attentionInfo{Unavailable: true}
 	}
+	info = capture.bind(info)
 	if !info.Unavailable {
 		a.lastMiss = 0
 	}

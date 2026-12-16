@@ -43,6 +43,7 @@ type codexParseState struct {
 	lastComment    string
 	toolCalls      map[string]codexToolCall
 	attention      *attentionInfo
+	answered       []string
 	seq            int64
 	version        string
 	supported      bool
@@ -325,6 +326,9 @@ func (st *codexParseState) applyResponseItem(env codexEnvelope) {
 			}
 		}
 	case "function_call_output", "custom_tool_call_output":
+		if st.toolCalls[p.CallID].Name == "request_user_input" {
+			st.answered = append(st.answered, p.CallID)
+		}
 		delete(st.toolCalls, p.CallID)
 		if st.attention != nil && st.attention.ID == p.CallID {
 			st.attention = nil
@@ -353,6 +357,7 @@ func (st *codexParseState) project() {
 	if st.attention != nil && st.working {
 		st.snapshot.Attention = *st.attention
 	}
+	st.snapshot.Attention.answered = st.answered
 	if !st.supported {
 		if st.version == "" {
 			st.snapshot.DegradedReason = "Codex rollout metadata is incomplete"

@@ -757,7 +757,8 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
-	var ids []string
+	pane := "opencode:" + sid
+	ids := make([]string, 0, len(perms.Data)+len(forms.Data))
 	for _, p := range perms.Data {
 		ids = append(ids, p.ID)
 	}
@@ -775,11 +776,11 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 			actions = []string{"approve-once", "approve-prefix", "decline"}
 			text += "\n(always allows: " + strings.Join(p.Save, ", ") + ")"
 		}
-		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, alsoPending: ids[1:]}, nil
+		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, listed: ids, pane: pane, transcriptID: p.ID, frame: p.ID}, nil
 	}
 	if len(forms.Data) > 0 {
 		f := forms.Data[0]
-		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title, alsoPending: ids[1:]}
+		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title, listed: ids, pane: pane, transcriptID: f.ID, frame: f.ID}
 		for _, fl := range f.Fields {
 			if fl.Hidden {
 				continue
@@ -798,7 +799,7 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 		}
 		return info, nil
 	}
-	return attentionInfo{}, nil
+	return attentionInfo{listed: ids, pane: pane}, nil
 }
 
 func (a opencodeAdapter) Attention(ctx context.Context, se sessionInfo, _ string, _ bool) (attentionInfo, error) {

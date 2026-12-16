@@ -80,19 +80,20 @@ func (a codexAdapter) Attention(ctx context.Context, se sessionInfo, pane string
 }
 
 func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInfo {
-	// A rollout alone cannot rule out a pane approval, even if a stale
-	// activity sample says idle. The watcher handles confirmed death separately.
-	if !paneOK || strings.TrimSpace(stripANSI(pane)) == "" {
-		return attentionInfo{Unavailable: true}
-	}
-	if dialog, ok := parseCodexApprovalDialog(pane); ok {
-		info := attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), runKey: dialog.runKey}
-		if snap.Attention.Pending {
-			info.alsoPending = []string{snap.Attention.ID}
+	// No verified Codex idle/working captures yet. Even an idle rollout is
+	// not proof that the pane is clear. Tool outputs are independent evidence.
+	info := snap.Attention
+	if paneOK && strings.TrimSpace(stripANSI(pane)) != "" {
+		if dialog, ok := parseCodexApprovalDialog(pane); ok {
+			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, answered: info.answered}
 		}
-		return info
+		if info.Pending {
+			info.transcriptID = info.ID
+			info.frame = info.ID
+			return info
+		}
 	}
-	return snap.Attention
+	return attentionInfo{Unavailable: true, answered: info.answered}
 }
 
 func availableCodexApprovalActions(dialog codexDialog) []string {

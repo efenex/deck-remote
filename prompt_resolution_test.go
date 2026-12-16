@@ -40,8 +40,7 @@ func newPromptRig(t *testing.T, tool string) *promptRig {
 	s.cfg.tmuxBin, _ = fakeTmux(t, `cd "$PROMPT_DIR" || exit 1
 case "$1" in
  list-panes) if test -f fault; then echo 'error connecting to fake' >&2; exit 1; fi; cat names;;
- display-message|capture-pane) if [ "$1" = display-message ]; then if test -f meta; then cat meta; else echo "100 %1 1"; fi; fi
-   cat pane || exit 1
+ capture-pane) cat pane || exit 1
    if mkdir block/first 2>/dev/null; then
      while test ! -f release; do sleep 0.01; done
    elif test -d block; then touch second; fi;;

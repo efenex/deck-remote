@@ -23,18 +23,20 @@ const (
 )
 
 type notification struct {
-	PromptID    string `json:"promptId,omitempty"`
-	AttentionID string `json:"attentionId,omitempty"`
-	Obs         int64  `json:"obs,omitempty"`
-	ResolvedObs int64  `json:"resolvedObs,omitempty"`
-	Unanchored  bool   `json:"unanchored,omitempty"`
-	RunKey      string `json:"runKey,omitempty"`
-	ID          string `json:"id"`
-	At          int64  `json:"at"` // unix milliseconds
-	Kind        string `json:"kind"`
-	SessionID   string `json:"sessionId,omitempty"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
+	PromptID     string `json:"promptId,omitempty"`
+	AttentionID  string `json:"attentionId,omitempty"`
+	Obs          int64  `json:"obs,omitempty"`
+	ResolvedObs  int64  `json:"resolvedObs,omitempty"`
+	Unanchored   bool   `json:"unanchored,omitempty"`
+	Pane         string `json:"pane,omitempty"`
+	TranscriptID string `json:"transcriptId,omitempty"`
+	Frame        string `json:"frame,omitempty"`
+	ID           string `json:"id"`
+	At           int64  `json:"at"` // unix milliseconds
+	Kind         string `json:"kind"`
+	SessionID    string `json:"sessionId,omitempty"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
 	// File is set on kind "file": the SendUserFile card (sentfile.go).
 	File *sentCard `json:"file,omitempty"`
 }
@@ -74,7 +76,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 	}
 	now := time.Now()
 	n := notification{
-		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored, RunKey: p.prompt.runKey,
+		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored, Pane: p.prompt.pane, TranscriptID: p.prompt.transcriptID, Frame: p.prompt.frame,
 		ID:        strconv.FormatInt(now.UnixNano(), 36),
 		At:        now.UnixMilli(),
 		Kind:      p.Kind,
@@ -86,7 +88,17 @@ func (pm *pushManager) record(p pushPayload) notification {
 	pm.mu.Lock()
 	pm.notifs = append(pm.notifs, n)
 	if over := len(pm.notifs) - notifKeep; over > 0 {
-		pm.notifs = append([]notification(nil), pm.notifs[over:]...)
+		// This is a soft limit when all entries are live prompts.
+		kept := pm.notifs[:0]
+		for _, entry := range pm.notifs {
+			if over > 0 && !entry.openPrompt() {
+				over--
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		clear(pm.notifs[len(kept):])
+		pm.notifs = kept
 	}
 	pm.saveNotifsLocked()
 	pm.mu.Unlock()
@@ -127,28 +139,34 @@ func (s *server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
 }
 
-// resolve is monotone. A card from an older binary or an external push
-// cannot be tied to a run: only a later, definitive empty set retires it.
-func (pm *pushManager) resolve(id string, obs int64, runs map[string]promptRun) []string {
+func (n notification) openPrompt() bool {
+	return n.ResolvedObs == 0 && (n.Kind == "approval" || n.Kind == "question")
+}
+
+// A later transcript can identify a card first seen only on screen. Save
+// this even when there is no verdict: it must survive a cold restart.
+func (pm *pushManager) learnTranscript(session, prompt, transcript string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for i := range pm.notifs {
+		n := &pm.notifs[i]
+		if n.SessionID == session && n.PromptID == prompt && n.openPrompt() && n.TranscriptID == "" {
+			n.TranscriptID = transcript
+			pm.saveNotifsLocked()
+			return
+		}
+	}
+}
+
+// Only explicit proofs change a verdict. The empty ID denotes unbound legacy
+// or external cards; it is never inferred from an empty set of current prompts.
+func (pm *pushManager) resolve(id string, obs int64, proven map[string]bool) []string {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	var ids []string
 	for i := range pm.notifs {
 		n := &pm.notifs[i]
-		if n.SessionID != id || n.ResolvedObs != 0 || n.Obs >= obs || (n.Kind != "question" && n.Kind != "approval") {
-			continue
-		}
-		if n.PromptID == "" && len(runs) != 0 {
-			continue
-		}
-		pending := false
-		for _, run := range runs {
-			if run.id == n.PromptID {
-				pending = true
-				break
-			}
-		}
-		if pending {
+		if n.SessionID != id || !n.openPrompt() || !proven[n.PromptID] {
 			continue
 		}
 		n.ResolvedObs = obs

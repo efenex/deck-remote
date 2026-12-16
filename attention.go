@@ -27,18 +27,19 @@ type attentionQuestion struct {
 }
 
 type attentionInfo struct {
-	Obs         int64  `json:"obs,omitempty"`
-	PromptID    string `json:"promptId,omitempty"`
-	alsoPending []string
-	unanchored  bool
-	runKey      string              // identity across redraws (promptRunKey); ID stays exact for the respond guard
-	MenuState   string              `json:"menuState,omitempty"`
-	Pending     bool                `json:"pending"`
-	Kind        string              `json:"kind,omitempty"` // approval | question
-	ID          string              `json:"id,omitempty"`
-	Text        string              `json:"text,omitempty"`
-	Questions   []attentionQuestion `json:"questions,omitempty"`
-	Actions     []string            `json:"actions,omitempty"`
+	Obs      int64  `json:"obs,omitempty"`
+	PromptID string `json:"promptId,omitempty"`
+	// Evidence stays server-side. A nil listed slice is NOT an empty service listing.
+	pane, frame, transcriptID string
+	sole, unanchored          bool
+	answered, listed          []string
+	MenuState                 string              `json:"menuState,omitempty"`
+	Pending                   bool                `json:"pending"`
+	Kind                      string              `json:"kind,omitempty"` // approval | question
+	ID                        string              `json:"id,omitempty"`
+	Text                      string              `json:"text,omitempty"`
+	Questions                 []attentionQuestion `json:"questions,omitempty"`
+	Actions                   []string            `json:"actions,omitempty"`
 	// ExpiresAt (unix seconds) is when the harness will auto-block the request itself
 	// (Claude's "will automatically block this request in M:SS" unattended-session timer).
 	ExpiresAt   int64 `json:"expiresAt,omitempty"`
@@ -160,7 +161,7 @@ type codexDialogChoice struct {
 type codexDialog struct {
 	Text       string
 	ID         string
-	runKey     string
+	frame      string
 	Choices    []codexDialogChoice
 	SelectedAt int
 }
@@ -228,7 +229,7 @@ func parseCodexApprovalDialog(pane string) (codexDialog, bool) {
 		return codexDialog{}, false
 	}
 	text := dialogExcerptLines(dialogText, 24)
-	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), runKey: promptRunKey(dialogText), Choices: choices, SelectedAt: selected}, true
+	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), frame: promptFrame(dialogText), Choices: choices, SelectedAt: selected}, true
 }
 
 func dialogExcerptLines(pane string, maxLines int) string {
