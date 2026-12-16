@@ -382,6 +382,7 @@
   // every refresh until the app is restarted.
   const LIVE_DEFAULTS = {
     working: false, stalled: false, needsAttention: false,
+    attentionKind: '', attentionN: 0, attentionState: '', attentionObs: 0, promptId: '',
     activity: '', currentTool: '', state: '', degradedReason: '', ctx: null,
   };
   // lastReply / lastActivity are deliberately not reset: a transient snapshot

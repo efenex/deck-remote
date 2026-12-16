@@ -92,7 +92,7 @@ func (a genericAdapter) observe(context.Context, sessionInfo, string, bool) (obs
 }
 func (a genericAdapter) History(context.Context, sessionInfo) ([]histMsg, error) { return nil, nil }
 func (a genericAdapter) Attention(context.Context, sessionInfo, string, bool) (attentionInfo, error) {
-	return attentionInfo{}, nil
+	return attentionInfo{Unavailable: true}, nil // nothing was read, so nothing is ruled out
 }
 func (a genericAdapter) Deliver(context.Context, sessionInfo, string, string, string, bool) (deliveryResult, error) {
 	return deliveryResult{}, errTerminalOnly

@@ -222,10 +222,11 @@ func shortEndpoint(ep string) string {
 }
 
 type pushPayload struct {
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	SessionID string `json:"sessionId"`
-	Kind      string `json:"kind"` // "reply" | "approval" | "question" | "stall"
+	prompt    attentionInfo // inbox identity, never sent to the push gateway
+	Title     string        `json:"title"`
+	Body      string        `json:"body"`
+	SessionID string        `json:"sessionId"`
+	Kind      string        `json:"kind"` // "reply" | "approval" | "question" | "stall"
 	// ID is the inbox entry this push records; URL deep-links a tap to it.
 	ID  string `json:"id,omitempty"`
 	URL string `json:"url,omitempty"`
@@ -251,7 +252,14 @@ func (pm *pushManager) send(p pushPayload) {
 	}
 	// Into the inbox first, full body intact: foreground suppression only
 	// skips the OS notification, not the record.
-	n := pm.record(p)
+	pm.deliver(p, pm.record(p))
+}
+
+// A fast probe can already resolve the recorded card while delivery blocks.
+func (pm *pushManager) deliver(p pushPayload, n notification) {
+	if pm.onNotify != nil {
+		pm.onNotify(n)
+	}
 	p.ID, p.URL = n.ID, "/?notif="+n.ID
 	if pm.suppressed() {
 		return
@@ -370,7 +378,21 @@ func (s *server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 	if b.Kind == "" {
 		b.Kind = "notify"
 	}
-	s.push.send(pushPayload{Title: b.Title, Body: b.Body, SessionID: b.SessionID, Kind: b.Kind})
+	p := pushPayload{Title: b.Title, Body: b.Body, SessionID: b.SessionID, Kind: b.Kind}
+	if b.SessionID != "" && (b.Kind == "approval" || b.Kind == "question") {
+		if s.push.allow(b.Kind) {
+			// Don't let an in-flight older capture retire a just-arrived external card.
+			a := s.attn.session(b.SessionID)
+			if !a.lock(r.Context()) {
+				return
+			}
+			n := s.push.record(p)
+			a.unlock()
+			s.push.deliver(p, n)
+		}
+	} else {
+		s.push.send(p)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

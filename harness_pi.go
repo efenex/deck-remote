@@ -94,6 +94,7 @@ func (a piAdapter) observe(_ context.Context, se sessionInfo, pane string, paneO
 		obs.State, obs.DegradedReason = "idle", err.Error()
 		return obs, nil
 	}
+	snap.Attention, _ = a.Attention(context.Background(), se, pane, paneOK)
 	snap.Activity = a.activityAt(se, snap, tail, pane, paneOK, obs.sampledAt)
 	obs.cachedStall, snap.Activity.Stalled = snap.Activity.Stalled, false
 	if snap.Activity.Working {
@@ -145,8 +146,9 @@ func (a piAdapter) History(ctx context.Context, se sessionInfo) ([]histMsg, erro
 	return snap.Messages, nil
 }
 
-func (a piAdapter) Attention(context.Context, sessionInfo, string, bool) (attentionInfo, error) {
-	return attentionInfo{}, nil
+func (a piAdapter) Attention(_ context.Context, _ sessionInfo, pane string, paneOK bool) (attentionInfo, error) {
+	_, ok := piEditorDraft(pane)
+	return attentionInfo{Unavailable: !paneOK || !ok}, nil
 }
 
 func (a piAdapter) Deliver(ctx context.Context, se sessionInfo, text, delivery, pane string, paneOK bool) (deliveryResult, error) {

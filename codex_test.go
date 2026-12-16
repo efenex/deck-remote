@@ -361,21 +361,21 @@ func TestCodexRequestCorrelationUsesTaskBoundary(t *testing.T) {
 }
 
 func TestAttentionWatcherDeduplicatesAndRearms(t *testing.T) {
-	sw := &sessWatch{}
-	info := attentionInfo{Pending: true, ID: "q1", Kind: "question"}
-	if stepAttentionNotification(sw, true, info) {
-		t.Fatal("first-sight attention should be baselined")
+	r := newPromptRig(t, "claude")
+	pushes := 0
+	r.s.push.onNotify = func(notification) { pushes++ }
+	r.show(claudeDialog)
+	r.sweep()
+	if len(r.cards()) != 1 || pushes != 0 {
+		t.Fatal("baseline must create one silent card")
 	}
-	if stepAttentionNotification(sw, false, info) {
-		t.Fatal("same attention id notified twice")
+	r.show(composer(t))
+	r.show(claudeDialog)
+	r.sweep()
+	if len(r.cards()) != 2 || pushes != 1 {
+		t.Fatal("did not rearm")
 	}
-	if !stepAttentionNotification(sw, false, attentionInfo{Pending: true, ID: "q2", Kind: "question"}) {
-		t.Fatal("new attention id was not notified")
-	}
-	_ = stepAttentionNotification(sw, false, attentionInfo{})
-	if !stepAttentionNotification(sw, false, info) {
-		t.Fatal("cleared attention did not rearm notification")
-	}
+
 }
 
 func testServer(t *testing.T, cfg config) *server {

@@ -432,9 +432,9 @@ func (f *fakeOpencode) handler(t *testing.T) http.Handler {
 			}
 			w.Write([]byte(`{"data":[{"id":"m2","type":"assistant","time":{"created":2000},"finish":"stop","content":[{"type":"text","text":"hi"}]},{"id":"m1","type":"user","time":{"created":1000},"text":"hello"}],"cursor":{}}`))
 		case strings.HasSuffix(path, "/permission"):
-			json.NewEncoder(w).Encode(map[string]any{"data": f.perms})
+			json.NewEncoder(w).Encode(map[string]any{"data": append([]ocPermission{}, f.perms...)})
 		case strings.HasSuffix(path, "/form"):
-			json.NewEncoder(w).Encode(map[string]any{"data": f.forms})
+			json.NewEncoder(w).Encode(map[string]any{"data": append([]ocForm{}, f.forms...)})
 		case strings.HasPrefix(path, "/api/session/"):
 			w.Write([]byte(`{"data":{"id":"x"}}`))
 		default:

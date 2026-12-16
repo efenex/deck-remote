@@ -204,10 +204,15 @@ func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, e
 			sessions[i].Capabilities.Subagents = childCapabilities(sessions[i])
 			sessions[i].Subagents = s.childSummary(rctx, sessions[i])
 			attn, ok := s.attn.get(sessions[i].ID)
-			if !ok {
-				attn = snap.Attention
+			sessions[i].AttentionState = "none"
+			if !ok || attn.Unavailable {
+				sessions[i].AttentionState = "unknown"
+			} else if attn.Pending {
+				sessions[i].AttentionState = "pending"
 			}
+			sessions[i].AttentionObs, sessions[i].PromptID = attn.Obs, attn.PromptID
 			sessions[i].NeedsAttention = attn.Pending
+			sessions[i].AttentionKind, sessions[i].AttentionN = "", 0
 			if attn.Pending {
 				sessions[i].AttentionKind, sessions[i].AttentionN = attn.Kind, len(attn.Questions)
 			}

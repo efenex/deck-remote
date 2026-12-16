@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -29,13 +27,19 @@ type attentionQuestion struct {
 }
 
 type attentionInfo struct {
-	MenuState string              `json:"menuState,omitempty"`
-	Pending   bool                `json:"pending"`
-	Kind      string              `json:"kind,omitempty"` // approval | question
-	ID        string              `json:"id,omitempty"`
-	Text      string              `json:"text,omitempty"`
-	Questions []attentionQuestion `json:"questions,omitempty"`
-	Actions   []string            `json:"actions,omitempty"`
+	Obs      int64  `json:"obs,omitempty"`
+	PromptID string `json:"promptId,omitempty"`
+	// Evidence stays server-side. A nil listed slice is NOT an empty service listing.
+	pane, frame, transcriptID string
+	sole, unanchored          bool
+	answered, listed, gone    []string
+	MenuState                 string              `json:"menuState,omitempty"`
+	Pending                   bool                `json:"pending"`
+	Kind                      string              `json:"kind,omitempty"` // approval | question
+	ID                        string              `json:"id,omitempty"`
+	Text                      string              `json:"text,omitempty"`
+	Questions                 []attentionQuestion `json:"questions,omitempty"`
+	Actions                   []string            `json:"actions,omitempty"`
 	// ExpiresAt (unix seconds) is when the harness will auto-block the request itself
 	// (Claude's "will automatically block this request in M:SS" unattended-session timer).
 	ExpiresAt   int64 `json:"expiresAt,omitempty"`
@@ -54,6 +58,7 @@ type attentionAnswer struct {
 }
 
 type attentionResponseRequest struct {
+	pane        string            // server-side target, never trusted from the request body
 	MenuState   string            `json:"menuState,omitempty"`
 	SessionID   string            `json:"sessionId"`
 	Profile     string            `json:"profile"`
@@ -63,57 +68,13 @@ type attentionResponseRequest struct {
 }
 
 type attentionResponseResult struct {
-	SessionID   string `json:"sessionId"`
-	AttentionID string `json:"attentionId,omitempty"`
-	Responded   bool   `json:"responded"`
-	Cleared     bool   `json:"cleared,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-}
-
-type attentionCache struct {
-	mu sync.RWMutex
-	m  map[string]attentionInfo
-}
-
-func newAttentionCache() *attentionCache { return &attentionCache{m: map[string]attentionInfo{}} }
-
-func (c *attentionCache) set(id string, info attentionInfo) {
-	c.mu.Lock()
-	c.m[id] = info
-	c.mu.Unlock()
-}
-
-// swap stores info and returns what was there.
-func (c *attentionCache) swap(id string, info attentionInfo) attentionInfo {
-	c.mu.Lock()
-	prev := c.m[id]
-	c.m[id] = info
-	c.mu.Unlock()
-	return prev
-}
-
-// noteAttention records a session's attention state from the sweep and, when the pending request
-// appeared, changed or went away, tells the open phones at once: a card must not wait for a
-// sheet reopen or a shield tap (task deckremote-card-live).
-func (s *server) noteAttention(id string, info attentionInfo) {
-	prev := s.attn.swap(id, info)
-	if prev.Pending == info.Pending && prev.ID == info.ID && slices.Equal(prev.Actions, info.Actions) {
-		return
-	}
-	if s.hub == nil {
-		return
-	}
-	s.hub.publish(map[string]any{
-		"type": "attention", "sessionId": id, "pending": info.Pending, "kind": info.Kind,
-		"attentionId": info.ID, "n": len(info.Questions), "readOnly": info.ReadOnly, "ts": time.Now().Unix(),
-	})
-}
-
-func (c *attentionCache) get(id string) (attentionInfo, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	info, ok := c.m[id]
-	return info, ok
+	verified      bool   // explicit service receipt, not a local parser miss
+	attentionInfo        // fresh post-response observation; Cleared describes the action only
+	SessionID     string `json:"sessionId"`
+	AttentionID   string `json:"attentionId,omitempty"`
+	Responded     bool   `json:"responded"`
+	Cleared       bool   `json:"cleared,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 func (s *server) handleAttention(w http.ResponseWriter, r *http.Request) {
@@ -129,13 +90,7 @@ func (s *server) handleAttention(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	pane, paneErr := s.sessionPane(ctx, se.ID)
-	info, err := s.adapterFor(se).Attention(ctx, se, pane, paneErr == nil)
-	if err != nil {
-		writeJSON(w, http.StatusOK, attentionInfo{Unavailable: true})
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+	writeJSON(w, http.StatusOK, s.probeAttention(ctx, se))
 }
 
 func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +123,8 @@ func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	target := s.responseTarget(se.ID, req.AttentionID)
+	req.pane = target.pane
 	result, err := s.adapterFor(se).RespondAttention(ctx, se, req)
 	if err != nil {
 		body := map[string]any{"error": err.Error()}
@@ -188,6 +145,7 @@ func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, body)
 		return
 	}
+	result.attentionInfo = s.afterResponse(ctx, se, target, result)
 	s.hub.publish(map[string]any{
 		"type": "attention-result", "sessionId": se.ID,
 		"attentionId": req.AttentionID, "responded": result.Responded,
@@ -207,6 +165,7 @@ type codexDialogChoice struct {
 type codexDialog struct {
 	Text       string
 	ID         string
+	frame      string
 	Choices    []codexDialogChoice
 	SelectedAt int
 }
@@ -274,7 +233,7 @@ func parseCodexApprovalDialog(pane string) (codexDialog, bool) {
 		return codexDialog{}, false
 	}
 	text := dialogExcerptLines(dialogText, 24)
-	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), Choices: choices, SelectedAt: selected}, true
+	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), frame: promptFrame(dialogText), Choices: choices, SelectedAt: selected}, true
 }
 
 func dialogExcerptLines(pane string, maxLines int) string {

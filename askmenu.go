@@ -62,10 +62,11 @@ type pendingAsk struct {
 const askTailBytes = 2 << 20
 
 type askCacheEntry struct {
-	size  int64
-	mtime time.Time
-	ask   pendingAsk
-	ok    bool
+	answered []string
+	size     int64
+	mtime    time.Time
+	ask      pendingAsk
+	ok       bool
 }
 
 var askCache = struct {
@@ -76,17 +77,22 @@ var askCache = struct {
 // pendingAskFromTranscript returns the unanswered AskUserQuestion at the end of a Claude
 // transcript. Cached by size+mtime, so a sweep over an unchanged file costs one stat.
 func pendingAskFromTranscript(path string) (pendingAsk, bool) {
+	ask, ok, _ := askEvidence(path)
+	return ask, ok
+}
+
+func askEvidence(path string) (pendingAsk, bool, []string) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return pendingAsk{}, false
+		return pendingAsk{}, false, nil
 	}
 	askCache.mu.Lock()
 	e, hit := askCache.m[path]
 	askCache.mu.Unlock()
 	if hit && e.size == st.Size() && e.mtime.Equal(st.ModTime()) {
-		return e.ask, e.ok
+		return e.ask, e.ok, e.answered
 	}
-	ask, ok := scanPendingAsk(path, st.Size())
+	ask, ok, answered := scanPendingAsk(path, st.Size())
 	if ok {
 		ask.transcript, ask.offset = path, st.Size()
 	}
@@ -94,9 +100,9 @@ func pendingAskFromTranscript(path string) (pendingAsk, bool) {
 	if len(askCache.m) > 64 {
 		askCache.m = map[string]askCacheEntry{}
 	}
-	askCache.m[path] = askCacheEntry{size: st.Size(), mtime: st.ModTime(), ask: ask, ok: ok}
+	askCache.m[path] = askCacheEntry{size: st.Size(), mtime: st.ModTime(), ask: ask, ok: ok, answered: answered}
 	askCache.mu.Unlock()
-	return ask, ok
+	return ask, ok, answered
 }
 
 type askRecord struct {
@@ -117,16 +123,17 @@ type askBlock struct {
 	} `json:"input"`
 }
 
-func scanPendingAsk(path string, size int64) (pendingAsk, bool) {
+func scanPendingAsk(path string, size int64) (pendingAsk, bool, []string) {
+	var answered []string
 	f, err := os.Open(path)
 	if err != nil {
-		return pendingAsk{}, false
+		return pendingAsk{}, false, nil
 	}
 	defer f.Close()
 	skipFirst := false
 	if size > askTailBytes {
 		if _, err := f.Seek(size-askTailBytes, io.SeekStart); err != nil {
-			return pendingAsk{}, false
+			return pendingAsk{}, false, nil
 		}
 		skipFirst = true // starts mid-line
 	}
@@ -146,8 +153,11 @@ func scanPendingAsk(path string, size int64) (pendingAsk, bool) {
 						switch {
 						case rec.Type == "assistant" && b.Type == "tool_use" && b.Name == "AskUserQuestion" && len(b.Input.Questions) > 0:
 							cur, have = pendingAsk{ToolUseID: b.ID, Questions: b.Input.Questions}, true
-						case b.Type == "tool_result" && have && b.ToolUseID == cur.ToolUseID:
-							have = false
+						case b.Type == "tool_result" && b.ToolUseID != "":
+							answered = append(answered, b.ToolUseID)
+							if b.ToolUseID == cur.ToolUseID {
+								have = false
+							}
 						}
 					}
 				}
@@ -157,7 +167,7 @@ func scanPendingAsk(path string, size int64) (pendingAsk, bool) {
 			break
 		}
 	}
-	return cur, have
+	return cur, have, answered
 }
 
 // --- pane side ---------------------------------------------------------------------------------

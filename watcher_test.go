@@ -42,25 +42,23 @@ func TestWatchAttentionDenylist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pushed []string
-	pm.onNotify = func(n notification) { pushed = append(pushed, n.Kind) }
 	s := &server{push: pm}
 	attn := attentionInfo{Pending: true, ID: "a1", Kind: "approval"}
 
 	// Control: a regular session's pending approval pushes as usual.
-	s.watchAttention(sessionInfo{ID: "s1", Title: "fix the login bug"}, &sessWatch{}, false, attn)
-	if len(pushed) != 1 || pushed[0] != "approval" {
-		t.Fatalf("regular session push = %+v, want one approval", pushed)
+	s.recordAttention(sessionInfo{ID: "s1", Title: "fix the login bug"}, attn)
+	if len(pm.notifs) != 1 || pm.notifs[0].Kind != "approval" {
+		t.Fatalf("regular session push = %+v, want one approval", pm.notifs)
 	}
 
 	t.Setenv("DECK_REMOTE_PUSH_DENY_PREFIXES", "qa-")
-	pushed = nil
-	s.watchAttention(sessionInfo{ID: "s2", Title: "zz-scratch turn test"}, &sessWatch{}, false, attn)
-	s.watchAttention(sessionInfo{ID: "s3", Title: "zz-scratch turn test"}, &sessWatch{}, false,
+	pm.notifs = nil
+	s.recordAttention(sessionInfo{ID: "s2", Title: "zz-scratch turn test"}, attn)
+	s.recordAttention(sessionInfo{ID: "s3", Title: "zz-scratch turn test"},
 		attentionInfo{Pending: true, ID: "q1", Kind: "question"})
-	s.watchAttention(sessionInfo{ID: "s4", Title: "qa-load soak"}, &sessWatch{}, false, attn)
-	if len(pushed) != 0 {
-		t.Fatalf("denylisted sessions pushed: %+v", pushed)
+	s.recordAttention(sessionInfo{ID: "s4", Title: "qa-load soak"}, attn)
+	if len(pm.notifs) != 0 {
+		t.Fatalf("denylisted sessions pushed: %+v", pm.notifs)
 	}
 }
 

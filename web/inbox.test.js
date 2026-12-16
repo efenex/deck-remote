@@ -21,7 +21,7 @@ function makeEnv(notifs, seenAt, routes) {
       classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
       addEventListener(ev, fn) { this._ls[ev] = fn; if (!listeners.has(sel)) listeners.set(sel, {}); listeners.get(sel)[ev] = fn; },
       removeEventListener() {}, append(...c) { this.children.push(...c); }, appendChild(c) { this.children.push(c); return c; },
-      querySelector: () => mkEl('q'), querySelectorAll: () => [], remove() {}, focus() {}, scrollIntoView() {},
+      querySelector: s => s === '#sheetCheckPerm' || s === '#approvalActions' ? get(s) : mkEl('q'), querySelectorAll: () => [], remove() {}, focus() {}, scrollIntoView() {},
       closest: () => null, setAttribute() {}, getAttribute: () => null,
     };
     return e;
@@ -267,7 +267,7 @@ test('event stream retries have an owned deadline and growing, visible attempts'
 function hiddenFilterEnv(hiddenNeedsAttention, onES) {
   const shown = { id: 'shown', title: 'Shown', status: 'idle' };
   const hidden = { id: 'hid', title: 'Hidden', status: 'stopped', needsAttention: hiddenNeedsAttention };
-  const notifs = [{ id: 'n1', at: 1000, kind: 'approval', sessionId: 'hid', title: 'Approve?' }];
+  const notifs = [{ id: 'n1', at: 1000, kind: 'approval', sessionId: 'hid', title: 'Approve?', resolvedObs: hiddenNeedsAttention ? 0 : 4 }];
   const env = makeEnv(notifs, null, (u) => {
     if (u.startsWith('/api/rc/sessions')) {
       return u.includes('all=1') ? { sessions: [shown, hidden] } : { sessions: [shown], view: { label: 'Open', hidden: 1 } };
@@ -281,7 +281,7 @@ function hiddenFilterEnv(hiddenNeedsAttention, onES) {
   return env;
 }
 
-test('Filtered view: a hidden session’s approval is handled once needsAttention clears', async () => {
+test('Filtered view: a hidden session’s approval is handled on a server verdict', async () => {
   for (const [needs, handled] of [[true, false], [false, true]]) {
     const env = hiddenFilterEnv(needs);
     await new Promise((r) => setTimeout(r, 80));
@@ -496,3 +496,496 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
   assert.strictEqual(boxes().find((b) => b.dataset.ask === 'ask-a').value, '');
   assert.strictEqual(env.store.get('dr-tower-drafts'), undefined);
 });
+
+for (const [label, kind, body] of [
+  ['permission', 'approval', 'Permission requested — tap to review'],
+  ['question', 'question', 'Which file?'],
+  ['AskUserQuestion', 'question', 'Which colour? (+1 more)'],
+  ['menu review', 'question', 'Question waiting — tap to answer'],
+]) {
+  test('Inbox refresh excludes a handled ' + label + ' without reading other entries', async () => {
+    const items = [
+      { id: 'done', resolvedObs: 3, at: 3000, sessionId: 'done', kind, body },
+      { id: 'live', at: 2000, sessionId: 'live', kind, body },
+      { id: 'other', at: 1000, sessionId: 'done', kind: 'reply', body: 'Reply' },
+    ];
+    const env = makeEnv(items, 500, u => {
+      if (u.startsWith('/api/rc/sessions')) return { sessions: [
+        { id: 'done', title: 'Done' },
+        { id: 'live', title: 'Live', needsAttention: true, attentionKind: kind },
+      ] };
+      if (u.startsWith('/api/rc/attention?')) return { pending: true, kind };
+    });
+    env.ctx.DeckThread = require('./thread.js');
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+    await new Promise(resolve => setImmediate(resolve));
+    env.els.get('#screenInbox').hidden = false;
+    await env.listeners.get('#inboxRefresh').click();
+    const card = id => env.els.get('#inboxList').children.find(c => c.dataset.id === id);
+    assert.match(card('live').className, /\bunread\b/);
+    assert.match(card('live').innerHTML, /unread-dot/);
+    assert.ok(card('live').innerHTML.includes(body));
+    assert.match(card('other').innerHTML, /unread-dot/);
+    assert.match(card('done').className, /\bhandled\b/);
+    assert.deepEqual({
+      unread: /\bunread\b/.test(card('done').className),
+      dot: card('done').innerHTML.includes('unread-dot'),
+      prompt: /tap to|k-needs/.test(card('done').innerHTML),
+      badge: env.els.get('#inboxBadge').textContent,
+      seen: env.store.get('dr-inbox-seen-at'),
+    }, { unread: false, dot: false, prompt: false, badge: '2', seen: '500' });
+    if (body.startsWith('Which')) assert.ok(card('done').innerHTML.includes(body));
+  });
+}
+
+test('Inbox follows attention events for a filtered session without moving the read cursor', async () => {
+  const sources = [];
+  const env = hiddenFilterEnv(true, es => sources.push(es));
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  const badge = env.els.get('#inboxBadge');
+  assert.equal(badge.textContent, '1');
+  const attention = (pending, kind) => sources.at(-1).onmessage({ data: JSON.stringify({
+    type: 'attention', sessionId: 'hid', pending, kind, obs: pending ? 5 : 4, resolved: pending ? [] : ['n1'],
+  }) });
+  attention(false);
+  assert.equal(badge.hidden, true);
+  assert.match(env.els.get('#inboxList').children.at(-1).className, /handled/);
+  attention(true, 'question');
+  assert.equal(badge.hidden, true, 'a question cannot reopen an approval');
+  assert.equal(env.store.has('dr-inbox-seen-at'), false);
+});
+
+test('Inbox badge reconciles when a filtered session arrives after notifications', async () => {
+  const env = hiddenFilterEnv(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.els.get('#inboxBadge').hidden, true);
+});
+
+test('Inbox checks each pending session once and applies the second notifications read', async () => {
+  const items = ['new', 'old', 'cleared'].map((id, i) => ({
+    id, at: 3000 - i, sessionId: id === 'cleared' ? id : 'live', kind: 'approval',
+  }));
+  const probes = [];
+  const env = makeEnv(items, null, u => {
+    if (u.startsWith('/api/rc/sessions')) return { sessions: ['live', 'cleared'].map(id =>
+      ({ id, title: id, needsAttention: true, attentionKind: 'approval' })) };
+    if (u.startsWith('/api/rc/attention?')) {
+      const id = new URL(u, 'http://x').searchParams.get('id');
+      probes.push(id);
+      if (id === 'cleared') items[2].resolvedObs = 4;
+      items[1].resolvedObs = 3;
+      return id === 'live' ? { pending: false, unavailable: true } : { pending: false, obs: 4 };
+    }
+  });
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  assert.deepStrictEqual(probes, [], 'no automatic live probes');
+  await env.listeners.get('#inboxRefresh').click();
+  assert.deepStrictEqual(probes.sort(), ['cleared', 'live']);
+  const unread = env.els.get('#inboxList').children.filter(c => c.innerHTML.includes('unread-dot'));
+  assert.deepStrictEqual(unread.map(c => c.dataset.id), ['new']);
+  assert.equal(env.els.get('#inboxBadge').textContent, '1');
+  assert.ok(env.ctx.document.body.children.some(c => c.innerHTML.includes('Inbox refresh failed')),
+    'unavailable is not a successful live check');
+});
+
+test('Inbox refresh verifies a prompt newer than the idle session snapshot', async () => {
+  const item = { id: 'fresh', at: Date.now(), sessionId: 's', kind: 'approval' };
+  const env = makeEnv([item], null, u => {
+    if (u.startsWith('/api/rc/sessions')) return { sessions: [{ id: 's', title: 'Session' }] };
+    if (u.startsWith('/api/rc/attention?')) return { pending: true, kind: 'approval' };
+  });
+  env.ctx.DeckRecovery = { ...env.ctx.DeckRecovery, listResponse: () => ({ at: item.at - 5000 }) };
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  env.els.get('#screenInbox').hidden = false;
+  await env.listeners.get('#inboxRefresh').click();
+  assert.equal(env.els.get('#inboxBadge').textContent, '1');
+  assert.match(env.els.get('#inboxList').children.at(-1).innerHTML, /unread-dot/);
+});
+
+// Only a server verdict retires a prompt. Exercise stale bodies independently of observations:
+// the session list is served stale-while-revalidate, and a live check can fail.
+function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt, skew = 0 } = {}) {
+  const note = { id: 'n', at, sessionId: 's', title: 'S', kind: 'approval', body: 'Permission requested — tap to review' };
+  const server = { probes: 0, row: { attentionState: 'none', attentionObs: 1 }, ageMs, buildMs, listStatus: 200,
+    attention: { pending: true, kind: 'approval', obs: 3, id: 'B', actions: ['decline'] }, attentionStatus: 200, items: [note] };
+  const env = makeEnv([], null), sources = [];
+  if (cachedAt) env.store.set('dr-deck-cache', JSON.stringify({ at: cachedAt, profile: '', view: {}, sessions: [{ id: 's', title: 'S' }] }));
+  const base = env.ctx.fetch, Source = env.ctx.EventSource;
+  const reply = (status, body, headers) => ({ ok: status === 200, status, headers: new Headers(headers), text: async () => JSON.stringify(status === 200 ? body : { error: 'unavailable' }) });
+  env.ctx.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('/api/rc/notifications')) {
+      const items = structuredClone(server.items);
+      await server.delay;
+      return reply(200, { notifications: items });
+    }
+    if (u.includes('/api/rc/attention/respond')) return reply(200, server.response);
+    if (u.includes('/api/rc/attention?')) {
+      server.probes++;
+      if (server.resolveOnProbe) note.resolvedObs = server.attention.obs;
+      return reply(server.attentionStatus, server.attention);
+    }
+    if (u.includes('/api/rc/sessions')) return reply(server.listStatus, { sessions: [{ id: 's', title: 'S', ...server.row }] },
+      { 'X-Sessions-Cache': 'stale', 'X-Sessions-Age-Ms': String(server.ageMs), 'Server-Timing': 'list;dur=1, build;dur=' + server.buildMs });
+    return base(url, opts);
+  };
+  env.ctx.EventSource = function () { Source.call(this); sources.push(this); };
+  env.ctx.Date = class extends Date { static now() { return Date.now() + skew; } };
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  env.els.get('#screenInbox').hidden = false;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  return {
+    server, note, settle,
+    decline: () => env.els.get('#approvalActions').children[0].children[0]._ls.click(),
+    chip() {
+      let found = false;
+      walk(env.els.get('#deck'), c => { if (c.className === 'attention-chip') found = true; });
+      return found;
+    },
+    event: ev => sources.at(-1).onmessage({ data: JSON.stringify(ev) }),
+    // From another tab: leaving the Inbox marks it read.
+    openSheet() {
+      env.els.get('#screenInbox').hidden = true;
+      this.event({ type: 'reply', sessionId: 's', error: 'boom' });
+      env.ctx.document.body.children.findLast(c => c.className === 'toast')._ls.click();
+      assert.ok(env.ctx.document.body.children.some(c => c.id === 'sheet'), 'sheet opened');
+      env.els.get('#screenInbox').hidden = false;
+    },
+    tap: async id => { await env.listeners.get(id).click(); await settle(); },
+    view(id = 'n') {
+      const card = env.els.get('#inboxList').children.find(c => c.dataset.id === id), badge = env.els.get('#inboxBadge');
+      assert.ok(card, 'card ' + id + ' is still listed');
+      return { unread: /\bunread\b/.test(card.className), dot: card.innerHTML.includes('unread-dot'),
+        prompt: card.innerHTML.includes('tap to review'), handled: /\bhandled\b/.test(card.className), badge: badge.hidden ? '0' : badge.textContent };
+    },
+  };
+}
+const PENDING = { unread: true, dot: true, prompt: true, handled: false, badge: '1' };
+const RESOLVED = { unread: false, dot: false, prompt: false, handled: true, badge: '0' };
+// Pending must not mean stuck: a later successful check that finds nothing resolves the card.
+async function answeredInSession(env) {
+  Object.assign(env.server, { row: {}, ageMs: 0, buildMs: 0, listStatus: 200, attention: { pending: false, obs: 6 }, resolveOnProbe: true, attentionStatus: 200 });
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED, 'resolved by a successful check');
+}
+
+test('Inbox keeps a prompt pending when the session row is older than it', async () => {
+  const env = pendingEnv({ ageMs: 5000 });
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await answeredInSession(env);
+});
+
+test('Inbox keeps a prompt pending on a cached deck while the session list is down', async () => {
+  const env = pendingEnv({ cachedAt: Date.now() - 3600000 });
+  env.server.listStatus = 502;
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), PENDING, 'a failed refresh answers nothing');
+  await answeredInSession(env);
+});
+
+for (const [label, change] of [
+  ['fails', { attentionStatus: 502 }],
+  ['is unavailable', { attention: { pending: false, unavailable: true } }],
+]) {
+  test('Inbox refresh keeps a prompt pending when its live check ' + label, async () => {
+    const env = pendingEnv({ ageMs: 5000 });
+    Object.assign(env.server, change);
+    await env.settle();
+    await env.tap('#inboxRefresh');
+    assert.deepStrictEqual(env.view(), PENDING);
+    await answeredInSession(env);
+  });
+}
+
+for (const [label, list] of [
+  ['an older list', { ageMs: 20000 }],
+  // The body is stamped when its build ends, but the rows were read while it ran.
+  ['a list whose build started before the prompt', { buildMs: 5000 }],
+]) {
+  test('Inbox keeps a live prompt pending when a poll returns ' + label, async () => {
+    const env = pendingEnv();
+    env.server.items = [];
+    await env.settle();
+    env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', n: 0, obs: 2 });
+    env.note.at = Date.now();
+    env.event({ type: 'notification', notification: env.note });
+    env.server.items = [env.note];
+    assert.deepStrictEqual(env.view(), PENDING, 'before the poll');
+    Object.assign(env.server, list);
+    await env.tap('#goRefresh');
+    assert.deepStrictEqual(env.view(), PENDING, 'after the poll');
+    assert.ok(env.chip());
+    await answeredInSession(env);
+  });
+}
+
+test('Inbox resolves a prompt answered in the session after the last live event', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  await answeredInSession(env);
+});
+
+test('Inbox keeps a prompt pending when an answer was sent but neither cleared nor verified', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  env.openSheet();
+  await env.settle();
+  Object.assign(env.server, { attentionStatus: 502, ageMs: 20000 });
+  env.event({ type: 'attention-result', sessionId: 's', responded: true });
+  await env.settle();
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), PENDING);
+  env.event({ type: 'attention-result', sessionId: 's', responded: true, cleared: true });
+  assert.deepStrictEqual(env.view(), PENDING);
+});
+
+test('Inbox keeps a prompt resolved when a poll returns a list from before the answer', async () => {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: false, obs: 4, resolved: ['n'] });
+  assert.deepStrictEqual(env.view(), RESOLVED);
+  env.server.ageMs = 20000;
+  await env.tap('#goRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED);
+});
+
+const liveRow = { needsAttention: true, attentionKind: 'approval', attentionState: 'pending', attentionObs: 2 };
+async function startLive() {
+  const env = pendingEnv({ at: Date.now() - 60000 });
+  env.server.row = liveRow;
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  assert.ok(env.chip());
+  return env;
+}
+
+for (const failure of ['check', 'list']) {
+  test('Inbox keeps_when_' + failure + '_fails_with_known_row', async () => {
+    const env = await startLive();
+    if (failure === 'list') {
+      env.server.row = { attentionState: 'none', attentionObs: 3 };
+      await env.tap('#goRefresh');
+      env.server.listStatus = 502;
+    }
+    env.server.attentionStatus = 502;
+    await env.tap('#inboxRefresh');
+    env.server.listStatus = 200; // let the scheduled retry settle
+    assert.deepStrictEqual(env.view(), PENDING);
+    assert.equal(env.server.probes, 1);
+  });
+}
+
+test('Inbox keeps_B_when_A_idle_event_is_late', async () => {
+  const env = await startLive();
+  await env.tap('#inboxRefresh');
+  env.event({ type: 'attention', sessionId: 's', pending: false, obs: 1, resolved: ['A'] });
+  assert.deepStrictEqual(env.view(), PENDING);
+  assert.ok(env.chip());
+});
+
+test('Inbox phone_clock_+30s_probes_and_keeps', async () => {
+  const env = pendingEnv({ skew: 30000, ageMs: 5000 });
+  await env.settle();
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), PENDING);
+  assert.equal(env.server.probes, 1);
+  assert.ok(env.chip());
+});
+
+test('Inbox slow clock -20s still resolves', async () => {
+  const env = pendingEnv({ skew: -20000 });
+  await env.settle();
+  await answeredInSession(env);
+});
+
+test('Inbox cleared_for_A_keeps_B even if recheck fails', async () => {
+  const env = await startLive();
+  env.openSheet();
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', attentionId: 'B', pending: true, obs: 4, kind: 'approval' });
+  await env.settle();
+  env.server.attentionStatus = 502;
+  env.event({ type: 'attention-result', sessionId: 's', attentionId: 'A', responded: true, cleared: true });
+  await env.settle();
+  assert.deepStrictEqual(env.view(), PENDING);
+  assert.ok(env.chip());
+});
+
+for (const reply of [null, {}, { pending: false }, { obs: 5 }]) {
+  test('Inbox sheet_reply_is_unknown ' + JSON.stringify(reply), async () => {
+    const env = await startLive();
+    env.server.attention = reply;
+    env.openSheet();
+    await env.settle();
+    assert.deepStrictEqual(env.view(), PENDING);
+    assert.ok(env.chip());
+  });
+}
+
+test('Inbox card_not_reopened by fresh list or stale notifications', async () => {
+  const env = await startLive();
+  env.server.attention = { pending: false, obs: 5 };
+  env.server.resolveOnProbe = true;
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED);
+  delete env.note.resolvedObs;
+  await env.tap('#goRefresh');
+  await env.tap('#inboxRefresh');
+  assert.deepStrictEqual(env.view(), RESOLVED);
+  assert.equal(env.server.probes, 1);
+  assert.ok(!env.chip());
+});
+
+for (const action of ['sheet', 'respond']) {
+  test('Inbox ' + action + '_after_row_replaced', async () => {
+    const env = await startLive();
+    env.openSheet();
+    await env.settle();
+    await env.tap('#goRefresh');
+    if (action === 'sheet') {
+      env.server.attention = { pending: false, obs: 4 };
+      await env.tap('#sheetCheckPerm');
+    } else {
+      env.server.response = { pending: false, obs: 4, cleared: true, responded: true };
+      env.server.attentionStatus = 502;
+      await env.decline();
+    }
+    assert.ok(!env.chip(), 'current deck row changed');
+    assert.deepStrictEqual(env.view(), PENDING, 'no verdict yet');
+    env.event({ type: 'attention', sessionId: 's', pending: false, obs: 4, resolved: ['n'] });
+    assert.deepStrictEqual(env.view(), RESOLVED);
+  });
+}
+
+test('Inbox question_survives_permission', async () => {
+  const env = pendingEnv({ at: 100 });
+  env.note.kind = 'question';
+  env.server.row = { ...liveRow, attentionKind: 'question' };
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: true, obs: 3, kind: 'approval' });
+  env.event({ type: 'notification', notification: { ...env.note, id: 'B', kind: 'approval' } });
+  assert.deepStrictEqual(env.view(), { ...PENDING, badge: '2' });
+  env.event({ type: 'attention', sessionId: 's', pending: true, obs: 4, kind: 'question', resolved: ['B'] });
+  assert.deepStrictEqual(env.view(), PENDING);
+});
+
+test('Inbox stale_notifications_reply_keeps_new_card', async () => {
+  const env = pendingEnv();
+  env.server.items = [];
+  let release;
+  env.server.delay = new Promise(resolve => { release = resolve; });
+  await env.settle();
+  env.event({ type: 'notification', notification: { ...env.note, id: 'B' } });
+  release();
+  await env.settle();
+  assert.deepStrictEqual(env.view('B'), PENDING);
+});
+
+test('Inbox old_server_payload_never_resolves', async () => {
+  const env = pendingEnv({ at: 100 });
+  env.server.row = {};
+  env.server.attention = { pending: false };
+  await env.settle();
+  await env.tap('#inboxRefresh');
+  env.event({ type: 'attention', sessionId: 's', pending: false });
+  assert.deepStrictEqual(env.view(), PENDING);
+  env.server.row = { needsAttention: true, attentionKind: 'approval' };
+  await env.tap('#goRefresh');
+  assert.ok(env.chip());
+});
+
+test('Inbox hidden_row_arrival_enables_open', async () => {
+  let release;
+  const delay = new Promise(resolve => { release = resolve; });
+  const shown = { id: 'shown', title: 'Shown' }, hidden = { id: 'hid', title: 'Hidden', ...liveRow };
+  const env = makeEnv([{ id: 'n', at: 1000, sessionId: 'hid', kind: 'approval' }], null, async u => {
+    if (u.startsWith('/api/rc/sessions')) {
+      if (!u.includes('all=1')) return { sessions: [shown], view: { hidden: 1 } };
+      await delay;
+      return { sessions: [shown, hidden] };
+    }
+    if (u.startsWith('/api/rc/attention?')) return { pending: true, kind: 'approval', obs: 3 };
+  });
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  env.els.get('#screenInbox').hidden = false;
+  await new Promise(resolve => setImmediate(resolve));
+  const refreshing = env.listeners.get('#inboxRefresh').click();
+  await new Promise(resolve => setImmediate(resolve));
+  const card = () => env.els.get('#inboxList').children.find(c => c.dataset.id === 'n');
+  assert.match(card().innerHTML, /Session no longer listed/);
+  release();
+  await refreshing;
+  assert.match(card().innerHTML, /Open session/);
+});
+
+test('Inbox probes at most four sessions and skips only missing rows', async () => {
+  const sessions = Array.from({ length: 10 }, (_, i) => ({ id: 's' + i, title: 'S', ...liveRow }));
+  const notes = sessions.map(({ id }) => ({ id, at: 100, sessionId: id, kind: 'question' }));
+  let active = 0, peak = 0, total = 0;
+  const env = makeEnv(notes, null, async u => {
+    if (u.startsWith('/api/rc/sessions')) return { sessions: sessions.slice(1) };
+    if (u.startsWith('/api/rc/attention?')) {
+      total++;
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return { pending: true, obs: 5, kind: 'question' };
+    }
+  });
+  env.ctx.DeckThread = require('./thread.js');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  await env.listeners.get('#inboxRefresh').click();
+  assert.equal(peak, 4);
+  assert.equal(total, 9);
+});
+
+test('Inbox unknown row retains its last definitive mark across a stale list', async () => {
+  const env = pendingEnv();
+  env.server.row = { ...liveRow, attentionState: 'unknown' };
+  await env.settle();
+  assert.ok(env.chip());
+  env.server.row = { attentionState: 'none', attentionObs: 1 };
+  await env.tap('#goRefresh');
+  assert.ok(env.chip());
+  assert.deepStrictEqual(env.view(), PENDING);
+});
+
+test('Inbox late notification cannot undo an earlier resolution event', async () => {
+  const env = pendingEnv();
+  env.server.items = [];
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: false, obs: 7, resolved: ['n'] });
+  env.event({ type: 'notification', notification: env.note });
+  assert.deepStrictEqual(env.view(), RESOLVED);
+});
+
+// Replay actual probe verdicts: run go test -v -run TestConfirmRedraw . > log, then set PROMPT_REPLAY=log.
+if (process.env.PROMPT_REPLAY) for (const name of ['realDashWidth','realCursor','wrappedAmend','codexCursor']) {
+  test('confirm replay ' + name, async () => {
+    const log = fs.readFileSync(process.env.PROMPT_REPLAY, 'utf8');
+    const sample = log.split('=== RUN   TestConfirmRedraw/' + name + '\n')[1].split('=== RUN')[0];
+    const [, pending, unknown, resolved] = sample.match(/probe: pending=(\w+) unknown=(\w+) sameRun=\w+ oldResolved=(\d+)/);
+    assert.equal(pending, 'true'); assert.equal(unknown, 'false');
+    const env = pendingEnv(); await env.settle(); assert.deepStrictEqual(env.view(), PENDING);
+    env.server.attention.obs = 4; env.server.resolveOnProbe = Number(resolved) !== 0;
+    await env.tap('#inboxRefresh');
+    assert.deepStrictEqual(env.view(), PENDING);
+    await answeredInSession(env);
+  });
+}

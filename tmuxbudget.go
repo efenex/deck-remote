@@ -251,31 +251,65 @@ func (s *server) tmuxExec(ctx context.Context, socket string, args ...string) ([
 	return out, nil
 }
 
+func cutLast(s string) (before, after string, ok bool) {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+1:], true
+}
+
+type tmuxInventory struct {
+	sessions map[string]bool
+	panes    map[string]bool // nil if any line lacked a valid identity
+}
+
 // refreshLive runs one list-panes per distinct socket among the sessions and
 // stores the live-session sets. A refused or failed list leaves the previous
 // answer in place (it simply ages out); "no server" means nothing is alive there.
-func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) {
+// The return value contains only successful answers from THIS sweep, not
+// cached answers or connection failures used for subprocess backoff.
+func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) map[string]tmuxInventory {
+	live := map[string]tmuxInventory{}
 	seen := map[string]bool{}
 	for _, se := range sessions {
 		if se.TmuxSession == "" || seen[se.TmuxSocket] {
 			continue
 		}
 		seen[se.TmuxSocket] = true
-		out, err := s.tmuxExec(ctx, se.TmuxSocket, "list-panes", "-a", "-F", "#{session_name}")
+		out, err := s.tmuxExec(ctx, se.TmuxSocket, "list-panes", "-a", "-F", "#{session_name}:#{start_time}:#{pane_id}")
 		if err != nil {
 			if tmuxSessionGone(err) { // no server on the socket
 				s.tmux.setLive(se.TmuxSocket, map[string]bool{})
 			}
 			continue
 		}
-		names := map[string]bool{}
-		for _, l := range strings.Split(string(out), "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				names[l] = true
+		names, panes := map[string]bool{}, map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+			// tmux replaces a tab by "_" for a client without a UTF-8 locale.
+			// Cut from the right: a session name may itself contain a colon.
+			rest, pane, _ := cutLast(line)
+			name, start, ok := cutLast(rest)
+			if !ok {
+				name = line
+			}
+			if name != "" {
+				names[name] = true
+			}
+			if !ok || name == "" {
+				panes = nil
+				continue
+			}
+			if key := paneKey(se.TmuxSocket, start, pane); key == "" {
+				panes = nil
+			} else if panes != nil {
+				panes[key] = true
 			}
 		}
 		s.tmux.setLive(se.TmuxSocket, names)
+		live[se.TmuxSocket] = tmuxInventory{sessions: names, panes: panes}
 	}
+	return live
 }
 
 // order sorts sessions in place for a sweep: working or waiting ones first (the

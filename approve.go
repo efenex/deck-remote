@@ -144,21 +144,26 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pane, err := s.sessionPane(ctx, se.ID)
-	if err != nil {
-		httpError(w, http.StatusBadGateway, "could not read pane: "+err.Error())
+	// The compatibility request has no attentionId. Bind its first read
+	// through the ledger so even a cursor change since the last sweep names
+	// the occurrence we are actually answering.
+	previous, _ := s.attn.get(se.ID)
+	info := s.probeAttention(ctx, se)
+	if info.Unavailable {
+		httpError(w, http.StatusBadGateway, "could not verify pane")
 		return
 	}
-	info, infoErr := s.adapterFor(se).Attention(ctx, se, pane, true)
-	if infoErr != nil || !info.Pending || info.Kind != "approval" {
-		// Safe no-op: nothing to approve.
+	if !info.Pending || info.Kind != "approval" {
 		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": false, "reason": "no permission dialog on screen"})
 		return
 	}
+	if previous.Pending && previous.ID == info.ID && previous.pane != "" && previous.pane != info.pane {
+		httpError(w, http.StatusConflict, "attention pane changed")
+		return
+	}
+	guard := attentionResponseRequest{SessionID: se.ID, AttentionID: info.ID, Action: "approve-once", pane: info.pane}
 	if se.Tool != "claude" {
-		result, respondErr := s.adapterFor(se).RespondAttention(ctx, se, attentionResponseRequest{
-			SessionID: se.ID, AttentionID: info.ID, Action: "approve-once",
-		})
+		result, respondErr := s.adapterFor(se).RespondAttention(ctx, se, guard)
 		if respondErr != nil {
 			httpError(w, http.StatusConflict, respondErr.Error())
 			return
@@ -167,12 +172,12 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 			"type": "approve-result", "sessionId": se.ID,
 			"approved": result.Responded, "cleared": result.Cleared, "ts": time.Now().Unix(),
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": result.Responded, "cleared": result.Cleared})
+		s.writeApproval(ctx, w, se, info, result)
 		return
 	}
 
 	// Close the read-to-key race for the compatibility endpoint too.
-	pane, err = s.sessionPane(ctx, se.ID)
+	pane, err := s.guardedPane(ctx, se, &guard)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "could not revalidate pane: "+err.Error())
 		return
@@ -198,7 +203,16 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		"type": "approve-result", "sessionId": se.ID,
 		"approved": true, "cleared": cleared, "ts": time.Now().Unix(),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": true, "cleared": cleared})
+	s.writeApproval(ctx, w, se, info, attentionResponseResult{Responded: true, Cleared: cleared})
+}
+
+func (s *server) writeApproval(ctx context.Context, w http.ResponseWriter, se sessionInfo, target attentionInfo, result attentionResponseResult) {
+	writeJSON(w, http.StatusOK, struct {
+		attentionInfo
+		SessionID string `json:"sessionId"`
+		Approved  bool   `json:"approved"`
+		Cleared   bool   `json:"cleared"`
+	}{s.afterResponse(ctx, se, target, result), se.ID, result.Responded, result.Cleared})
 }
 
 // pollDialogCleared re-reads the pane a few times to confirm the permission

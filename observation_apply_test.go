@@ -92,11 +92,11 @@ func TestOpencodeObservedBindingStored(t *testing.T) {
 	}
 }
 
-// A sweep that cannot read the harness withdraws any pending attention, once.
-func TestDegradedSweepClearsAttention(t *testing.T) {
+// A sweep that cannot read the harness retains the last definitive observation.
+func TestDegradedSweepKeepsAttention(t *testing.T) {
 	s, se, _ := observationFixture(t, "codex")
 	s.pulse = nil
-	s.attn.swap(se.ID, attentionInfo{Pending: true, Kind: "approval", ID: "seeded"})
+	s.commitAttention(se.ID, s.attn.session(se.ID), attentionInfo{Pending: true, Kind: "approval", ID: "seeded"})
 	var mu sync.Mutex
 	var events []map[string]any
 	s.hub.tap = func(e any) {
@@ -119,10 +119,10 @@ func TestDegradedSweepClearsAttention(t *testing.T) {
 	attn, ok := s.attn.get(se.ID)
 	mu.Lock()
 	defer mu.Unlock()
-	if !ok || attn.Pending || attn.ID != "" {
-		t.Fatalf("attention not cleared: %+v", attn)
+	if !ok || !attn.Pending || attn.ID != "seeded" {
+		t.Fatalf("attention lost: %+v", attn)
 	}
-	if len(events) != 1 || events[0]["sessionId"] != se.ID || events[0]["pending"] != false {
+	if len(events) != 0 {
 		t.Fatalf("attention events: %v", events)
 	}
 }

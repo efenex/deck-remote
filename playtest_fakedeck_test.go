@@ -11,7 +11,7 @@ package main
 //
 //	FAKEDECK_ADDR=127.0.0.1:PORT FAKEDECK_DIR=/tmp/x go test -run TestPlaytestFakeDeck -timeout 0 .
 //
-// Control API (used by the driver): GET /state (sessions, panes, key/send log), POST /reset.
+// Control API (used by the driver): GET /state, POST /reset, POST /approval?id=...
 
 import (
 	"context"
@@ -28,8 +28,9 @@ import (
 )
 
 type ptSession struct {
-	ID, Title, Kind string // Kind: single | multi | static | idle
+	ID, Title, Kind string // Kind: single | multi | static | idle | approval
 	sim             *askSim
+	unreadable      bool
 	static          string // static pane (unsupported format) until Escape
 	escaped         bool
 	transcript      string // path, multi only
@@ -126,6 +127,8 @@ func (d *ptDeck) reset() {
 func (d *ptDeck) pane(se *ptSession) string {
 	idle := "⏺ Ready for the next instruction.\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
 	switch se.Kind {
+	case "approval":
+		return claudeDialog
 	case "static":
 		if se.escaped {
 			return idle
@@ -221,6 +224,10 @@ func (d *ptDeck) cli(args []string, stdin string) (string, int) {
 func (d *ptDeck) key(se *ptSession, kind, v string) {
 	d.log = append(d.log, map[string]any{"t": time.Now().UnixMilli(), "session": se.ID, "op": "key", "kind": kind, "value": v})
 	switch se.Kind {
+	case "approval":
+		if kind == "enter" {
+			se.Kind = "idle"
+		}
 	case "static":
 		if kind == "named" && v == "Escape" {
 			se.escaped = true
@@ -272,12 +279,24 @@ func (d *ptDeck) tmux(args []string) (string, int) {
 			if args[i] == "-t" {
 				name := strings.TrimSuffix(args[i+1], ":^")
 				if se := d.find(name); se != nil {
+					if se.unreadable {
+						return "can't find session", 1
+					}
 					return d.pane(se), 0
 				}
 			}
 		}
 		return "can't find session", 1
 	case "display-message":
+		for i, arg := range args {
+			if arg == "capture-pane" {
+				pane, code := d.tmux(args[i:])
+				if code == 0 {
+					return "100 %1 1\n" + pane, 0
+				}
+				return pane, code
+			}
+		}
 		return "claude\n", 0
 	case "show-environment":
 		return "", 1
@@ -309,6 +328,17 @@ func TestPlaytestFakeDeck(t *testing.T) {
 		}
 	}
 	mux.HandleFunc("POST /cli", call(d.cli))
+	mux.HandleFunc("POST /approval", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		se := d.find(r.URL.Query().Get("id"))
+		if se == nil {
+			http.NotFound(w, r)
+			return
+		}
+		se.Kind = "approval"
+		se.unreadable = r.URL.Query().Get("unreadable") == "1"
+	})
 	mux.HandleFunc("POST /tmux", call(func(a []string, _ string) (string, int) { return d.tmux(a) }))
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

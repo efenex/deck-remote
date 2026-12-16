@@ -47,14 +47,7 @@ func (a codexAdapter) observe(ctx context.Context, se sessionInfo, pane string, 
 		obs.harnessSnapshot = snap
 		return obs, nil
 	}
-	if paneOK {
-		// Pane parsing is deliberately limited to attention/draft verification;
-		// rollout task events remain the source of working/completed state.
-		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			snap.Attention = attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text,
-				Actions: availableCodexApprovalActions(dialog)}
-		}
-	}
+	snap.Attention = codexAttention(snap, pane, paneOK)
 	if cached, ok := a.s.acts.get(se.ID); ok && cached.Working == snap.Activity.Working {
 		obs.cachedStall = cached.Stalled
 	}
@@ -83,19 +76,24 @@ func (a codexAdapter) Attention(ctx context.Context, se sessionInfo, pane string
 	if err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
-	if paneOK {
+	return codexAttention(snap, pane, paneOK), nil
+}
+
+func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInfo {
+	// No verified Codex idle/working captures yet. Even an idle rollout is
+	// not proof that the pane is clear. Tool outputs are independent evidence.
+	info := snap.Attention
+	if paneOK && strings.TrimSpace(stripANSI(pane)) != "" {
 		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text,
-				Actions: availableCodexApprovalActions(dialog)}, nil
+			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, answered: info.answered}
+		}
+		if info.Pending {
+			info.transcriptID = info.ID
+			info.frame = info.ID
+			return info
 		}
 	}
-	if snap.Attention.Pending {
-		return snap.Attention, nil
-	}
-	if !paneOK && snap.Activity.Working {
-		return attentionInfo{Unavailable: true}, nil
-	}
-	return attentionInfo{}, nil
+	return attentionInfo{Unavailable: true, answered: info.answered}
 }
 
 func availableCodexApprovalActions(dialog codexDialog) []string {
@@ -206,7 +204,7 @@ func (a codexAdapter) Interrupt(ctx context.Context, se sessionInfo, pane string
 }
 
 func (a codexAdapter) RespondAttention(ctx context.Context, se sessionInfo, req attentionResponseRequest) (attentionResponseResult, error) {
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -229,7 +227,7 @@ func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req a
 		return attentionResponseResult{}, err
 	}
 	// Re-read and compare the full dialog immediately before navigating.
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -250,7 +248,7 @@ func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req a
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared}, nil
+	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared, verified: cleared}, nil
 }
 
 // approveCodexOption runs `agent-deck session approve <id> <n> --json` and
@@ -288,7 +286,7 @@ func (a codexAdapter) respondQuestions(ctx context.Context, se sessionInfo, req 
 		if !ok {
 			return attentionResponseResult{}, fmt.Errorf("missing answer for %s", q.ID)
 		}
-		pane, err := a.s.sessionPane(ctx, se.ID)
+		pane, err := a.s.guardedPane(ctx, se, &req)
 		if err != nil {
 			return attentionResponseResult{}, err
 		}

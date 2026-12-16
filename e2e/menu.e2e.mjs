@@ -16,9 +16,9 @@ async function openMenu(t, initial, respond) {
       close() {}
     };
   });
-  let live = initial;
+  let live = initial, obs = 0;
   const posts = [];
-  await page.route('**/api/rc/attention?*', r => r.fulfill({ json: live }));
+  await page.route('**/api/rc/attention?*', r => r.fulfill({ json: { ...live, obs: ++obs } }));
   await page.route('**/api/rc/attention/respond*', r => {
     const body = r.request().postDataJSON(); posts.push(body);
     const result = respond(body); live = result.next;

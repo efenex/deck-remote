@@ -616,6 +616,7 @@ func (a opencodeAdapter) snapshot(ctx context.Context, se sessionInfo, max int) 
 func (a opencodeAdapter) snapshotForID(ctx context.Context, sid string, max int) (harnessSnapshot, error) {
 	snap := harnessSnapshot{State: "idle"}
 	if sid == "" {
+		snap.Attention.Unavailable = true
 		return snap, nil
 	}
 	msgs, err := a.messages(ctx, sid, max)
@@ -642,7 +643,10 @@ func (a opencodeAdapter) snapshotForID(ctx context.Context, sid string, max int)
 		snap.Activity.Activity = "Working…"
 		snap.Activity.CurrentTool = runningOpencodeTool(msgs)
 	}
-	snap.Attention, _ = a.attention(ctx, sid)
+	snap.Attention, err = a.attention(ctx, sid)
+	if err != nil {
+		snap.Attention = attentionInfo{Unavailable: true}
+	}
 	return snap, nil
 }
 
@@ -747,6 +751,30 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/permission", &perms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
+	var forms struct {
+		Data []ocForm `json:"data"`
+	}
+	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
+		return attentionInfo{Unavailable: true}, err
+	}
+	// Successful HTTP/JSON decoding alone is insufficient: absent, null
+	// or incomplete lists cannot prove a previously seen ID is gone.
+	if perms.Data == nil || forms.Data == nil {
+		return attentionInfo{Unavailable: true}, fmt.Errorf("incomplete opencode attention lists")
+	}
+	pane := "opencode:" + sid
+	ids := make([]string, 0, len(perms.Data)+len(forms.Data))
+	for _, p := range perms.Data {
+		ids = append(ids, p.ID)
+	}
+	for _, f := range forms.Data {
+		ids = append(ids, f.ID)
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return attentionInfo{Unavailable: true}, fmt.Errorf("missing opencode attention ID")
+		}
+	}
 	if len(perms.Data) > 0 {
 		p := perms.Data[0]
 		text := strings.TrimSpace(p.Action + ": " + strings.Join(p.Resources, "\n"))
@@ -758,17 +786,11 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 			actions = []string{"approve-once", "approve-prefix", "decline"}
 			text += "\n(always allows: " + strings.Join(p.Save, ", ") + ")"
 		}
-		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions}, nil
-	}
-	var forms struct {
-		Data []ocForm `json:"data"`
-	}
-	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
-		return attentionInfo{Unavailable: true}, err
+		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, listed: ids, pane: pane, transcriptID: p.ID, frame: p.ID}, nil
 	}
 	if len(forms.Data) > 0 {
 		f := forms.Data[0]
-		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title}
+		info := attentionInfo{Pending: true, Kind: "question", ID: f.ID, Text: f.Title, listed: ids, pane: pane, transcriptID: f.ID, frame: f.ID}
 		for _, fl := range f.Fields {
 			if fl.Hidden {
 				continue
@@ -787,13 +809,13 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 		}
 		return info, nil
 	}
-	return attentionInfo{}, nil
+	return attentionInfo{listed: ids, pane: pane}, nil
 }
 
 func (a opencodeAdapter) Attention(ctx context.Context, se sessionInfo, _ string, _ bool) (attentionInfo, error) {
 	sid, err := a.sessionID(ctx, se)
 	if err != nil || sid == "" {
-		return attentionInfo{}, err
+		return attentionInfo{Unavailable: true}, err
 	}
 	return a.attention(ctx, sid)
 }
@@ -807,7 +829,7 @@ func (a opencodeAdapter) RespondAttention(ctx context.Context, se sessionInfo, r
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
-	if !info.Pending || info.ID != req.AttentionID {
+	if !info.Pending || info.ID != req.AttentionID || req.pane != "" && info.pane != req.pane {
 		return attentionResponseResult{}, fmt.Errorf("request changed or already answered")
 	}
 	base := "/api/session/" + url.PathEscape(sid)
@@ -832,7 +854,7 @@ func (a opencodeAdapter) RespondAttention(ctx context.Context, se sessionInfo, r
 		return attentionResponseResult{}, fmt.Errorf("nothing to respond to")
 	}
 	next, _ := a.attention(ctx, sid)
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: !next.Pending || next.ID != req.AttentionID}, nil
+	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, verified: true, Cleared: !next.Pending || next.ID != req.AttentionID}, nil
 }
 
 // formAnswer converts the PWA's label answers to typed form values.

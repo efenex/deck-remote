@@ -64,7 +64,7 @@ class H(SimpleHTTPRequestHandler):
             h = HIST.get(sid, []); return s.j({"messages": h[-lim:], "hasMore": False})
         if p == "/api/rc/activity":
             x = next((v for v in S if v["id"]==sid), {}); return s.j({k: x.get(k) for k in ("working","activity","currentTool","stalled")})
-        if p == "/api/rc/attention": return s.j(ATT.get(sid, {"pending": False}))
+        if p == "/api/rc/attention": return s.j(dict(ATT.get(sid, {"pending": False}), obs=1))
         if p == "/api/rc/reply":
             x = next((v for v in S if v["id"]==sid), {}); return s.j({"content": x.get("lastReply",""), "timestamp": now})
         if p == "/api/rc/notifications": return s.j({"notifications": NOTIF})
