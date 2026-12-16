@@ -66,8 +66,10 @@ func (s *server) initAttention(dir string, now time.Time) error {
 		return err
 	}
 	for _, n := range s.push.notifs {
-		if b := max(n.Obs, n.ResolvedObs) >> obsBits; b <= ceiling && validBlock(b+1) {
-			saved = max(saved, b)
+		for _, v := range []int64{n.Obs, n.ResolvedObs} {
+			if b := v >> obsBits; b <= ceiling && validBlock(b+1) {
+				saved = max(saved, b)
+			}
 		}
 	}
 	block := max(saved+1, now.Unix())
@@ -83,6 +85,11 @@ func (s *server) initAttention(dir string, now time.Time) error {
 	for _, n := range s.push.notifs {
 		if n.PromptID == "" || n.AttentionID == "" || n.ResolvedObs != 0 {
 			continue
+		}
+		// A corrupt future Obs must not veto every subsequent sweep or
+		// cause the Deck to reject all newer observations as stale.
+		if n.Obs < 0 || n.Obs > c.obs {
+			n.Obs = 0
 		}
 		a := c.session(n.SessionID)
 		a.open = append(a.open, &occurrence{id: n.PromptID, pane: n.Pane, transcriptID: n.TranscriptID, frames: []string{n.Frame}, carded: true, unanchored: n.Unanchored})
@@ -278,8 +285,10 @@ func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[s
 		proven[""] = true
 	}
 	for _, o := range a.open {
-		if o.id == read.receipt || read.dead || idle && (o.pane == info.pane || o.pane == "" && info.sole) ||
-			o.transcriptID != "" && (slices.Contains(info.answered, o.transcriptID) || info.pane == o.pane && info.listed != nil && !slices.Contains(info.listed, o.transcriptID)) {
+		paneIdle := idle && (o.pane == info.pane || o.pane == "" && info.sole)
+		answered := o.transcriptID != "" && slices.Contains(info.answered, o.transcriptID)
+		absent := o.transcriptID != "" && info.pane == o.pane && info.listed != nil && !slices.Contains(info.listed, o.transcriptID)
+		if read.dead || o.id == read.receipt || paneIdle || answered || absent {
 			proven[o.id] = true
 		}
 	}

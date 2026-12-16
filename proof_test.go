@@ -156,8 +156,12 @@ func TestPromptSettled(t *testing.T) {
 	}
 }
 func TestPromptTranscriptProof(t *testing.T) {
-	for _, tool := range []string{"claude", "codex"} {
-		t.Run(tool, func(t *testing.T) {
+	for _, mode := range []string{"claude", "codex", "codexAfterTurn"} {
+		t.Run(mode, func(t *testing.T) {
+			tool := mode
+			if mode == "codexAfterTurn" {
+				tool = "codex"
+			}
 			r, _ := confirmRig(t, tool)
 			var path, answered string
 			if tool == "claude" {
@@ -170,6 +174,9 @@ func TestPromptTranscriptProof(t *testing.T) {
 				q := strings.ReplaceAll(mustRead(t, fixturePath("normal.jsonl")), normalCodexID, codex164ID)
 				mustWrite(t, path, q)
 				r.sweep()
+				if mode == "codexAfterTurn" {
+					q += "\n" + `{"timestamp":"2026-07-10T10:02:08Z","type":"event_msg","payload":{"type":"task_complete"}}`
+				}
 				answered = q + "\n" + `{"timestamp":"2026-07-10T10:02:09Z","type":"response_item","payload":{"type":"function_call_output","call_id":"question-1","output":"ok"}}` + "\n"
 			}
 			if len(r.cards()) != 1 || r.cards()[0].Kind != "question" {

@@ -757,6 +757,11 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	if err := a.get(ctx, "/api/session/"+url.PathEscape(sid)+"/form", &forms); err != nil {
 		return attentionInfo{Unavailable: true}, err
 	}
+	// Successful HTTP/JSON decoding alone is insufficient: absent, null
+	// or incomplete lists cannot prove a previously seen ID is gone.
+	if perms.Data == nil || forms.Data == nil {
+		return attentionInfo{Unavailable: true}, fmt.Errorf("incomplete opencode attention lists")
+	}
 	pane := "opencode:" + sid
 	ids := make([]string, 0, len(perms.Data)+len(forms.Data))
 	for _, p := range perms.Data {
@@ -764,6 +769,11 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 	}
 	for _, f := range forms.Data {
 		ids = append(ids, f.ID)
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return attentionInfo{Unavailable: true}, fmt.Errorf("missing opencode attention ID")
+		}
 	}
 	if len(perms.Data) > 0 {
 		p := perms.Data[0]

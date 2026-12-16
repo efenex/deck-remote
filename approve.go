@@ -144,20 +144,20 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	capture, err := s.sessionCapture(ctx, se.ID)
-	if err != nil {
-		httpError(w, http.StatusBadGateway, "could not read pane: "+err.Error())
+	// The compatibility request has no attentionId. Bind its first read
+	// through the ledger so even a cursor change since the last sweep names
+	// the occurrence we are actually answering.
+	previous, _ := s.attn.get(se.ID)
+	info := s.probeAttention(ctx, se)
+	if info.Unavailable {
+		httpError(w, http.StatusBadGateway, "could not verify pane")
 		return
 	}
-	info, infoErr := s.adapterFor(se).Attention(ctx, se, capture.text, true)
-	if infoErr != nil || !info.Pending || info.Kind != "approval" {
-		// Safe no-op: nothing to approve.
+	if !info.Pending || info.Kind != "approval" {
 		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": false, "reason": "no permission dialog on screen"})
 		return
 	}
-	info = capture.bind(info)
-	target := s.responseTarget(se.ID, info.ID)
-	if target.pane != "" && target.pane != info.pane {
+	if previous.Pending && previous.ID == info.ID && previous.pane != "" && previous.pane != info.pane {
 		httpError(w, http.StatusConflict, "attention pane changed")
 		return
 	}
@@ -172,7 +172,7 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 			"type": "approve-result", "sessionId": se.ID,
 			"approved": result.Responded, "cleared": result.Cleared, "ts": time.Now().Unix(),
 		})
-		s.writeApproval(ctx, w, se, target, result)
+		s.writeApproval(ctx, w, se, info, result)
 		return
 	}
 
@@ -203,7 +203,7 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		"type": "approve-result", "sessionId": se.ID,
 		"approved": true, "cleared": cleared, "ts": time.Now().Unix(),
 	})
-	s.writeApproval(ctx, w, se, target, attentionResponseResult{Responded: true, Cleared: cleared})
+	s.writeApproval(ctx, w, se, info, attentionResponseResult{Responded: true, Cleared: cleared})
 }
 
 func (s *server) writeApproval(ctx context.Context, w http.ResponseWriter, se sessionInfo, target attentionInfo, result attentionResponseResult) {

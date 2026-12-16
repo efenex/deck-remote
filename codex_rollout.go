@@ -326,7 +326,9 @@ func (st *codexParseState) applyResponseItem(env codexEnvelope) {
 			}
 		}
 	case "function_call_output", "custom_tool_call_output":
-		if st.toolCalls[p.CallID].Name == "request_user_input" {
+		// Output can survive a rotation or arrive after task completion
+		// cleared the open-call table. Its exact ID is still proof.
+		if p.CallID != "" {
 			st.answered = append(st.answered, p.CallID)
 		}
 		delete(st.toolCalls, p.CallID)

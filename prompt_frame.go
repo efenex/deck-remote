@@ -8,7 +8,7 @@ import (
 
 var (
 	composerRule     = regexp.MustCompile(`^[─━]{6,}`)
-	composerConflict = regexp.MustCompile(`(?i)^[\s│]*(?:[❯›>]\s*)?\d+[.)](?:\s|$)|←\s+[☐☒✔]|^[\s│]*[☐☒]|enter to select|esc to cancel|tab to amend|do you want|ready to submit|review your answers`)
+	composerConflict = regexp.MustCompile(`(?i)^\s*(?:bash command|edit file|create file|write file)\s*$|^[\s│]*(?:[❯›>]\s*)?\d+[.)](?:\s|$)|←\s+[☐☒✔]|^[\s│]*[☐☒]|enter to select|esc to cancel|tab to amend|do you want|ready to submit|review your answers`)
 	optionCursor     = regexp.MustCompile(`^([\s│]*)[❯›](\s*\d+[.)]\s+\S)`)
 )
 
@@ -29,7 +29,7 @@ func claudeIdle(pane string) bool {
 				return false
 			}
 			for i, line := range lines[top+1:] {
-				line = strings.ReplaceAll(line, " ", " ")
+				line = strings.ReplaceAll(line, "\u00a0", " ")
 				if composerConflict.MatchString(line) || i > 0 && strings.HasPrefix(strings.TrimSpace(line), "❯") {
 					return false
 				}
@@ -52,12 +52,20 @@ func claudeIdle(pane string) bool {
 // wrapped rows, quoted rules, and even apparently insignificant command spaces.
 func promptFrame(dialog string) string {
 	lines := strings.Split(dialog, "\n")
+	// Commands can themselves quote an option, including its cursor.
+	// Only the final selected row belongs to the parsed menu.
+	for i := len(lines) - 1; i >= 0; i-- {
+		if optionCursor.MatchString(lines[i]) {
+			lines[i] = optionCursor.ReplaceAllString(lines[i], "${1} ${2}")
+			break
+		}
+	}
 	out := lines[:0]
 	for _, line := range lines {
 		if line != "" && strings.Trim(line, "─━╌") == "" {
 			continue
 		}
-		out = append(out, optionCursor.ReplaceAllString(line, "${1} ${2}"))
+		out = append(out, line)
 	}
 	return strconv.FormatUint(hashStr(strings.Join(out, "\n")), 16)
 }
