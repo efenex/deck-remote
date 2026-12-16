@@ -216,7 +216,7 @@ func TestPromptDeadPane(t *testing.T) {
 		t.Fatal("no initial prompt")
 	}
 	r.write("meta", "100 %2 1\n")
-	r.write("names", "fixture\t100\t%2\n")
+	r.write("names", "fixture:100:%2\n")
 	r.show(composer(t))
 	check := func(dead bool) {
 		t.Helper()

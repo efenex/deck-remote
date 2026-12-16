@@ -251,6 +251,14 @@ func (s *server) tmuxExec(ctx context.Context, socket string, args ...string) ([
 	return out, nil
 }
 
+func cutLast(s string) (before, after string, ok bool) {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+1:], true
+}
+
 type tmuxInventory struct {
 	sessions map[string]bool
 	panes    map[string]bool // nil if any line lacked a valid identity
@@ -269,7 +277,7 @@ func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) map[st
 			continue
 		}
 		seen[se.TmuxSocket] = true
-		out, err := s.tmuxExec(ctx, se.TmuxSocket, "list-panes", "-a", "-F", "#{session_name}\t#{start_time}\t#{pane_id}")
+		out, err := s.tmuxExec(ctx, se.TmuxSocket, "list-panes", "-a", "-F", "#{session_name}:#{start_time}:#{pane_id}")
 		if err != nil {
 			if tmuxSessionGone(err) { // no server on the socket
 				s.tmux.setLive(se.TmuxSocket, map[string]bool{})
@@ -278,15 +286,21 @@ func (s *server) refreshLive(ctx context.Context, sessions []sessionInfo) map[st
 		}
 		names, panes := map[string]bool{}, map[string]bool{}
 		for _, line := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
-			fields := strings.Split(line, "\t")
-			if fields[0] != "" {
-				names[fields[0]] = true
+			// tmux replaces a tab by "_" for a client without a UTF-8 locale.
+			// Cut from the right: a session name may itself contain a colon.
+			rest, pane, _ := cutLast(line)
+			name, start, ok := cutLast(rest)
+			if !ok {
+				name = line
 			}
-			if len(fields) != 3 || fields[0] == "" {
+			if name != "" {
+				names[name] = true
+			}
+			if !ok || name == "" {
 				panes = nil
 				continue
 			}
-			if key := paneKey(se.TmuxSocket, fields[1], fields[2]); key == "" {
+			if key := paneKey(se.TmuxSocket, start, pane); key == "" {
 				panes = nil
 			} else if panes != nil {
 				panes[key] = true

@@ -293,7 +293,8 @@ func TestConfirmLearnedExact(t *testing.T) {
 		})
 	}
 }
-func TestConfirmSplit(t *testing.T) {
+func isolatedPromptTmux(t *testing.T) (*promptRig, *int, func(string, ...string) string, string) {
+	t.Helper()
 	r, n := confirmRig(t, "claude")
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("requires tmux")
@@ -302,7 +303,7 @@ func TestConfirmSplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(tmp)
+	t.Cleanup(func() { os.RemoveAll(tmp) })
 	t.Setenv("TMUX_TMPDIR", tmp)
 	t.Setenv("TMUX", "")
 	t.Setenv("LC_ALL", "C.UTF-8")
@@ -319,7 +320,46 @@ func TestConfirmSplit(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	base := tm("", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", r.se.TmuxSession, "-x", "160", "-y", "100", "/usr/bin/sleep", "15")
-	defer tm("", "kill-session", "-t", r.se.TmuxSession)
+	t.Cleanup(func() { tm("", "kill-session", "-t", r.se.TmuxSession) })
+	return r, n, tm, base
+}
+
+func TestPromptTmuxCLocale(t *testing.T) {
+	for _, status := range []string{"waiting", "error"} {
+		t.Run(status, func(t *testing.T) {
+			r, pushes, tm, base := isolatedPromptTmux(t)
+			tm(dialogWithCommand("echo test"), "split-window", "-I", "-t", base)
+			r.sweep()
+			before := r.probe()
+			if !before.Pending || len(r.cards()) != 1 {
+				t.Fatal("expected live approval")
+			}
+
+			// Simulate a daemon restart outside tmux. Even an empty TMUX
+			// variable would make tmux assume the client supports UTF-8.
+			t.Setenv("LC_ALL", "C")
+			if err := os.Unsetenv("TMUX"); err != nil {
+				t.Fatal(err)
+			}
+			r.s.lists.m[r.s.cfg.profile].sessions[0].Status = status
+			r.s.attn = newAttentionCache()
+			if err := r.s.initAttention(r.se.Path, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				r.sweep()
+			}
+			after := r.probe()
+			open, total := cardCounts(r)
+			if !after.Pending || after.Unavailable || after.PromptID != before.PromptID || open != 1 || total != 1 || *pushes != 1 {
+				t.Fatalf("C locale: pending=%v unavailable=%v open=%d/%d pushes=%d", after.Pending, after.Unavailable, open, total, *pushes)
+			}
+		})
+	}
+}
+
+func TestConfirmSplit(t *testing.T) {
+	r, n, tm, base := isolatedPromptTmux(t)
 	aText := dialogWithCommand("echo test")
 	bText := strings.NewReplacer("❯ 1.", "  1.", "  2. No", "❯ 2. No").Replace(aText)
 	first := tm(aText, "split-window", "-I", "-d", "-P", "-F", "#{pane_id}", "-t", base)
