@@ -115,3 +115,17 @@ func (c paneCapture) bind(info attentionInfo) attentionInfo {
 	}
 	return info
 }
+
+// Once the first guard read pins a target, a fallback or split switch must
+// not redirect a later batch to another pane with an identical menu.
+func (s *server) guardedPane(ctx context.Context, se sessionInfo, req *attentionResponseRequest) (string, error) {
+	c, err := s.sessionCapture(ctx, se.ID)
+	if err != nil {
+		return "", err
+	}
+	if (req.pane != "" && req.pane != c.key) || (se.TmuxSession != "" && c.key == "") {
+		return "", fmt.Errorf("attention pane changed or could not be verified")
+	}
+	req.pane = c.key
+	return c.text, nil
+}

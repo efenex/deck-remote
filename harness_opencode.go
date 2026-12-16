@@ -819,7 +819,7 @@ func (a opencodeAdapter) RespondAttention(ctx context.Context, se sessionInfo, r
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
-	if !info.Pending || info.ID != req.AttentionID {
+	if !info.Pending || info.ID != req.AttentionID || req.pane != "" && info.pane != req.pane {
 		return attentionResponseResult{}, fmt.Errorf("request changed or already answered")
 	}
 	base := "/api/session/" + url.PathEscape(sid)
@@ -844,7 +844,7 @@ func (a opencodeAdapter) RespondAttention(ctx context.Context, se sessionInfo, r
 		return attentionResponseResult{}, fmt.Errorf("nothing to respond to")
 	}
 	next, _ := a.attention(ctx, sid)
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: !next.Pending || next.ID != req.AttentionID}, nil
+	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, verified: true, Cleared: !next.Pending || next.ID != req.AttentionID}, nil
 }
 
 // formAnswer converts the PWA's label answers to typed form values.

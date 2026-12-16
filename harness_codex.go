@@ -204,7 +204,7 @@ func (a codexAdapter) Interrupt(ctx context.Context, se sessionInfo, pane string
 }
 
 func (a codexAdapter) RespondAttention(ctx context.Context, se sessionInfo, req attentionResponseRequest) (attentionResponseResult, error) {
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -227,7 +227,7 @@ func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req a
 		return attentionResponseResult{}, err
 	}
 	// Re-read and compare the full dialog immediately before navigating.
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -248,7 +248,7 @@ func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req a
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared}, nil
+	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared, verified: cleared}, nil
 }
 
 // approveCodexOption runs `agent-deck session approve <id> <n> --json` and
@@ -286,7 +286,7 @@ func (a codexAdapter) respondQuestions(ctx context.Context, se sessionInfo, req 
 		if !ok {
 			return attentionResponseResult{}, fmt.Errorf("missing answer for %s", q.ID)
 		}
-		pane, err := a.s.sessionPane(ctx, se.ID)
+		pane, err := a.s.guardedPane(ctx, se, &req)
 		if err != nil {
 			return attentionResponseResult{}, err
 		}

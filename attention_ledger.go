@@ -37,6 +37,7 @@ type occurrence struct {
 	id, pane, transcriptID string
 	frames                 []string
 	carded, unanchored     bool
+	phone                  bool // key sent successfully, no positive receipt yet
 }
 
 const obsBits = 20
@@ -223,7 +224,7 @@ func (a *attentionSession) shouldRecord(current *occurrence) bool {
 		return true
 	}
 	for _, o := range a.open {
-		if o.carded && o.pane == current.pane {
+		if o.carded && !o.phone && o.pane == current.pane {
 			return false
 		}
 	}
@@ -234,6 +235,7 @@ func (a *attentionSession) shouldRecord(current *occurrence) bool {
 // takes place under the session gate.
 type attentionRead struct {
 	sweep, notify, dead bool
+	receipt             string
 	payload             pushPayload
 	card                notification
 	silent              bool
@@ -246,7 +248,7 @@ func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[s
 		proven[""] = true
 	}
 	for _, o := range a.open {
-		if read.dead || idle && (o.pane == info.pane || o.pane == "" && info.sole) ||
+		if o.id == read.receipt || read.dead || idle && (o.pane == info.pane || o.pane == "" && info.sole) ||
 			o.transcriptID != "" && (slices.Contains(info.answered, o.transcriptID) || info.pane == o.pane && info.listed != nil && !slices.Contains(info.listed, o.transcriptID)) {
 			proven[o.id] = true
 		}
@@ -303,10 +305,26 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 			read.payload, read.card = s.recordAttention(se, info)
 			current.carded = read.card.ID != ""
 		}
+		// A key is not a receipt. Re-observing its frame on a sweep cancels
+		// the mark. A replacement must have its own card before we close anything.
+		if read.sweep {
+			for _, o := range a.open {
+				if !o.phone || o.pane != current.pane {
+					continue
+				}
+				if o == current || slices.Contains(o.frames, info.frame) {
+					o.phone = false
+					continue
+				}
+				if current.carded && !info.unanchored {
+					proven[o.id] = true
+				}
+			}
+		}
 	}
 	if !info.Unavailable {
 		// Do not retain an unbounded history of uncaptured redraws or muted frames.
-		a.open = slices.DeleteFunc(a.open, func(o *occurrence) bool { return !o.carded && o != current })
+		a.open = slices.DeleteFunc(a.open, func(o *occurrence) bool { return proven[o.id] || !o.carded && o != current })
 	}
 	row := info
 	if info.Unavailable {
@@ -334,11 +352,38 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 }
 
 func (s *server) probeAttention(ctx context.Context, se sessionInfo) attentionInfo {
+	return s.afterResponse(ctx, se, attentionInfo{}, attentionResponseResult{})
+}
+
+// Snapshot the occurrence BEFORE dispatch. Never infer the target from a new
+// prompt that happened to arrive while the phone's request was in flight.
+func (s *server) responseTarget(id, attentionID string) attentionInfo {
+	target, _ := s.attn.get(id)
+	if target.Pending && target.ID == attentionID {
+		return target
+	}
+	return attentionInfo{}
+}
+
+func (s *server) afterResponse(ctx context.Context, se sessionInfo, target attentionInfo, result attentionResponseResult) attentionInfo {
 	a := s.attn.session(se.ID)
 	if !a.lock(ctx) {
 		return attentionInfo{Unavailable: true}
 	}
 	defer a.unlock()
+	read := attentionRead{}
+	if result.Responded && target.PromptID != "" {
+		for _, o := range a.open {
+			if o.id == target.PromptID && o.pane == target.pane {
+				if result.verified {
+					read.receipt = o.id
+				} else {
+					o.phone = true
+				}
+				break
+			}
+		}
+	}
 	capture, paneErr := s.captureFor(ctx, se)
 	info, err := s.adapterFor(se).Attention(ctx, se, capture.text, paneErr == nil)
 	if err != nil || ctx.Err() != nil {
@@ -348,5 +393,5 @@ func (s *server) probeAttention(ctx context.Context, se sessionInfo) attentionIn
 	if !info.Unavailable {
 		a.lastMiss = 0
 	}
-	return s.commitAttention(se.ID, a, info)
+	return s.applyAttention(se, a, info, &read)
 }

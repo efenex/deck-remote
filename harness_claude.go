@@ -128,7 +128,7 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 	if req.Action != "approve-once" {
 		return attentionResponseResult{}, fmt.Errorf("Claude supports approve-once and answering a multi-question menu; answer other menus in the terminal")
 	}
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -137,7 +137,7 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 		return attentionResponseResult{}, fmt.Errorf("approval dialog changed or cleared")
 	}
 	// Revalidate immediately before the keystrokes.
-	pane, err = a.s.sessionPane(ctx, se.ID)
+	pane, err = a.s.guardedPane(ctx, se, &req)
 	if err != nil || !isClaudePermissionPrompt(pane) {
 		return attentionResponseResult{}, fmt.Errorf("approval dialog changed or cleared")
 	}
@@ -199,7 +199,7 @@ var errAskBusy = errors.New("an answer for this session is already being sent")
 // (typed.go: act token + operator identity guard the endpoint). The card, the transcript and
 // the live pane are re-checked here and again before every key batch (answerAsk).
 func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req attentionResponseRequest) (attentionResponseResult, error) {
-	pane, err := a.s.sessionPane(ctx, se.ID)
+	pane, err := a.s.guardedPane(ctx, se, &req)
 	if err != nil {
 		return attentionResponseResult{}, err
 	}
@@ -221,7 +221,7 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 	t0 := time.Now()
 	io := askIO{
 		initialState: req.MenuState,
-		pane:         func(ctx context.Context) (string, error) { panes++; return a.s.sessionPane(ctx, se.ID) },
+		pane:         func(ctx context.Context) (string, error) { panes++; return a.s.guardedPane(ctx, se, &req) },
 		text:         func(ctx context.Context, t string) error { keys++; return a.s.sendKeyText(ctx, se.ID, t) },
 		named:        func(ctx context.Context, k string) error { keys++; return a.s.sendNamedKey(ctx, se.ID, k) },
 		enter:        func(ctx context.Context) error { keys++; return a.s.sendKeyEnter(ctx, se.ID) },

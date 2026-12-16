@@ -305,7 +305,7 @@ func TestPromptPhone(t *testing.T) {
 			ns := r.cards()
 			if mode == "partial" {
 				r.sweep()
-				if r.cards()[1].ResolvedObs != 0 {
+				if ns := r.cards(); len(ns) != 2 || ns[1].ResolvedObs != 0 {
 					t.Fatal("partial answer used as proof")
 				}
 				return

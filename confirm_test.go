@@ -15,6 +15,10 @@ import (
 
 func confirmRig(t *testing.T, tool string) (*promptRig, *int) {
 	r := newPromptRig(t, tool)
+	if tool == "opencode" {
+		idle := &fakeOpencode{sessions: []ocSession{mkOcSession("ses_b", r.se.Path, time.Unix(100, 0))}}
+		r.s.oc.http.Transport = fixtureTransport{idle.handler(t)}
+	}
 	r.sweep()
 	var mu sync.Mutex
 	pushes := 0

@@ -58,6 +58,7 @@ type attentionAnswer struct {
 }
 
 type attentionResponseRequest struct {
+	pane        string            // server-side target, never trusted from the request body
 	MenuState   string            `json:"menuState,omitempty"`
 	SessionID   string            `json:"sessionId"`
 	Profile     string            `json:"profile"`
@@ -67,6 +68,7 @@ type attentionResponseRequest struct {
 }
 
 type attentionResponseResult struct {
+	verified      bool   // explicit service receipt, not a local parser miss
 	attentionInfo        // fresh post-response observation; Cleared describes the action only
 	SessionID     string `json:"sessionId"`
 	AttentionID   string `json:"attentionId,omitempty"`
@@ -121,6 +123,8 @@ func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	target := s.responseTarget(se.ID, req.AttentionID)
+	req.pane = target.pane
 	result, err := s.adapterFor(se).RespondAttention(ctx, se, req)
 	if err != nil {
 		body := map[string]any{"error": err.Error()}
@@ -141,7 +145,7 @@ func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, body)
 		return
 	}
-	result.attentionInfo = s.probeAttention(ctx, se)
+	result.attentionInfo = s.afterResponse(ctx, se, target, result)
 	s.hub.publish(map[string]any{
 		"type": "attention-result", "sessionId": se.ID,
 		"attentionId": req.AttentionID, "responded": result.Responded,
