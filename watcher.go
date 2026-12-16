@@ -123,19 +123,25 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			}
 			// The shared list-panes predates our gate. A newer probe vetoes its absence.
 			prev, _ := s.attn.get(se.ID)
-			dead := prev.Obs <= startObs && a.deadSession(se, tick, live[se.TmuxSocket])
+			inventory := live[se.TmuxSocket]
+			dead := prev.Obs <= startObs && a.deadSession(se, tick, inventory.sessions)
 			capture, paneErr := s.captureFor(sctx, se)
+			var gone []string
+			if prev.Obs <= startObs {
+				gone = a.missingPanes(se, tick, inventory, capture.key)
+			}
 			if errors.Is(paneErr, errTmuxThrottled) {
-				s.commitAttention(se.ID, a, attentionInfo{Unavailable: true})
+				s.commitAttention(se.ID, a, attentionInfo{Unavailable: true, gone: gone})
 				a.unlock()
 				return
 			}
 			snap, st, snapErr := s.observeAndApply(sctx, se, capture.text, paneErr == nil, legacySweep)
 			info := capture.bind(snap.Attention)
+			info.gone = gone
 			if dead && !info.Pending {
 				info = attentionInfo{}
 			} else if snapErr != nil || snap.DegradedReason != "" || sctx.Err() != nil {
-				info = attentionInfo{Unavailable: true}
+				info = attentionInfo{Unavailable: true, gone: gone}
 			}
 			read := attentionRead{tick: tick, notify: notify, dead: dead && !info.Pending}
 			info = s.applyAttention(se, a, info, &read)

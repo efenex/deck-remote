@@ -34,6 +34,7 @@ type attentionSession struct {
 }
 
 type occurrence struct {
+	paneMiss               uint64
 	id, pane, transcriptID string
 	frames                 []string
 	carded, unanchored     bool
@@ -247,8 +248,31 @@ type attentionRead struct {
 	silent       bool
 }
 
+// Count only successful consecutive inventories of this socket while the
+// session is alive. A fresh capture can veto an earlier shared inventory.
+func (a *attentionSession) missingPanes(se sessionInfo, tick uint64, live tmuxInventory, captured string) []string {
+	if !live.sessions[se.TmuxSession] || live.panes == nil {
+		return nil
+	}
+	var gone []string
+	for _, o := range a.open {
+		if !strings.HasPrefix(o.pane, "tmux:"+se.TmuxSocket+":") || live.panes[o.pane] || o.pane == captured {
+			o.paneMiss = 0
+			continue
+		}
+		if o.paneMiss != 0 && o.paneMiss+1 == tick {
+			gone = append(gone, o.id)
+		}
+		o.paneMiss = tick
+	}
+	return gone
+}
+
 func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[string]bool {
 	proven := make(map[string]bool)
+	for _, id := range info.gone {
+		proven[id] = true
+	}
 	idle := !info.Unavailable && !info.Pending && info.pane != ""
 	if read.dead || idle && info.sole {
 		proven[""] = true
@@ -396,6 +420,11 @@ func (s *server) afterResponse(ctx context.Context, se sessionInfo, target atten
 		info = attentionInfo{Unavailable: true}
 	}
 	info = capture.bind(info)
+	for _, o := range a.open {
+		if o.pane == capture.key {
+			o.paneMiss = 0
+		}
+	}
 	if !info.Unavailable {
 		a.lastMiss = 0
 	}

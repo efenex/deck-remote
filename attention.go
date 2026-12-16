@@ -32,7 +32,7 @@ type attentionInfo struct {
 	// Evidence stays server-side. A nil listed slice is NOT an empty service listing.
 	pane, frame, transcriptID string
 	sole, unanchored          bool
-	answered, listed          []string
+	answered, listed, gone    []string
 	MenuState                 string              `json:"menuState,omitempty"`
 	Pending                   bool                `json:"pending"`
 	Kind                      string              `json:"kind,omitempty"` // approval | question
