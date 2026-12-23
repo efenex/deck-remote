@@ -288,7 +288,9 @@ type sendError struct {
 	Delivery   string
 	Retryable  bool
 	SavedDraft string
-	msg        string
+	// Reported: agent-deck itself said why (a parsed --json error), not a killed or garbled run.
+	Reported bool
+	msg      string
 }
 
 func (e *sendError) Error() string { return e.msg }
@@ -366,6 +368,7 @@ func (s *server) adeckSendIn(ctx context.Context, stdin []byte, args ...string) 
 			Delivery:   p.Delivery,
 			Retryable:  retryableDelivery(p.Delivery),
 			SavedDraft: p.SavedDraft,
+			Reported:   p.Error != "",
 			msg:        msg,
 		}
 	}

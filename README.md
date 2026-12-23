@@ -92,6 +92,11 @@ and compare `match`.
 - **Event-driven Web Push** — deck-remote owns its VAPID keys and pushes on
   *reliable* events (a reply settling, a real permission dialog), not on status.
   Presence-aware; iOS requires the PWA Added to Home Screen (secure context).
+- **One-tap answers** — an open tower ask with `choices` (checked by tower's `journal.py`)
+  shows them as buttons in the Tower tab and on its Inbox card. A tap posts the reply over
+  the ordinary reply endpoint; a closed or changed ask refuses it, and each version of an
+  ask takes one tap, also across a restart. The buttons come back only after a send that
+  provably left nothing with tower.
 
 ## Requirements
 - macOS or Linux with [`agent-deck`](https://github.com/asheshgoplani/agent-deck)

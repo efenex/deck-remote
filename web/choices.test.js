@@ -1,0 +1,139 @@
+// Run: node --test web/
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const C = require('./choices.js');
+
+const ASK = { id: 'sync', choices_rev: 'r1', choices: [
+  { reply: 'git sync two', label: 'Two folders', advice: true },
+  { reply: 'delete the old one', confirm: true },
+] };
+const [TWO, DEL] = C.read(ASK).choices;
+
+test('no field, or anything off, means no buttons', () => {
+  assert.strictEqual(C.read({ text: 'Reply yes or no' }), null);
+  assert.strictEqual(C.read({ choices: ASK.choices }), null, 'no revision: an old feed');
+  const bad = (choices) => assert.strictEqual(C.read({ choices_rev: 'r', choices }), null, JSON.stringify(choices));
+  bad([]);
+  bad('yes');
+  bad(Array.from({ length: 7 }, (_, i) => ({ reply: 'r' + i })));
+  bad([{ reply: 'a' }, { reply: 'a' }]);
+  bad([{ reply: 'a\nb' }]);
+  bad([{ reply: 'a\u2028b' }]);
+  bad([{ reply: 'a', label: 5 }]);
+  bad([{ reply: 'a', advice: true }, { reply: 'b', advice: true }]);
+  assert.strictEqual(C.read(ASK).choices[1].label, 'delete the old one', 'without a label the reply itself');
+});
+
+test('one send: a second tap while the first is under way, or after it, does nothing', () => {
+  const s = C.createStore();
+  assert.strictEqual(s.tap('sync', 'r1', TWO, 0), 'send');
+  assert.strictEqual(s.tap('sync', 'r1', TWO, 5), 'ignore');
+  assert.strictEqual(s.tap('sync', 'r1', DEL, 2000), 'ignore');
+  assert.strictEqual(s.tap('sync', 'r2', TWO, 3000), 'ignore', 'in flight: not even on a newer revision');
+  assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'sent', text: 'sent: git sync two' });
+  s.accepted('sync', 'r1', 'git sync two');
+  assert.strictEqual(s.tap('sync', 'r1', TWO, 60000), 'ignore');
+  assert.strictEqual(s.view('sync', 'r2').locked, false);
+  assert.match(s.view('sync', 'r2').text, /sent earlier: git sync two\. The ask has changed/);
+});
+
+test('confirm needs a second tap, and a double tap is not one', () => {
+  const s = C.createStore();
+  assert.strictEqual(s.tap('sync', 'r1', DEL, 1000), 'arm');
+  assert.strictEqual(s.tap('sync', 'r1', DEL, 1000 + C.ARM_MIN_MS - 1), 'ignore');
+  const late = 1000 + C.ARM_MIN_MS + C.ARM_MAX_MS;
+  assert.strictEqual(s.tap('sync', 'r1', DEL, late), 'arm', 'too late: arm again');
+  assert.strictEqual(s.tap('sync', 'r1', DEL, late + C.ARM_MIN_MS), 'send');
+  const triple = C.createStore();
+  assert.deepStrictEqual([0, 400, 650].map((t) => triple.tap('sync', 'r1', DEL, t)), ['arm', 'ignore', 'ignore']);
+  const other = C.createStore();
+  other.tap('sync', 'r1', DEL, 1000);
+  assert.strictEqual(other.tap('sync', 'r2', DEL, 2000), 'arm', 'a changed ask does not inherit the first tap');
+});
+
+test('a failed send gives the buttons back; an unconfirmed delivery does not', () => {
+  const s = C.createStore();
+  s.tap('sync', 'r1', TWO, 0);
+  s.refused('sync', 'r1', TWO.reply, Object.assign(new Error('tower reply queue is full'), { status: 503 }));
+  assert.strictEqual(s.view('sync', 'r1').locked, false);
+  assert.match(s.view('sync', 'r1').text, /^Not confirmed/);
+  s.tap('sync', 'r1', TWO, 1000);
+  s.refused('sync', 'r1', TWO.reply, Object.assign(new Error('read-only token'), { status: 403 }));
+  assert.strictEqual(s.view('sync', 'r1').text, 'Not sent: read-only token');
+  s.tap('sync', 'r1', TWO, 2000);
+  s.verdict('sync', { rev: 'r1', reply: TWO.reply, state: 'failed', error: 'pane gone' });
+  s.accepted('sync', 'r1', TWO.reply); // the response arrives after the verdict
+  assert.deepStrictEqual(s.view('sync', 'r1'), { locked: false, kind: 'err', text: 'Not sent: pane gone' });
+  s.sync({ sync: { rev: 'r1', reply: TWO.reply, state: 'sending' } }); // an older overview read
+  assert.strictEqual(s.view('sync', 'r1').locked, false);
+  s.verdict('sync', { rev: 'r1', reply: TWO.reply, state: 'unknown', error: 'typed, not submitted' });
+  assert.strictEqual(s.view('sync', 'r1').locked, true);
+});
+
+test('closed, changed and already answered asks are said so', () => {
+  const refuse = (code, extra) => {
+    const s = C.createStore();
+    s.tap('sync', 'r1', TWO, 0);
+    s.refused('sync', 'r1', TWO.reply, Object.assign(new Error('nothing was sent'), { status: 409, data: Object.assign({ code }, extra) }));
+    return s;
+  };
+  for (const code of ['ask_closed', 'ask_changed']) {
+    const s = refuse(code);
+    assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'err', text: 'nothing was sent' });
+    assert.strictEqual(s.view('sync', 'r2').locked, false, 'the redrawn ask can be answered');
+  }
+  const s = refuse('already_sent', { choice: { rev: 'r1', reply: 'delete the old one', state: 'sent' } });
+  assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'sent', text: 'sent: delete the old one' });
+});
+
+test("the server's records survive a reload and never undo a POST in flight", () => {
+  const s = C.createStore();
+  s.sync({ sync: { rev: 'r1', reply: TWO.reply, state: 'sending' } });
+  assert.strictEqual(s.tap('sync', 'r1', TWO, 0), 'ignore');
+  s.tap('other', 'r1', TWO, 0);
+  s.sync({ other: { rev: 'r1', reply: TWO.reply, state: 'failed', error: 'an older try' } });
+  assert.strictEqual(s.view('other', 'r1').locked, true);
+});
+
+// --- the DOM box, on a minimal element stub ---------------------------------
+function stubDoc() {
+  const mk = (tag) => {
+    const n = { tag, children: [], dataset: {}, listeners: {}, className: '', hidden: false, disabled: false, _text: '',
+      append(...c) { n.children.push(...c); }, setAttribute() {},
+      addEventListener(ev, fn) { n.listeners[ev] = fn; },
+      set textContent(v) { n._text = String(v); n.children = []; }, get textContent() { return n._text + n.children.map((c) => c.textContent).join(''); },
+      set innerHTML(_) { throw new Error('labels are data: textContent only'); },
+    };
+    return n;
+  };
+  return { createElement: mk };
+}
+const click = (b) => { if (!b.disabled) b.listeners.click({ stopPropagation() {} }); };
+
+test('box: labels as text, one send, buttons off and "sent: <reply>" at once', () => {
+  const store = C.createStore(), sent = [];
+  const ask = { choices_rev: 'r1', choices: [{ reply: 'a', label: '<img src=x>' }, { reply: 'b', advice: true }] };
+  const box = C.box(stubDoc(), 'sync', ask, store, (id, rev, c) => sent.push([id, rev, c.reply]), () => box.paint());
+  const [a, b, status] = box.children;
+  assert.strictEqual(a.textContent, '<img src=x>');
+  assert.match(b.textContent, /^btower\u2019s advice$/);
+  assert.strictEqual(status.hidden, true);
+  click(a);
+  a.listeners.click({ stopPropagation() {} }); // a click already queued when the button went off
+  click(b);
+  assert.deepStrictEqual(sent, [['sync', 'r1', 'a']]);
+  assert.strictEqual(a.disabled, true);
+  assert.strictEqual(b.disabled, true);
+  assert.strictEqual(status.textContent, 'sent: a');
+  assert.strictEqual(C.box(stubDoc(), 'sync', { text: 'no choices' }, store, () => {}, () => {}), null);
+});
+
+test('choices.js is loaded before app.js and cached by the service worker', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const sw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
+  assert.match(html, /<script src="\/choices\.js\?v=\d+"><\/script>[\s\S]*<script src="\/app\.js/);
+  assert.match(sw, /'\/choices\.js\?v=\d+'/);
+});
