@@ -58,8 +58,12 @@ func (pm *pushManager) loadRetries() {
 		log.Printf("push: ignoring unreadable %s: %v", pm.retryPath, err)
 		return
 	}
+	latest := time.Now().Add(pushPauses[len(pushPauses)-1]).UnixMilli()
 	for _, r := range rs {
 		if r != nil {
+			// The file can be damaged: a wrong number costs at most an attempt or a pause.
+			r.Tries = min(max(r.Tries, 0), len(pushPauses))
+			r.Next = min(r.Next, latest)
 			pm.retries = append(pm.retries, r)
 		}
 	}

@@ -1004,8 +1004,10 @@ test('Inbox card without a server sighting never says Open', async () => {
     const env = pendingEnv();
     env.note.state = state;
     await env.settle();
-    assert.deepStrictEqual(cardText(env), { state: 'k-done Not confirmed as open', body: false });
+    assert.deepStrictEqual(cardText(env), { state: 'k-stall Not confirmed as open', body: true });
     assert.equal(env.view().badge, '1', 'still counted: nobody knows that it is closed');
+    assert.match(env.card('n').innerHTML, /kind-chip k-needs">Approval/, 'the kind is not grey either');
+    assert.ok(!env.view().handled);
   }
 });
 
@@ -1016,7 +1018,7 @@ test('Inbox card stops saying Open when the phone was asleep or cut off', async 
   env.clock.skew = 60000;
   env.server.notificationsStatus = 502;
   await env.tap('#inboxRefresh');
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
   env.server.notificationsStatus = 200;
   await env.tap('#inboxRefresh');
   assert.deepStrictEqual(cardText(env), OPEN, 'confirmed again');
@@ -1033,7 +1035,7 @@ test('Inbox list that was asked for long ago does not say Open', async () => {
   env.server.notificationsStatus = 502; // only that late reply arrives
   release();
   await refresh;
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
 });
 
 test('Inbox redraws a card when overlapping lists disagree', async () => {
@@ -1052,7 +1054,7 @@ test('Inbox redraws a card when overlapping lists disagree', async () => {
   first(); await env.settle();
   assert.deepStrictEqual(cardText(env), OPEN);
   second(); await env.settle();
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
   env.server.delay = null;
   await a;
 });
@@ -1067,7 +1069,7 @@ test('Inbox list from before a replacement does not say Open again', async () =>
   await env.settle();
   env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', obs: 9, promptId: 'other' });
   release(); await env.settle();
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
   env.note.stateObs = 10; // seen again, later
   env.server.delay = null;
   env.poll(); await env.settle();
@@ -1093,7 +1095,7 @@ test('Inbox card counts the age the server gives', async () => {
   env.clock.skew = 16000;
   env.server.notificationsStatus = 502;
   env.poll(); await env.settle();
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
 });
 
 test('Inbox card replaced by another prompt does not say Open', async () => {
@@ -1103,7 +1105,7 @@ test('Inbox card replaced by another prompt does not say Open', async () => {
   env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', obs: 4, promptId: 'older' });
   assert.deepStrictEqual(cardText(env), OPEN, 'a late event changes nothing');
   env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', obs: 9, promptId: 'other' });
-  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  assert.equal(cardText(env).state, 'k-stall Not confirmed as open');
 });
 
 // Replay actual probe verdicts: run go test -v -run TestConfirmRedraw . > log, then set PROMPT_REPLAY=log.

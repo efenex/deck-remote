@@ -487,3 +487,32 @@ func TestOldCardApprovesNothing(t *testing.T) {
 		})
 	}
 }
+
+// A damaged queue file must not stop the service, nor park an entry for good.
+func TestRetryFileWithWrongNumbers(t *testing.T) {
+	for name, numbers := range map[string]string{
+		"negative tries": `"tries":-7,"next":0`,
+		"smallest tries": `"tries":-9223372036854775808,"next":0`,
+		"many tries":     `"tries":99,"next":0`,
+		"largest tries":  `"tries":9223372036854775807,"next":0`,
+		"too large":      `"tries":99999999999999999999,"next":0`,
+		"far future":     `"tries":1,"next":9223372036854775807`,
+		"before time":    `"tries":1,"next":-9223372036854775808`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRetryRig(t, 503)
+			r.show(claudeDialog)
+			r.write("deck-remote-push-retry.json", `[null,{"notif":"`+r.cards()[0].ID+`","sub":"`+subKey(r.apple.URL+"/a")+`",`+numbers+`}]`)
+			r.restart()
+			for range 8 {
+				r.later(10 * time.Minute)
+			}
+			if got := r.apple.count("/a"); got > 2+len(pushPauses) || name != "too large" && got < 2 {
+				t.Fatalf("%d sends", got)
+			}
+			if len(r.s.push.retries) != 0 {
+				t.Fatalf("still queued: %+v", r.s.push.retries[0])
+			}
+		})
+	}
+}

@@ -1870,9 +1870,10 @@
     return state.sessions.get(id) || state.allSessions.get(id);
   }
   function inboxBody(n) {
-    // Keep the kind and the actual question in history, but only an open card calls to action.
+    // Keep the kind and the actual question in history, but a closed card calls to nothing.
+    // Not confirmed as open can still be open: that one keeps the call.
     const body = n.body || '';
-    return isInboxPrompt(n) && !cardOpen(n) ? body.replace(/^(Permission .*) — tap to review$|^(Question waiting) — tap to answer$/, '$1$2') : body;
+    return isInboxPrompt(n) && cardResolved(n) ? body.replace(/^(Permission .*) — tap to review$|^(Question waiting) — tap to answer$/, '$1$2') : body;
   }
   // An 'ask' notification is titled "ask: <id>" (tower's ask_notify.py): its buttons come from the ask
   // as it is open now, not from the notification.
@@ -1940,8 +1941,8 @@
         '<div class="card-top">' + (unread ? '<span class="unread-dot" title="Unread"></span>' : '') +
           '<div class="card-title">' + esc(n.title || 'deck-remote') + '</div>' +
           '<div class="card-meta">' + esc(fmtWhen(n.at)) + '</div></div>' +
-        '<div class="notif-kind"><span class="kind-chip ' + (isInboxPrompt(n) && !cardOpen(n) ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
-          (isInboxPrompt(n) ? '<span class="kind-chip card-state ' + (cardOpen(n) ? 'k-needs' : 'k-done') + '">' + esc(cardStateLabel(n)) + '</span>' : '') + '</div>' +
+        '<div class="notif-kind"><span class="kind-chip ' + (isInboxPrompt(n) && handled ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
+          (isInboxPrompt(n) ? '<span class="kind-chip card-state ' + (handled ? 'k-done' : cardOpen(n) ? 'k-needs' : 'k-stall') + '">' + esc(cardStateLabel(n)) + '</span>' : '') + '</div>' +
         (n.file ? '<div class="notif-file"></div>' : '<div class="notif-body">' + renderMarkdown(inboxBody(n)) + '</div>') +
         (n.sessionId
           ? '<div class="notif-actions"><button class="notif-open" data-open="' + esc(n.sessionId) + '"' + (known ? '' : ' disabled') + '>' +
