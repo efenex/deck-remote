@@ -166,7 +166,7 @@ func TestRunnerFileRefusals(t *testing.T) {
 		"later version":           {src("v", 2), "runner-kind"},
 		"no kind, more keys":      {func(_, _, s map[string]any) { delete(s, "kind") }, "runner-kind"},
 		"unknown key":             {src("cwd", "/"), "runner-kind"},
-		"no command":              {rn("line", ""), "command"},
+		"no command":              {rn("line", ""), "give: command"},
 		"no machine":              {func(_, r, s map[string]any) { r["here"], s["host"] = "", "" }, "machine"},
 		"no second-run answer":    {src("rerun", "perhaps"), "second run"},
 		"no interpreter":          {src("interpreter", "perl"), "interpreter"},
