@@ -85,7 +85,7 @@ func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInf
 	info := snap.Attention
 	if paneOK && strings.TrimSpace(stripANSI(pane)) != "" {
 		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, what: codexPromptKind(dialog.Text), answered: info.answered}
+			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, answered: info.answered}
 		}
 		if info.Pending {
 			info.transcriptID = info.ID

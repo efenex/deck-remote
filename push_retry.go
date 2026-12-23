@@ -30,6 +30,9 @@ var pushPauses = []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.S
 
 const pushRetryTick = 2 * time.Second
 
+// firstRoundMax is how long after the prompt was read the first round may still send.
+var firstRoundMax = 2 * time.Second
+
 type pushRetry struct {
 	Notif string `json:"notif"`          // inbox entry
 	Sub   string `json:"sub"`            // subKey of the device; the endpoint itself is a secret
@@ -87,7 +90,16 @@ func (pm *pushManager) sendPrompt(n notification) {
 		pm.saveRetriesLocked()
 	}
 	pm.mu.Unlock()
-	for _, r := range mine {
+	start := time.Now()
+	for i, r := range mine {
+		if i > 0 && time.Since(start) > firstRoundMax {
+			// A slow device: the prompt can be answered by now, and the sweep that
+			// would notice is waiting for us. The retry loop looks first.
+			pm.mu.Lock()
+			r.busy = false
+			pm.mu.Unlock()
+			continue
+		}
 		pm.attempt(r, time.Now)
 	}
 }
@@ -245,5 +257,5 @@ func (s *server) promptOnScreen(ctx context.Context, n notification) bool {
 		return false
 	}
 	info := s.probeAttention(pctx, se)
-	return info.Pending && !info.Unavailable && info.PromptID == n.PromptID
+	return info.Pending && !info.Unavailable && n.shows(info)
 }

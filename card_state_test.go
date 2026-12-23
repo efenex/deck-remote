@@ -65,8 +65,26 @@ func TestCardStateOpenAndClosedBy(t *testing.T) {
 			r.write("pane", composer(r.t))
 			r.probe()
 		}, "closed", ""},
-		"key long ago": {func(r *promptRig) {
+		"key unseen, then the terminal": {func(r *promptRig) {
 			r.answered(attentionResponseResult{Responded: true}, " \n")
+			r.show(composer(r.t))
+		}, "closed", ""},
+		"key worked, unreadable for a moment": {func(r *promptRig) {
+			r.answered(sent, " \n")
+			r.show(composer(r.t))
+		}, "closed", closedByPhone},
+		"ended first, then our reply": {func(r *promptRig) {
+			target := r.s.responseTarget(r.se.ID, r.probe2ID())
+			r.s.push.resolve(r.se.ID, 9, map[string]bool{target.PromptID: true}, map[string]string{target.PromptID: closedByGone})
+			r.s.afterResponse(r.t.Context(), r.se, target, sent)
+		}, "closed", closedByGone},
+		"swept, key not seen to work": {func(r *promptRig) {
+			target := r.s.responseTarget(r.se.ID, r.probe2ID())
+			r.show(composer(r.t))
+			r.s.afterResponse(r.t.Context(), r.se, target, attentionResponseResult{Responded: true})
+		}, "closed", ""},
+		"key long ago": {func(r *promptRig) {
+			r.answered(sent, " \n")
 			for _, o := range r.s.attn.session(r.se.ID).open {
 				o.phoneAt = o.phoneAt.Add(-time.Minute)
 			}
@@ -134,7 +152,7 @@ func TestClosedByIsStoredAndPublished(t *testing.T) {
 	r := newPromptRig(t, "claude")
 	r.sweep()
 	r.show(claudeDialog)
-	if r.s.push.claimClosed(r.se.ID, r.cards()[0].PromptID, closedByPhone) != "" {
+	if r.s.push.claimClosed(r.se.ID, attentionInfo{PromptID: r.cards()[0].PromptID}, closedByPhone) != "" {
 		t.Fatal("an open card got a closer")
 	}
 	events := r.s.hub.subscribe()
@@ -168,4 +186,19 @@ func (r *promptRig) unlist() {
 	e := r.s.lists.m[r.s.cfg.profile]
 	e.sessions = []sessionInfo{}
 	r.s.lists.m[r.s.cfg.profile] = e
+}
+
+// Whichever read finds the replacement first, the phone hears about it.
+func TestReplacementSeenByProbeIsPublished(t *testing.T) {
+	r := newPromptRig(t, "claude")
+	r.sweep()
+	r.show(claudeDialog)
+	r.write("pane", dialogWithCommand("echo other"))
+	events := r.s.hub.subscribe()
+	defer r.s.hub.unsubscribe(events)
+	want := r.probe().PromptID
+	var ev struct{ Type, PromptID string }
+	if len(events) == 0 || json.Unmarshal(<-events, &ev) != nil || ev.Type != "attention" || ev.PromptID != want {
+		t.Fatalf("event %+v, want prompt %s", ev, want)
+	}
 }

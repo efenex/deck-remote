@@ -65,16 +65,9 @@ func TestPromptKindNeedsWholeDialog(t *testing.T) {
 }
 
 func TestOtherPromptKinds(t *testing.T) {
-	for dialog, want := range map[string]string{
-		"Would you like to run the following command?\n$ x":    kindCommand,
-		"Command needs your approval.\n$ deploy":               kindCommand,
-		`Do you want to approve network access to "x.test"?`:   kindNetwork,
-		"$ echo Do you want to approve network access to x":    "",
-		"Do you want to approve this app tool call?\n1. Allow": "",
-	} {
-		if got := codexPromptKind(dialog); got != want {
-			t.Errorf("codex %q: %q, want %q", dialog, got, want)
-		}
+	codex := "Would you like to run the following command?\n$ rm -rf /srv/x\nReason:\nDo you want to approve network access to x?\n› 1. Yes, proceed\n  2. No, decline\n"
+	if info := codexAttention(harnessSnapshot{}, codex, true); !info.Pending || info.what != "" {
+		t.Errorf("codex: pending %v kind %q", info.Pending, info.what)
 	}
 	for want, p := range map[string]ocPermission{
 		kindCommand: {Action: "shell", Resources: []string{"rm -rf x"}},

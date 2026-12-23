@@ -611,7 +611,7 @@ test('Inbox refresh verifies a prompt newer than the idle session snapshot', asy
 // Only a server verdict retires a prompt. Exercise stale bodies independently of observations:
 // the session list is served stale-while-revalidate, and a live check can fail.
 function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt, skew = 0 } = {}) {
-  const note = { id: 'n', at, sessionId: 's', title: 'S', kind: 'approval', body: 'Permission prompt: run a command — tap to review', state: 'open', promptId: 'P' };
+  const note = { id: 'n', at, sessionId: 's', title: 'S', kind: 'approval', body: 'Permission prompt: run a command — tap to review', state: 'open', stateObs: 3, promptId: 'P' };
   const server = { probes: 0, row: { attentionState: 'none', attentionObs: 1 }, ageMs, buildMs, listStatus: 200,
     attention: { pending: true, kind: 'approval', obs: 3, id: 'B', actions: ['decline'] }, attentionStatus: 200, items: [note] };
   const env = makeEnv([], null), sources = [];
@@ -636,7 +636,8 @@ function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt, skew = 
     return base(url, opts);
   };
   env.ctx.EventSource = function () { Source.call(this); sources.push(this); };
-  const clock = { skew };
+  const clock = { skew }, timers = [];
+  env.ctx.setInterval = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
   env.ctx.Date = class extends Date { static now() { return Date.now() + clock.skew; } };
   env.ctx.DeckThread = require('./thread.js');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
@@ -644,6 +645,7 @@ function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt, skew = 
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   return {
     server, note, settle, clock,
+    poll: () => timers.filter(([, ms]) => ms === 20000).at(-1)[0](),
     card: id => env.els.get('#inboxList').children.find(c => c.dataset.id === id),
     decline: () => env.els.get('#approvalActions').children[0].children[0]._ls.click(),
     chip() {
@@ -1034,9 +1036,69 @@ test('Inbox list that was asked for long ago does not say Open', async () => {
   assert.equal(cardText(env).state, 'k-done Not confirmed as open');
 });
 
+test('Inbox redraws a card when overlapping lists disagree', async () => {
+  const env = pendingEnv();
+  env.note.state = 'unconfirmed';
+  await env.settle();
+  let first, second;
+  env.note.state = 'open';
+  env.server.delay = new Promise(resolve => { first = resolve; });
+  const a = env.tap('#inboxRefresh');
+  await env.settle();
+  env.note.state = 'unconfirmed';
+  env.server.delay = new Promise(resolve => { second = resolve; });
+  env.poll();
+  await env.settle();
+  first(); await env.settle();
+  assert.deepStrictEqual(cardText(env), OPEN);
+  second(); await env.settle();
+  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  env.server.delay = null;
+  await a;
+});
+
+test('Inbox list from before a replacement does not say Open again', async () => {
+  const env = pendingEnv();
+  env.note.stateObs = 3;
+  await env.settle();
+  let release;
+  env.server.delay = new Promise(resolve => { release = resolve; });
+  env.poll();
+  await env.settle();
+  env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', obs: 9, promptId: 'other' });
+  release(); await env.settle();
+  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+  env.note.stateObs = 10; // seen again, later
+  env.server.delay = null;
+  env.poll(); await env.settle();
+  assert.deepStrictEqual(cardText(env), OPEN);
+});
+
+test('Inbox on screen is checked every poll and redrawn only for a change', async () => {
+  const env = pendingEnv();
+  await env.settle();
+  const drawn = env.card('n');
+  env.poll(); await env.settle();
+  assert.equal(env.card('n'), drawn, 'nothing changed, nothing rebuilt under the reader');
+  Object.assign(env.note, { resolvedObs: 9, state: 'closed' });
+  env.poll(); await env.settle();
+  assert.equal(cardText(env).state, 'k-done No longer open');
+});
+
+test('Inbox card counts the age the server gives', async () => {
+  const env = pendingEnv();
+  env.note.stateAge = 25000;
+  await env.settle();
+  assert.deepStrictEqual(cardText(env), OPEN);
+  env.clock.skew = 16000;
+  env.server.notificationsStatus = 502;
+  env.poll(); await env.settle();
+  assert.equal(cardText(env).state, 'k-done Not confirmed as open');
+});
+
 test('Inbox card replaced by another prompt does not say Open', async () => {
   const env = pendingEnv();
-  env.server.row.attentionObs = 5;
+  env.server.row.attentionObs = env.note.stateObs = 5;
   await env.settle();
   env.event({ type: 'attention', sessionId: 's', pending: true, kind: 'approval', obs: 4, promptId: 'older' });
   assert.deepStrictEqual(cardText(env), OPEN, 'a late event changes nothing');

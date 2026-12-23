@@ -269,13 +269,80 @@ func TestRetryClosesBetweenDevices(t *testing.T) {
 
 // The same for the first round: one device is slow, and the prompt is answered meanwhile.
 func TestFirstRoundStopsWhenAnswered(t *testing.T) {
+	for _, slow := range []bool{true, false} {
+		r := newRetryRig(t, 201)
+		if slow {
+			old := firstRoundMax
+			firstRoundMax = 0
+			defer func() { firstRoundMax = old }()
+		}
+		r.s.push.addSub(testSub(t, r.apple.URL+"/b"))
+		r.apple.hook = func(string) {
+			if r.write("pane", composer(t)); !slow { // the card itself is closed already
+				r.s.push.resolve(r.se.ID, 1, map[string]bool{r.cards()[0].PromptID: true}, nil)
+			}
+		}
+		r.show(claudeDialog)
+		r.later(0)
+		if a, b := r.apple.count("/a"), r.apple.count("/b"); a+b != 1 {
+			t.Fatalf("slow %v: %d + %d sends, want 1", slow, a, b)
+		}
+		firstRoundMax = 2 * time.Second
+	}
+}
+
+// A slow first device only delays the second one.
+func TestFirstRoundSlowDeviceDelays(t *testing.T) {
+	old := firstRoundMax
+	firstRoundMax = 0
+	defer func() { firstRoundMax = old }()
 	r := newRetryRig(t, 201)
 	r.s.push.addSub(testSub(t, r.apple.URL+"/b"))
-	r.apple.hook = func(string) { r.s.push.resolve(r.se.ID, 1, map[string]bool{r.cards()[0].PromptID: true}, nil) }
 	r.show(claudeDialog)
-	if a, b := r.apple.count("/a"), r.apple.count("/b"); a+b != 1 {
-		t.Fatalf("%d + %d sends, want 1", a, b)
+	r.later(0)
+	r.later(time.Hour)
+	if a, b := r.apple.count("/a"), r.apple.count("/b"); a != 1 || b != 1 {
+		t.Fatalf("%d and %d sends, want one each", a, b)
 	}
+}
+
+func TestRetryStopsAtShutdown(t *testing.T) {
+	r := newRetryRig(t, 503, 201)
+	r.show(claudeDialog)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.s.retryPushes(ctx, func() time.Time { return r.now.Add(time.Hour) })
+	r.restart()
+	if len(r.s.push.retries) != 1 || r.s.push.retries[0].Tries != 1 {
+		t.Fatalf("the shutdown used up an attempt: %+v", r.s.push.retries)
+	}
+	r.later(10 * time.Second)
+	r.want(2, "after the restart")
+}
+
+// Dialogs without recognisable edges share one prompt ID; the text tells them apart.
+func TestUnanchoredReplacementIsAnotherPrompt(t *testing.T) {
+	r := newRetryRig(t, 503, 201)
+	calls := r.keys()
+	loose := func(cmd string) string {
+		return strings.Replace(strings.Replace(dialogWithCommand(cmd), " Bash command", " Tool", 1), " Esc to cancel · Tab to amend\n", "", 1)
+	}
+	r.show(loose("echo A"))
+	if n := r.s.push.listNotifs(1, ""); len(n) != 1 || !n[0].Unanchored {
+		t.Fatalf("fixture: %+v", n)
+	}
+	r.wantCard(0, "open", "", "A")
+	r.write("pane", loose("rm -rf /srv/other"))
+	r.later(10 * time.Second)
+	r.want(1, "A was replaced")
+	r.wantCard(0, "unconfirmed", "", "A was replaced")
+	if code := r.respond(r.probe().ID, "approve-once"); code != 200 {
+		t.Fatalf("approve B: HTTP %d", code)
+	}
+	if len(mustLines(t, calls)) != 2 {
+		t.Fatal("no keys for B")
+	}
+	r.wantCard(0, "closed", "", "the phone answered B, not A")
 }
 
 func TestRetryRespectsPhone(t *testing.T) {
@@ -387,6 +454,9 @@ func TestDeclineAfterSecondTry(t *testing.T) {
 	r.sweep()
 	oc.perms = []ocPermission{{ID: "per_1", Action: "edit", Resources: []string{"a.go"}}}
 	r.show(composer(t))
+	if got := r.s.push.listNotifs(1, "")[0].Body; got != promptBody(kindEdit) {
+		t.Fatalf("body %q", got)
+	}
 	r.later(10 * time.Second)
 	r.want(2, "second try")
 	if declined {

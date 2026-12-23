@@ -46,11 +46,19 @@ type notification struct {
 // never stored (attention_ledger.go cardState).
 type cardWire struct {
 	notification
-	State string `json:"state,omitempty"`
+	State    string `json:"state,omitempty"`
+	StateObs int64  `json:"stateObs,omitempty"` // open: the observation behind it, comparable with attentionObs
+	StateAge int64  `json:"stateAge,omitempty"` // open: ms since that observation
 }
 
 func (s *server) cardWire(n notification) cardWire {
-	return cardWire{n, s.cardState(n, time.Now())}
+	now := time.Now()
+	w := cardWire{notification: n, State: s.cardState(n, now)}
+	if w.State == "open" {
+		row, _ := s.attn.get(n.SessionID)
+		w.StateObs, w.StateAge = row.Obs, max(0, now.Sub(row.seenAt).Milliseconds())
+	}
+	return w
 }
 
 func (pm *pushManager) notif(id string) (notification, bool) {
@@ -164,6 +172,13 @@ func (s *server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
 }
 
+// shows reports whether info is the prompt on this card. The ledger keeps one
+// prompt ID for dialogs whose edges it cannot find, because their text changes with
+// every redraw; there only the card's own text is proof that it is not another one.
+func (n notification) shows(info attentionInfo) bool {
+	return n.PromptID != "" && info.PromptID == n.PromptID && (!n.Unanchored || info.ID == n.AttentionID)
+}
+
 func (n notification) openPrompt() bool {
 	return n.ResolvedObs == 0 && (n.Kind == "approval" || n.Kind == "question")
 }
@@ -205,15 +220,15 @@ func (pm *pushManager) resolve(id string, obs int64, proven map[string]bool, by 
 
 // claimClosed names who closed a card that is already closed without a name. It
 // never closes one. Returns the card's ID when it changed.
-func (pm *pushManager) claimClosed(session, prompt, by string) string {
-	if pm == nil || prompt == "" {
+func (pm *pushManager) claimClosed(session string, target attentionInfo, by string) string {
+	if pm == nil || target.PromptID == "" {
 		return ""
 	}
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	for i := range pm.notifs {
 		n := &pm.notifs[i]
-		if n.SessionID == session && n.PromptID == prompt && n.ResolvedObs != 0 && n.ResolvedBy == "" {
+		if n.SessionID == session && n.shows(target) && n.ResolvedObs != 0 && n.ResolvedBy == "" {
 			n.ResolvedBy = by
 			pm.saveNotifsLocked()
 			return n.ID

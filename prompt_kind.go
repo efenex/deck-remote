@@ -121,19 +121,9 @@ func claudePromptKind(dialog string) string {
 
 func dialogRow(line string) string { return strings.Trim(line, " \t│") }
 
-// codexPromptKind: the excerpt starts at Codex's own question.
-func codexPromptKind(dialog string) string {
-	first, _, _ := strings.Cut(dialog, "\n")
-	low := strings.ToLower(strings.TrimSpace(first))
-	switch {
-	case strings.HasPrefix(low, "do you want to approve network access to "):
-		return kindNetwork
-	case strings.HasPrefix(low, "would you like to run the following command"),
-		strings.HasPrefix(low, "command needs your approval"):
-		return kindCommand
-	}
-	return ""
-}
+// Codex has no kind: the parser starts at the last line with one of its phrases,
+// which can be the model's own text, and there is no real capture of that dialog to
+// tell the two apart. It stays "Permission prompt".
 
 func opencodePromptKind(p ocPermission) string {
 	switch p.Action {

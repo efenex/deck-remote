@@ -358,9 +358,9 @@ func (s *server) cardState(n notification, now time.Time) string {
 	if n.ResolvedObs != 0 {
 		return "closed"
 	}
-	if s.attn != nil && n.PromptID != "" {
+	if s.attn != nil {
 		row, _ := s.attn.get(n.SessionID)
-		if row.Pending && row.PromptID == n.PromptID && now.Sub(row.seenAt) < cardOpenFor {
+		if row.Pending && n.shows(row) && now.Sub(row.seenAt) < cardOpenFor {
 			return "open"
 		}
 	}
@@ -448,7 +448,7 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 			}
 		}
 	}
-	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || read.tick != 0 && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
+	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || prev.PromptID != row.PromptID || read.tick != 0 && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
 		s.hub.publish(map[string]any{
 			"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
 			"attentionId": row.ID, "n": len(row.Questions), "readOnly": row.ReadOnly, "ts": time.Now().Unix(),
@@ -481,7 +481,11 @@ func (s *server) afterResponse(ctx context.Context, se sessionInfo, target atten
 	read := attentionRead{}
 	if result.Responded && target.PromptID != "" {
 		// A sweep can close the card between our key and this line.
-		if id := s.push.claimClosed(se.ID, target.PromptID, closedByPhone); id != "" && s.hub != nil {
+		id := ""
+		if result.Cleared || result.verified {
+			id = s.push.claimClosed(se.ID, target, closedByPhone)
+		}
+		if id != "" && s.hub != nil {
 			row, _ := s.attn.get(se.ID)
 			s.hub.publish(map[string]any{
 				"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
@@ -494,7 +498,10 @@ func (s *server) afterResponse(ctx context.Context, se sessionInfo, target atten
 				if result.verified {
 					read.receipt = o.id
 				} else {
-					o.phone, o.phoneAt = true, time.Now()
+					o.phone = true
+					if !o.unanchored || slices.Contains(o.frames, target.frame) {
+						o.phoneAt = time.Now()
+					}
 				}
 				break
 			}
@@ -514,5 +521,12 @@ func (s *server) afterResponse(ctx context.Context, se sessionInfo, target atten
 	if !info.Unavailable {
 		a.lastMiss = 0
 	}
-	return s.applyAttention(se, a, info, &read)
+	info = s.applyAttention(se, a, info, &read)
+	if !result.Cleared && info.Unavailable {
+		// Nobody saw our key work, and this read cannot tell either.
+		for _, o := range a.open {
+			o.phoneAt = time.Time{}
+		}
+	}
+	return info
 }

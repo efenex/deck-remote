@@ -1699,7 +1699,10 @@
   const closedBy = new Map(), CARD_FRESH_MS = 40000;
   const CLOSED_LABEL = { phone: 'Answered from the phone', gone: 'Session or pane ended' };
   function cardOpen(n) {
-    return !cardResolved(n) && n.state === 'open' && Math.abs(Date.now() - n.stateAt) < CARD_FRESH_MS;
+    if (cardResolved(n) || n.state !== 'open' || Math.abs(Date.now() - n.stateAt) >= CARD_FRESH_MS) return false;
+    // A newer observation of the session that shows nothing, or another prompt, wins.
+    const m = attentionMarks.get(n.sessionId);
+    return !(m && m.attentionObs > (n.stateObs || 0) && (!m.needsAttention || m.promptId && m.promptId !== n.promptId));
   }
   function cardStateLabel(n) {
     if (!isInboxPrompt(n)) return '';
@@ -1752,7 +1755,7 @@
   }
   let inboxRead = 0, appliedInboxRead = 0;
   async function loadInbox(userInitiated = false) {
-    const read = ++inboxRead, before = new Map(inbox.items.map(n => [n.id, n])), asked = Date.now();
+    const read = ++inboxRead, before = new Set(inbox.items.map(n => n.id)), asked = Date.now();
     updateInbox(); // let an "Open" that is too old lapse now, not after the reply
     try {
       const r = await api('GET', '/api/rc/notifications?limit=200');
@@ -1760,8 +1763,7 @@
       for (const n of items) {
         if (n.resolvedObs) resolvedCards.add(n.id);
         if (n.resolvedBy) closedBy.set(n.id, n.resolvedBy);
-        const { listed, shown } = before.get(n.id) || {};
-        Object.assign(n, { stateAt: asked, listed, shown });
+        n.stateAt = asked - (n.stateAge || 0);
       }
       const render = userInitiated || !inbox.loaded || !!inbox.focusId;
       if (read > appliedInboxRead) {
@@ -1769,6 +1771,9 @@
         // SSE can deliver a new card while this older body is in flight.
         const ids = new Set(items.map(n => n.id));
         const arrived = inbox.items.filter(n => !before.has(n.id) && !ids.has(n.id));
+        // What is on screen now, not when this list was asked for: that decides a redraw.
+        const drawn = new Map(inbox.items.map(n => [n.id, n]));
+        for (const n of items) ({ listed: n.listed, shown: n.shown } = drawn.get(n.id) || {});
         inbox.items = arrived.concat(items).slice(0, 200);
         inbox.loaded = true;
       }
@@ -1800,7 +1805,7 @@
   function addInboxItem(n) {
     if (!n?.id) return;
     if (n.resolvedObs) resolvedCards.add(n.id);
-    n.stateAt = Date.now();
+    n.stateAt = Date.now() - (n.stateAge || 0);
     if (!inbox.items.some(x => x.id === n.id)) {
       inbox.items.unshift(n);
       if (inbox.items.length > 200) inbox.items.length = 200;
@@ -4178,10 +4183,6 @@
         if (ev.resolvedBy?.[key]) closedBy.set(key, ev.resolvedBy[key]);
       }
       const s = lookupSession(id), current = noteAttention(id, ev);
-      // Nothing, or another prompt, is on screen now: an older card cannot say "Open".
-      if (current && (!ev.pending || ev.promptId)) {
-        for (const n of inbox.items) if (n.sessionId === id && !(ev.pending && n.promptId === ev.promptId)) n.state = '';
-      }
       updateInbox();
       if (current) renderDeck();
       if (s && state.openSheetId === id) checkAttention(s, false);
