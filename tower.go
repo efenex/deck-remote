@@ -16,7 +16,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -324,10 +323,9 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		if rev != "" {
 			state, msg := choiceSent, ""
 			if err != nil {
-				state, msg = choiceFailed, err.Error()
-				var se *sendError
-				if ctx.Err() != nil || (errors.As(err, &se) && retryableDelivery(se.Delivery)) {
-					state = choiceUnknown // typed or unconfirmed: it may be with tower already
+				state, msg = choiceUnknown, err.Error()
+				if ctx.Err() == nil && nothingLanded(err) {
+					state = choiceFailed
 				}
 			}
 			s.settleChoice(req.Ask, rev, req.Text, state, msg)

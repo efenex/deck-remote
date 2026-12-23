@@ -44,8 +44,11 @@ test('confirm needs a second tap, and a double tap is not one', () => {
   const s = C.createStore();
   assert.strictEqual(s.tap('sync', 'r1', DEL, 1000), 'arm');
   assert.strictEqual(s.tap('sync', 'r1', DEL, 1000 + C.ARM_MIN_MS - 1), 'ignore');
-  assert.strictEqual(s.tap('sync', 'r1', DEL, 1000 + C.ARM_MAX_MS + 1), 'arm', 'too late: arm again');
-  assert.strictEqual(s.tap('sync', 'r1', DEL, 1000 + C.ARM_MAX_MS + 1 + C.ARM_MIN_MS), 'send');
+  const late = 1000 + C.ARM_MIN_MS + C.ARM_MAX_MS;
+  assert.strictEqual(s.tap('sync', 'r1', DEL, late), 'arm', 'too late: arm again');
+  assert.strictEqual(s.tap('sync', 'r1', DEL, late + C.ARM_MIN_MS), 'send');
+  const triple = C.createStore();
+  assert.deepStrictEqual([0, 400, 650].map((t) => triple.tap('sync', 'r1', DEL, t)), ['arm', 'ignore', 'ignore']);
   const other = C.createStore();
   other.tap('sync', 'r1', DEL, 1000);
   assert.strictEqual(other.tap('sync', 'r2', DEL, 2000), 'arm', 'a changed ask does not inherit the first tap');
@@ -64,6 +67,8 @@ test('a failed send gives the buttons back; an unconfirmed delivery does not', (
   s.verdict('sync', { rev: 'r1', reply: TWO.reply, state: 'failed', error: 'pane gone' });
   s.accepted('sync', 'r1', TWO.reply); // the response arrives after the verdict
   assert.deepStrictEqual(s.view('sync', 'r1'), { locked: false, kind: 'err', text: 'Not sent: pane gone' });
+  s.sync({ sync: { rev: 'r1', reply: TWO.reply, state: 'sending' } }); // an older overview read
+  assert.strictEqual(s.view('sync', 'r1').locked, false);
   s.verdict('sync', { rev: 'r1', reply: TWO.reply, state: 'unknown', error: 'typed, not submitted' });
   assert.strictEqual(s.view('sync', 'r1').locked, true);
 });

@@ -45,7 +45,7 @@
         if (r && (r.phase === 'sending' || (r.rev === rev && r.phase !== 'failed'))) return 'ignore';
         if (choice.confirm) {
           const same = armed && armed.id === id && armed.rev === rev && armed.reply === choice.reply;
-          if (same && now - armed.at < ARM_MIN_MS) return 'ignore';
+          if (same && now - armed.at < ARM_MIN_MS) { armed.at = now; return 'ignore'; } // a triple tap neither
           if (!same || now - armed.at > ARM_MAX_MS) { armed = { id, rev, reply: choice.reply, at: now }; return 'arm'; }
         }
         armed = null;
@@ -70,12 +70,15 @@
           : 'Not confirmed: ' + msg + '. Tap again: a reply that did arrive is not sent twice.';
       },
       // The delivery verdict (SSE).
-      verdict(id, c) { const next = fromServer(c); if (next) sends.set(id, next); },
+      verdict(id, c) { const next = fromServer(c); if (next) sends.set(id, Object.assign(next, { final: true })); },
       // The server's records as of an overview read. A POST of our own in flight stays.
       sync(map) {
         Object.keys(map || {}).forEach((id) => {
           const r = sends.get(id), next = fromServer(map[id]);
-          if (next && !(r && r.phase === 'sending')) sends.set(id, next);
+          if (!next || (r && r.phase === 'sending')) return;
+          // a read that left before the verdict arrived after it
+          if (r && r.final && r.phase === 'failed' && map[id].state === 'sending' && r.rev === next.rev && r.reply === next.reply) return;
+          sends.set(id, next);
         });
       },
       // What to show under the buttons of this revision of the ask.

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,10 +135,15 @@ func TestTowerChoiceFailureReturnsOnlyWhenNothingLanded(t *testing.T) {
 		retry           int
 	}{
 		{"send_failed", "failed", 202},
+		{"composer_blocked", "failed", 202},
+		{"", "failed", 202}, // agent-deck refused it: no such session
+		{"socket_write_failed", "unknown", 409},
+		{"a_state_of_tomorrow", "unknown", 409},
 		{"typed_not_submitted", "unknown", 409},
 		{"no_evidence", "unknown", 409},
 	} {
 		e := newChoiceEnv(t, `{"success":false,"delivery":"`+c.delivery+`","error":"boom"}`, 1)
+		t.Log(c.delivery)
 		if code, out := e.do(tapTwo); code != 202 {
 			t.Fatalf("%s: %d %v", c.delivery, code, out)
 		}
@@ -167,5 +173,47 @@ func TestTowerChoiceQueueFullReleases(t *testing.T) {
 	}
 	if n := len(e.s.choiceSends()); n != 0 {
 		t.Fatalf("reservation kept: %d", n)
+	}
+}
+
+// The real tower_model.py: an ask with `!` items (whose run offers it walks) keeps its choices.
+func TestTowerModelPassesChoicesThrough(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	item := func(id string) map[string]any {
+		return map[string]any{"kind": "ask", "id": id, "key": "ask:" + id, "head": id, "attr": "", "folded": nil, "fold_ok": true,
+			"confirm_ok": true, "status": "", "copy_text": "", "bangs": []string{}, "detail": "d", "items": []string{"! ls"}, "tag": "", "meta": ""}
+	}
+	fixture, err := json.Marshal(map[string]any{
+		"model_sections": []any{[]any{"waiting", "WAITING", []any{item("sync"), item("plain")}, false}},
+		"waiting":        []any{map[string]any{"id": "sync", "choices_rev": "r1", "choices": []any{map[string]any{"reply": "yes"}}}, map[string]any{"id": "plain"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := runTowerModelPy(t, string(fixture))["sections"].([]any)[0].(map[string]any)["items"].([]any)
+	got := items[0].(map[string]any)
+	if got["choices_rev"] != "r1" || len(got["choices"].([]any)) != 1 {
+		t.Fatalf("choices lost: %v", got)
+	}
+	if plain := items[1].(map[string]any); plain["choices"] != nil || plain["choices_rev"] != nil {
+		t.Fatalf("plain ask changed: %v", plain)
+	}
+}
+
+func TestTowerChoiceSurvivesRestart(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	if _, free := e.s.reserveChoice("sync", "r1", "git sync two"); !free {
+		t.Fatal("reserve")
+	}
+	e.s.towerMu.Lock()
+	e.s.choices = nil // a new process
+	e.s.towerMu.Unlock()
+	if c := e.s.choiceSends()["sync"]; c.State != choiceUnknown {
+		t.Fatalf("record after restart: %+v", c)
+	}
+	if code, out := e.do(tapTwo); code != 409 || out["code"] != "already_sent" || e.sends() != 0 {
+		t.Fatalf("tap after restart: %d %v", code, out)
 	}
 }

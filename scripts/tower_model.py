@@ -78,7 +78,7 @@ def main():
     if isinstance(getattr(m, "sfold", None), dict):
         m.sfold["gatodo"] = {"since": "", "why": "phone: bounded feed only"}
 
-    choices = ask_choices(ov)
+    answers = ask_choices(ov)
     sections = []
     for n, (sid, title, items, folded) in enumerate(m.visible(), 1):
         if sid == "gatodo":
@@ -115,7 +115,7 @@ def main():
                 o.update({"tag": it["tag"], "meta": it["meta"], "summary": it.get("summary"), "blocks": bl,
                           # a sequence ask's feed block {"rev", "title", "steps"[, "source"]}: the PWA offers runner mode on it
                           "seq": it.get("seq")})
-                o.update(choices.get(it["id"], {}))
+                o.update(answers.get(it["id"], {}))
             elif k == "request":
                 lead, trail, text = it["lead"]
                 o.update({"lead": lead.strip(), "text": text, "trail": trail.strip(), "tail": it["tail"],
