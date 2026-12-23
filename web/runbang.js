@@ -87,6 +87,14 @@
   // runOk(run) -> true only for a finished run with rc 0 (the sheet auto-closes on it; anything else stays open).
   function runOk(run) { return !!run && typeof run === 'object' && run.state === 'done' && run.rc === 0 && !run.stale; }
 
+  // limitWords(run) -> '' | what a stop by the runner means. `killed` is the runner's own word for it: rc 124 without it is
+  // the script's own code.
+  function limitWords(run) {
+    if (!run || run.state !== 'done' || run.auth_reason || run.rc === 0) return '';
+    if (run.killed === 'timeout') return 'The time limit stopped this. It may be half done.';
+    return run.killed === 'output-cap' ? 'This was stopped because it printed too much. It may be half done.' : '';
+  }
+
   // runState(run) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
   function runState(run) {
     if (!run || typeof run !== 'object') return null;
@@ -96,7 +104,7 @@
     if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: 'ran, rc=0' };
     // YubiKey C (tower runner): ssh did not authenticate within its 30 s deadline; the runner journals the hint with it.
     if (run.auth_reason) return { glyph: '✗', tone: 'urgent', text: (run.hint || 'YubiKey locked or not touched: unlock it on the laptop, or run this from the laptop') + ' (rc=' + run.rc + ')' };
-    return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') };
+    return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') + (limitWords(run) ? ' · ' + limitWords(run) : '') };
   }
 
   // parseSSE(buf) -> { events: [{event, data}], rest }: complete frames out, the partial tail kept.
@@ -427,7 +435,7 @@
   }
 
   const api = {
-    badge, runState, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
+    badge, runState, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
     visibleParts, hasInvisible, age, sheet, b64uToBuf, bufToB64u, creationOptions, requestOptions, credentialJSON,
     ARM_TTL, pyStr, canonJSON, armString, sha256Hex, canonSha256, armCheck, armDiff, b64, utf8,
     vaultAuthURL, vaultLogin, vaultSign, vaultInit, nonce,

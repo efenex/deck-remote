@@ -223,7 +223,7 @@ test('sheetModel: a run:mut phone without run:prog starts a Face-ID-only runner,
   assert.equal(M.sheetModel(armed, 'ask1').startable, true);      // no caps given: the server decides
 });
 
-test('cleanComplete: only an ended (complete) runner whose every step ran rc=0 closes itself', () => {
+test('cleanComplete: only an ended (complete) runner whose every step ran rc=0', () => {
   const ok = (i) => ({ index: i, run: { state: 'done', rc: 0 } });
   const t = (items) => ({ items });
   assert.equal(M.cleanComplete('ended (complete)', t([ok(0), ok(1)])), true);
@@ -261,4 +261,67 @@ test('Poller: gate refusing "ended" while verify still says elevated (or fails) 
   const b = new M.Poller({ gate, verify: async () => { throw new Error('boom'); } });
   assert.strictEqual(await b.tick(), null);
   assert.strictEqual(b.reason, 'ended');
+});
+
+// --- the loop that is not there yet, and the end of a runner ---
+const noLoop = () => { throw err(403, { refused: 'no-loop' }); };
+const on = (id = 'e1') => top({ runner: { elevation: { state: 'elevated', id } } });
+function rig(gate, verify) {
+  const r = { t: 0, ups: [], gates: 0 };
+  r.p = new M.Poller({ elevation: 'e1', now: () => r.t, gate: async () => { r.gates++; return gate(r); }, verify: async () => verify(r), onUpdate: (u) => r.ups.push(u) });
+  r.run = async (max = 60) => { for (let i = 0; i < max; i++) { const ms = await r.p.tick(); if (ms === null) return; r.t += ms; } };
+  return r;
+}
+
+test('no-loop directly after a start: asked again until the loop answers', async () => {
+  const r = rig((x) => (x.t < 3000 ? noLoop() : { pending: true, step: 0 }), () => on());
+  await r.p.tick();
+  assert.deepStrictEqual([r.p.over, r.ups[0].conn.waiting, r.ups[0].conn.reconnecting], [false, true, false]);
+  await r.run(3);
+  assert.strictEqual(r.p.over, false);
+  assert.strictEqual(r.ups.at(-1).gate.pending, true);
+  assert.strictEqual(r.ups.at(-1).conn.waiting, false);
+});
+
+test('no-loop: a loop that never comes ends the view after 15 s, not later', async () => {
+  const r = rig(noLoop, () => on());
+  await r.run();
+  assert.deepStrictEqual([r.p.reason, r.t], ['no-loop', M.START_WAIT_MS]);
+  assert.strictEqual(M.endView({ file: null }, r.p.reason, r.p.top).text, 'Runner mode is over: no-loop. Open the ask again.');
+});
+
+test('no-loop: an approval that ends during the wait, or another approval, stops it at once', async () => {
+  const r = rig(noLoop, (x) => (x.t < 4000 ? on() : top({ runner: { elevation: { state: 'ended', reason: 'operator', id: 'e1' } } })));
+  await r.run();
+  assert.deepStrictEqual([r.p.reason, r.t], ['ended (operator)', 4000]);
+  const other = rig(noLoop, () => on('e2'));
+  await other.run();
+  assert.deepStrictEqual([other.p.reason, other.gates], ['no-loop', 1]);
+});
+
+test('no-loop: a dropped connection during the wait is no result, and does not make it longer', async () => {
+  const r = rig(noLoop, () => { throw new Error('Load failed'); });
+  await r.run();
+  assert.deepStrictEqual([r.p.reason, r.t], ['no-loop', M.START_WAIT_MS]);
+});
+
+test('no-loop after the gate has answered once is the end: that loop is gone', async () => {
+  const r = rig((x) => (x.gates === 1 ? { pending: true, step: 0 } : noLoop()), () => on());
+  await r.run();
+  assert.deepStrictEqual([r.p.reason, r.gates], ['no-loop', 2]);
+});
+
+test('banner: after the end it says how it ended, never "waiting for you"', () => {
+  const m = M.sheetModel(top(), 'ask1');
+  const b = M.banner(m, { pending: true, step: 1 }, { over: true });
+  assert.match(b, /^Runner .* · over$/);
+  assert.match(M.banner(m, { pending: true, step: 1 }, { over: true, word: 'done' }), / · done$/);
+});
+
+test('endView: done only when every step ran with rc 0; the rest keeps its reason', () => {
+  const t = (runs) => ({ items: runs.map((run, index) => ({ index, run })) });
+  const ok = { state: 'done', rc: 0 };
+  assert.deepStrictEqual(M.endView({ file: null }, 'ended (complete)', t([ok, ok])), { word: 'done', text: 'Done: every step ran (rc 0).' });
+  assert.deepStrictEqual(M.endView({ file: null }, 'ended (complete)', t([ok, { state: 'skipped' }])), { word: 'over', text: 'Runner mode is over: ended (complete).' });
+  assert.deepStrictEqual(M.endView({ file: null }, 'ended (quit)', t([ok])), { word: 'over', text: 'Runner mode is over: ended (quit).' });
 });

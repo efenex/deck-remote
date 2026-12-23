@@ -15,6 +15,7 @@
 
   const POLL_MS = 2000;
   const POLL_MAX_MS = 30000;
+  const START_WAIT_MS = 15000; // how long a gate that never answered yet may say no-loop: tower's loop is still starting
   // the runner's own "this elevation is over" answers: a result, unlike a dropped connection
   const OVER = new Set(['no-elevation', 'wrong-device', 'ended', 'expired', 'no-loop']);
 
@@ -46,8 +47,10 @@
     'runner-file-incomplete': 'Tower did not say everything about this file, so nothing runs.',
     'cap-run-prog': 'This needs a Vault login, and this phone may not use one here. Use the laptop.',
     'runner-kind': 'This phone does not know this kind of runner. Use the laptop.',
+    'runner-file-no-skip': 'A runner file is one step: there is nothing to skip. Run it or quit.',
     'look-first': 'The last start did not end well, and nobody confirmed that a second run is safe. Look first: tower finds out what happened and makes a new ask.',
     complete: 'This ask is finished: the file ran, or you skipped it. Another start needs a new ask.',
+    skipped: 'This ask is finished: you skipped the file. Another start needs a new ask.',
     'seq-busy': 'This file is running now.',
     'already-elevated': 'This file is already open on another device. End it there first.',
     'seq-rev-changed': 'The ask was signed again after you opened it. Close it and look again.',
@@ -200,7 +203,7 @@
       out.why = out.file ? 'First a Vault login: it approves exactly this version of the file, for 4 hours.' : 'This runner needs a Vault-signed arm of its revision first (arm-' + armState + ').';
       return out;
     }
-    if (out.file && (seq.complete === true || seq.state === 'complete' || seq.pointer === null)) { out.why = fileWords('complete'); return out; }
+    if (out.file && (seq.complete === true || seq.state === 'complete' || seq.pointer === null)) { out.why = fileWords(steps[0] && steps[0].run && steps[0].run.state === 'skipped' ? 'skipped' : 'complete'); return out; }
     if (seq.state === 'complete' || seq.pointer === null) { out.why = 'Every step has run: nothing left for runner mode.'; return out; }
     out.startable = true;
     return out;
@@ -286,6 +289,7 @@
     else if (Number.isInteger(m.pointer)) k = m.pointer;
     const el = m.elevation || {};
     const parts = [m.file ? m.title : 'Runner ' + m.title];
+    if (conn && conn.over) return parts.concat(conn.word || 'over').join(' · '); // nothing waits and nothing runs out any more
     if (k !== null && !m.file) parts.push('step ' + (k + 1) + '/' + n);
     if (el.exp) parts.push('ends ' + isoMin(el.exp) + (el.idle_exp ? ' (idle ' + isoMin(el.idle_exp) + ')' : ''));
     if (conn && conn.reconnecting) parts.push('reconnecting…');
@@ -294,12 +298,26 @@
   }
 
   // cleanComplete(reason, top) -> true when the runner ended because every step ran (reason from
-  // Poller: "ended (complete)") AND verify shows each step's latest run done with rc 0. A skipped,
-  // failed, quit or expired runner is not clean: its sheet stays open with the reason.
+  // Poller: "ended (complete)") AND verify shows each step's latest run done with rc 0.
   function cleanComplete(reason, top) {
     if (!/^ended \(complete\)$/.test(String(reason || ''))) return false;
     const items = top && Array.isArray(top.items) ? top.items : [];
     return items.length > 0 && items.every((it) => it && it.run && it.run.state === 'done' && it.run.rc === 0);
+  }
+
+  // endView(m, reason, top) -> { word, text } for the view after the end: word goes in the bar, text says what happened.
+  function endView(m, reason, top) {
+    const items = top && Array.isArray(top.items) ? top.items : [];
+    if (cleanComplete(reason, top)) return { word: 'done', text: m.file ? 'Done: the script ran to its end (rc 0).' : 'Done: every step ran (rc 0).' };
+    const run = (items[0] && items[0].run) || {};
+    if (m.file && /^ended \(complete\)$/.test(String(reason || '')) && run.state === 'skipped') {
+      return { word: 'skipped', text: run.attempt > 1 ? 'Skipped. An earlier attempt did start and did not end well: it may be half done.' : 'Skipped: the script did not run.' };
+    }
+    const end = m.file && (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
+    const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
+    if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
+    if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] };
+    return { word: 'over', text: 'Runner mode is over' + (reason ? ': ' + reason : '') + '.' + (reason === 'no-loop' ? ' Open the ask again.' : '') };
   }
 
   // backoff(fails) -> ms until the next poll: 2 s, then doubling to 30 s while errors repeat.
@@ -312,21 +330,42 @@
   // or throw (Error with .status and .data, as app.js's api() does). tick() resolves to the next
   // delay in ms, or null when the elevation is over (the runner said so). A network error or a 5xx
   // never ends anything: deck-remote may be restarting; the state says reconnecting and the delay
-  // backs off. onUpdate({gate, top, conn: {reconnecting, fails, over, reason}}).
+  // backs off. `no-loop` before the first answer of the gate: tower's loop may still be starting, so
+  // only the asking is repeated, for at most START_WAIT_MS and while verify says this same approval
+  // (deps.elevation) is on. onUpdate({gate, top, conn: {reconnecting, waiting, fails, over, reason}}).
   class Poller {
-    constructor(deps) { this.deps = deps; this.fails = 0; this.over = false; this.reason = ''; this.gate = null; this.top = null; }
+    constructor(deps) { this.deps = deps; this.fails = 0; this.over = false; this.reason = ''; this.gate = null; this.top = null; this.answered = false; this.since = null; }
+    // starting(): ms until the next try while the loop may still come, or 0 when the wait is over
+    async starting() {
+      if (this.answered) return 0;
+      const now = (this.deps.now || Date.now)();
+      if (this.since === null) this.since = now;
+      const left = this.since + START_WAIT_MS - now;
+      if (left <= 0) return 0;
+      try {
+        const t = await this.deps.verify();
+        const el = (t && t.runner && t.runner.elevation) || {};
+        if (el.state !== 'elevated' || !el.id || el.id !== this.deps.elevation) return 0;
+        this.top = t;
+      } catch (e) { if (e && e.status === 404) return 0; /* else a dropped connection: not a result */ }
+      return Math.min(POLL_MS, left);
+    }
     async tick() {
       if (this.over) return null;
       let reason = '';
+      let wait = 0;
       try {
         this.gate = await this.deps.gate();
+        this.answered = true;
         this.top = await this.deps.verify();
         this.fails = 0;
         const el = (this.top && this.top.runner && this.top.runner.elevation) || {};
         if (el.state && el.state !== 'elevated') { this.over = true; reason = el.state + (el.reason ? ' (' + el.reason + ')' : ''); }
       } catch (e) {
         const refused = e && e.status === 403 && e.data && e.data.refused;
-        if (refused && OVER.has(refused)) {
+        if (refused === 'no-loop') wait = await this.starting();
+        if (wait) this.fails = 0;
+        else if (refused && OVER.has(refused)) {
           this.over = true; reason = refused;
           // The gate answered first and refused: verify was never read this tick, so `top` is the last
           // tick's. Read it once more for the end reason ("ended (complete)") and the final step results;
@@ -341,9 +380,9 @@
         else this.fails++;
       }
       if (this.over) this.reason = reason;
-      const conn = { reconnecting: this.fails > 0, fails: this.fails, over: this.over, reason };
+      const conn = { reconnecting: this.fails > 0, waiting: wait > 0, fails: this.fails, over: this.over, reason };
       if (this.deps.onUpdate) this.deps.onUpdate({ gate: this.gate, top: this.top, conn });
-      return this.over ? null : backoff(this.fails);
+      return this.over ? null : wait || backoff(this.fails);
     }
   }
 
@@ -353,6 +392,7 @@
   function mount(deps) {
     const { api, el, toast } = deps;
     const R = deps.R;
+    let last = null; // a runner that ended well while its view was hidden: the pill still opens its output
     let live = null; // the one runner-mode view: {askId, elevation, poller, timer, sheet, back, bannerEl, ...}
 
     async function wakeOn(v) {
@@ -406,6 +446,18 @@
       });
     }
 
+    // drawLines: the text of a file, each line a numbered block, so that a wrapped line cannot pass for a new one
+    function drawLines(box, text) {
+      const lines = String(text).split('\n');
+      if (lines[lines.length - 1] === '') lines.pop();
+      lines.forEach((ln, i) => {
+        const row = el('span', 'rmln');
+        draw(row, ln);
+        if (i < lines.length - 1 || text.endsWith('\n')) row.append(document.createTextNode('\n'));
+        box.append(row);
+      });
+    }
+
     // fileFacts: the sheet of a runner file. Only what verify gave; a missing part says so.
     function fileFacts(askId, m, facts) {
       const f = m.file;
@@ -454,7 +506,7 @@
             const q = '?ask=' + encodeURIComponent(askId) + '&rev=' + encodeURIComponent(m.rev) + '&name=' + encodeURIComponent(x.name);
             const res = await api('GET', '/api/rc/tower/runner/text' + q);
             if (res.name !== x.name || res.sha256 !== x.sha256 || typeof res.text !== 'string') throw new Error('the answer is about another file');
-            draw(pre, res.text);
+            drawLines(pre, res.text);
             pre.hidden = false;
             show.textContent = 'Hide text';
           } catch (e) {
@@ -572,6 +624,7 @@
 
     // enter: the elevated view (sheet + banner), polling until the runner says it is over.
     function enter(askId, elevation, m) {
+      if (last) { last.back.remove(); last.pill.remove(); last = null; }
       const v = { askId, elevation, m, gate: null, top: null, conn: {}, wake: null, streamId: '', streamCtl: null, sentFor: '' };
       live = v;
       v.back = el('div', 'rbback');
@@ -589,12 +642,12 @@
       v.status = el('div', 'rbstatus', '');
       v.steps = el('div', '');
       const btns = el('div', 'rbbtns');
-      const min = el('button', 'tbtn', 'Hide');
-      min.addEventListener('click', () => hide(v));
+      v.minBtn = el('button', 'tbtn', 'Hide');
+      v.minBtn.addEventListener('click', () => hide(v));
       v.endBtn = el('button', 'tbtn', 'End runner mode');
       v.endBtn.setAttribute('data-rm', 'end');
       v.endBtn.addEventListener('click', () => end(v));
-      btns.append(min, v.endBtn);
+      btns.append(v.minBtn, v.endBtn);
       // fixed-size sheet (CSS .rmsheet): banner on top, buttons at the bottom, only this area scrolls/changes
       v.detail = el('div', 'rmdetail');
       v.detail.setAttribute('data-rm', 'detail');
@@ -605,6 +658,7 @@
       v.pill.addEventListener('click', () => show(v));
       document.body.append(v.pill);
       v.poller = new Poller({
+        elevation,
         gate: () => api('GET', '/api/rc/tower/runner/gate?elevation=' + encodeURIComponent(elevation)),
         verify: () => api('GET', '/api/rc/tower/run/verify?ask=' + encodeURIComponent(askId)),
         onUpdate: (u) => render(v, u),
@@ -624,8 +678,8 @@
       v.timer = setTimeout(() => loop(v), next);
     }
 
-    function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; wakeOn(v); }
-    function hide(v) { v.back.remove(); v.pill.hidden = false; wakeOff(v); }
+    function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; if (!v.over) wakeOn(v); }
+    function hide(v) { v.back.remove(); v.pill.hidden = false; if (v.over) v.pill.remove(); wakeOff(v); }
 
     function render(v, u) {
       v.gate = u.gate;
@@ -647,11 +701,12 @@
 
     function drawGate(v) {
       const g = gateView(v.gate);
-      const key = g ? [v.gate.nonce, g.kind, g.step].join(':') : 'none';
+      const key = g ? [v.gate.nonce, g.kind, g.step].join(':') : v.conn.waiting ? 'wait' : 'none';
       if (key === v.gateKey) return; // keep a half-typed word across polls
       v.gateKey = key;
       v.gateBox.replaceChildren();
       if (!g) {
+        if (v.conn.waiting) v.gateBox.append(el('div', 'rbnote', 'approved: tower is getting ready…'));
         if (v.conn.reconnecting) v.gateBox.append(el('div', 'rbnote', 'reconnecting to deck-remote… the runner keeps waiting at its gate'));
         return;
       }
@@ -660,6 +715,8 @@
       const meta = el('div', 'rbnote', file ? (g.attempt > 1 ? 'attempt ' + g.attempt : 'approved, not started yet') : 'class ' + g.class + (g.attempt > 1 ? ' · attempt ' + g.attempt : ''));
       v.gateBox.append(meta);
       if (g.note) v.gateBox.append(el('div', g.word ? 'rbwarn' : 'rbnote', g.note));
+      const before = g.attempt > 1 && v.top && Array.isArray(v.top.items) ? v.top.items.find((it) => it.index === g.step) : null;
+      if (before && R.limitWords(before.run)) v.gateBox.append(el('div', 'rbwarn', R.limitWords(before.run)));
       if (g.body !== null) {
         const pre = el('pre', file ? 'rbline' : 'rbline rmcode');
         pre.setAttribute('data-rm', 'body');
@@ -744,7 +801,7 @@
         if (e.name === 'AbortError') return;
       }
       if (!done && v.streamCtl === ctl) {
-        v.status.textContent = 'output stream lost: reconnecting (the step goes on)';
+        v.status.textContent = v.over ? 'the output did not arrive completely' : 'output stream lost: reconnecting (the step goes on)';
         v.streamId = ''; // the next poll naming this run reopens it
       }
     }
@@ -761,32 +818,37 @@
       }
     }
 
+    // finish: the view stays, with the output, until the operator closes it. Hidden: a toast, and after a good run the
+    // pill stays too, so that the output can still be opened.
     function finish(v, reason) {
       if (live !== v) return;
       live = null;
+      v.over = true;
       clearTimeout(v.timer);
-      if (v.streamCtl) v.streamCtl.abort();
       document.removeEventListener('visibilitychange', v.onVis);
       wakeOff(v);
-      v.pill.remove();
-      if (cleanComplete(reason, v.top)) { // every step ran rc=0: nothing left to read or press, close the view
-        v.back.remove();
-        toast('Runner mode', 'complete: every step ran rc=0');
-        if (deps.loadTower) deps.loadTower();
-        return;
-      }
-      const end = v.m.file && (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
-      const words = end && own(END_WORDS, end) ? END_WORDS[end] : '';
-      v.gateBox.replaceChildren(el('div', 'rbnote', words || 'Runner mode is over' + (reason ? ': ' + reason : '') + '.'));
+      const ended = endView(v.m, reason, v.top);
+      const good = ended.word === 'done';
+      const runs = (good && v.top.items) || [];
+      const at = runs[runs.length - 1];
+      if (!good && v.streamCtl) v.streamCtl.abort();
+      if (at && typeof at.run.id === 'string' && at.run.id !== v.streamId) stream(v, { step: at.index, id: at.run.id }); // over before a poll saw it run
+      const line = banner(v.m, null, { over: true, word: ended.word });
+      v.head.textContent = line;
+      v.pill.textContent = (good ? '✓ ' : '') + line;
+      v.pill.classList.remove('rmwait');
+      v.gateBox.replaceChildren(el('div', 'rbnote', ended.text));
       v.endBtn.hidden = true;
-      if (!v.back.isConnected) toast('Runner mode', words || 'over' + (reason ? ': ' + reason : ''));
+      v.minBtn.textContent = 'Close';
+      if (v.back.isConnected || !good) v.pill.remove(); else last = v;
+      if (!v.back.isConnected) toast('Runner mode', ended.text);
       if (deps.loadTower) deps.loadTower();
     }
 
     return { open, active: () => (live ? { askId: live.askId, elevation: live.elevation } : null) };
   }
 
-  const api = { FILE_WORDS, END_WORDS, hiddenParts, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
+  const api = { FILE_WORDS, END_WORDS, hiddenParts, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, endView, START_WAIT_MS, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRunner = api;
 })(typeof window !== 'undefined' ? window : globalThis);

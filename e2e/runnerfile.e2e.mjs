@@ -66,11 +66,14 @@ elif a[:2] == ["runner", "start"]:
     v["runner"]["elevation"] = {"state": "elevated", "id": "ask1:elev:50b7656d:x.1", "device": arg("--device"), "exp": 4102444800, "mode": arg("--expect-mode")}
     json.dump(v, open(os.path.join(root, "verify.json"), "w"))
     print(json.dumps({"id": "ask1:elev:50b7656d:x.1", "tmux": "t", "exp": 4102444800, "idle_exp": 4102444800}))
+elif a[0] == "log":
+    print("hello world\\nsecond line")
 elif a[:2] == ["runner", "gate"] and "--pending" in a:
     print(open(os.path.join(root, "gate.json")).read())
 else:
     print(json.dumps({"ok": True}))
 `);
+  fs.writeFileSync(path.join(root, 'journal.jsonl'), '');
   const model = { generated_at: new Date().toISOString(), header: 'e2e fixture', legend: [], sections: [{ id: 'waiting', title: 'Waiting on you', count: 1, items: [
     { kind: 'ask', id: 'ask1', key: 'ask:ask1', glyph: '?', meta: 'e2e', seq: { rev: REV, source: { kind: 'file' } }, blocks: [{ k: 'p', t: 'Say hello once.' }] }] }] };
   fs.writeFileSync(path.join(dir, 'model.json'), JSON.stringify(model));
@@ -155,6 +158,9 @@ else:
     await pre.waitFor();
     assert.strictEqual(await pre.textContent(), FILES['greet.py'].replace('\u202e', '⟨U+202E⟩'));
     await clean();
+    const box = await pre.evaluate((e) => ({ lines: e.querySelectorAll('.rmln').length, tall: [...e.querySelectorAll('.rmln')].map((x) => Math.round(x.getBoundingClientRect().height)), wide: e.scrollWidth > e.clientWidth }));
+    assert.strictEqual(box.lines, FILES['greet.py'].trimEnd().split('\n').length, 'one numbered block per line of the file');
+    assert.ok(box.tall[2] >= 2 * box.tall[0] && box.tall[1] === box.tall[0] && !box.wide, 'the long line wraps inside its own block: ' + JSON.stringify(box));
     await pre.scrollIntoViewIfNeeded();
     await shot('3-text');
     fs.writeFileSync(path.join(disk, 'helper.py'), 'NAME = "other"\n');
@@ -226,10 +232,59 @@ else:
     await shot('8-gate-look-first');
     setVerify((r) => { r.elevation = { state: 'ended', reason: 'setting-changed' }; });
     await sheet.locator('[data-rm="gate"]', { hasText: 'setting for runner files changed' }).waitFor({ timeout: 15e3 });
+    assert.strictEqual(await sheet.locator('[data-rm="banner"]').textContent(), 'Say hello · over');
+    await sheet.getByRole('button', { name: 'Close' }).click();
+  });
+
+  const RUN = 'ask1:0:' + sum(LINE).slice(0, 8) + ':r50b7656d';
+  let rev = REV; // a new revision per start: deck-remote refuses a second start of the same one as a double tap
+  const finished = (run) => setVerify((r, v) => { v.seq.rev = rev; r.elevation = { state: 'ended', reason: 'complete' }; v.items[0].run = Object.assign({ id: RUN, attempt: 1 }, run); });
+  const begin = async (n) => {
+    rev = n.repeat(16);
+    setVerify((r, v) => { v.seq.rev = rev; });
+    put('gate.json', { pending: true, step: 0, attempt: 1, kind: 'run', nonce: '2'.repeat(32), title: 'Say hello', class: 'prog', body: LINE, decisions: ['run', 'skip', 'quit'] });
+    await open();
+    await start.click();
+    await sheet.locator('[data-rm="decide-run"]').waitFor({ timeout: 15e3 });
+  };
+
+  await t.test('a good run stays on screen with its output, until it is closed', async () => {
+    await begin('a');
+    finished({ state: 'done', rc: 0 });
+    await sheet.locator('[data-rm="gate"]', { hasText: 'Done: the script ran to its end' }).waitFor({ timeout: 15e3 });
+    await sheet.locator('[data-rm="out"]', { hasText: 'hello world' }).waitFor({ timeout: 15e3 });
+    assert.strictEqual(await sheet.locator('[data-rm="out"]').textContent(), 'hello world\nsecond line\n');
+    assert.strictEqual(await sheet.locator('[data-rm="banner"]').textContent(), 'Say hello · done');
+    await shot('9-done');
+    await page.waitForTimeout(2500);
+    assert.ok(await sheet.isVisible());
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    assert.strictEqual(await page.locator('.rbsheet, .rmpill').count(), 0);
+  });
+
+  await t.test('a good run behind the hidden view: the pill opens its output', async () => {
+    await begin('b');
+    await sheet.getByRole('button', { name: 'Hide' }).click();
+    finished({ state: 'done', rc: 0 });
+    const pill = page.locator('.rmpill', { hasText: '✓ Say hello · done' });
+    await pill.waitFor({ timeout: 15e3 });
+    await pill.click();
+    await sheet.locator('[data-rm="out"]', { hasText: 'second line' }).waitFor({ timeout: 15e3 });
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    assert.strictEqual(await page.locator('.rbsheet, .rmpill').count(), 0);
+  });
+
+  await t.test('skipped reads skipped, never done', async () => {
+    await begin('c');
+    finished({ state: 'skipped', rc: null });
+    await sheet.locator('[data-rm="gate"]', { hasText: 'Skipped: the script did not run.' }).waitFor({ timeout: 15e3 });
+    assert.strictEqual(await sheet.locator('[data-rm="banner"]').textContent(), 'Say hello · skipped');
+    assert.doesNotMatch(await sheet.innerText(), /done/i);
+    await sheet.getByRole('button', { name: 'Close' }).click();
   });
 
   const calls = fs.readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.strictEqual(calls.filter((a) => a[0] === 'runner' && a[1] === 'start').length, 1, 'exactly one start');
+  assert.strictEqual(calls.filter((a) => a[0] === 'runner' && a[1] === 'start').length, 4, 'one start per Face ID');
   assert.ok(calls.some((a) => a[1] === 'start' && a[a.indexOf('--expect-mode') + 1] === 'faceid'));
   assert.strictEqual(calls.filter((a) => a[0] === 'run').length, 0);
   assert.deepStrictEqual(problems, []);

@@ -341,3 +341,9 @@ test('a Vault fetch that never answers (CORS, offline) names the call, the Vault
     await assert.rejects(fn(), (e) => re.test(e.message) && /generic TypeError/.test(e.message) && /https:\/\/deck\.example\.ts\.net is in Vault's allowed_origins \(sys\/config\/cors\)/.test(e.message) && !e.message.includes('hvs.'));
   }
 });
+
+test('a stop by the time limit is said in words; rc 124 alone is a code of the script itself', () => {
+  assert.strictEqual(R.runState({ state: 'done', rc: 124, killed: 'timeout' }).text, 'rc=124 · The time limit stopped this. It may be half done.');
+  assert.match(R.runState({ state: 'done', rc: 125, killed: 'output-cap' }).text, /^rc=125 · .*printed too much/);
+  for (const run of [null, { state: 'done', rc: 3 }, { state: 'done', rc: 0 }, { state: 'done', rc: 124 }, { state: 'done', rc: 1, killed: 'runner-error' }, { state: 'done', rc: 124, auth_reason: 'x' }, { state: 'running' }]) assert.strictEqual(R.limitWords(run), '');
+});
