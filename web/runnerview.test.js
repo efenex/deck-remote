@@ -42,7 +42,8 @@ async function view(t, w) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const streams = [];
   global.document = { body: new Node('body'), createElement: (x) => new Node(x), createTextNode: (x) => new Node('#text', x), visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
-  global.confirm = () => true;
+  const asked = [];
+  global.confirm = (q) => { asked.push(q); return true; };
   global.fetch = async (url, o) => {
     let c;
     const body = new ReadableStream({ start(x) { c = x; } });
@@ -54,7 +55,7 @@ async function view(t, w) {
   const ui = M.mount({ R, el, toast() {}, authHeaders: () => ({}), api: async (m, u) => (u.includes('verify') ? w.verify() : m === 'GET' ? w.gate() : { ok: true }) });
   await ui.open('ask1');
   await settle();
-  return { ui, streams, tick: async (ms) => { t.mock.timers.tick(ms); await settle(); }, status: () => document.body.querySelector('.rbstatus').textContent };
+  return { ui, streams, asked, tick: async (ms) => { t.mock.timers.tick(ms); await settle(); }, status: () => document.body.querySelector('.rbstatus').textContent };
 }
 
 test('a loop that is still starting: the view asks again, with this approval', async (t) => {
@@ -118,7 +119,7 @@ test('the ask was closed meanwhile: said, and the output still comes', async (t)
     verify: () => { if (end) throw err(404); return top([RUN(0, 'running')]); } });
   end = true;
   await v.tick(2000);
-  assert.strictEqual(rm('gate').textContent, 'Runner mode is over: the ask is closed.');
+  assert.strictEqual(rm('gate').textContent, 'Runner mode is over: the ask is closed. A step that has started goes on to its end.');
   v.streams[0].ev('done', RUN(0));
   await settle();
   assert.strictEqual(v.status(), '✓ ran, rc=0');
@@ -160,14 +161,76 @@ test('a screen lock granted after the end is given back', async (t) => {
   assert.strictEqual(back, 1);
 });
 
-test('a runner file: before Face ID the sheet says what the script can reach, right above the list of files', async (t) => {
-  const file = top([null], { state: 'none' });
+// fileTop: verify's answer for a runner file
+const fileTop = (elevation) => {
+  const file = top([null], elevation);
   Object.assign(file.runner, { kind: 'file', line: '/usr/bin/bash /h/a.sh', here: 'box', mode: 'faceid', policy: { ok: true }, look_first: false, phone_steps: [0], laptop_steps: [],
     source: { kind: 'file', v: 1, host: 'box', path: '/h/a.sh', sha256: 'e'.repeat(64), interpreter: 'bash', args: [], files: [{ name: 'a.sh', sha256: 'a'.repeat(64), size: 4 }], rerun: 'no',
       about: { goal: 'g', eta: '5 s', asks: 'nothing', reader: 'b', report: { path: '/r', sha256: 'd'.repeat(64) }, undo: 'nothing' } } });
+  return file;
+};
+
+test('a runner file: before Face ID the sheet says what the script can reach, right above the list of files', async (t) => {
+  const file = fileTop({ state: 'none' });
   await view(t, { gate: () => GATE, verify: () => file });
   assert.ok(rm('start'), 'Face ID was not asked for yet');
   assert.strictEqual(rm('reach').textContent, 'The script can also read and change other files of this account; only the listed files are fixed.');
   const list = rm('reach').up.kids;
   assert.strictEqual(list[list.indexOf(rm('reach')) + 1], rm('file-0'));
+});
+
+const at = (step) => ({ pending: false, running: { step, id: RUN(step).id } });
+for (const how of ['End is tapped', 'the approval expires']) {
+  test('step 1 is done, step 2 runs and ' + how + ': the view stays on step 2', async (t) => {
+    let n = 0;
+    const v = await view(t, { gate: () => { if (n === 2) throw err(403, 'expired'); return at(n); },
+      verify: () => (n ? top([RUN(0), RUN(1, 'running')], n === 2 ? { state: 'expired' } : {}) : top([RUN(0, 'running'), null])) });
+    v.streams[0].ev('done', RUN(0));
+    await settle();
+    n = 1;
+    await v.tick(2000);
+    v.streams[1].ev('line', 'step two is working');
+    await settle();
+    if (how === 'End is tapped') { await rm('end').click(); assert.match(v.asked[0], /A step that has started goes on to its end\./); } else { n = 2; await v.tick(2000); }
+    await settle();
+    assert.deepStrictEqual([v.streams.length, rm('out').textContent, v.status()], [2, 'step two is working\n', '⏳ running…']);
+    assert.match(rm('gate').textContent, /A step that has started goes on to its end\./);
+  });
+}
+
+test('Cancel before the network answers: Face ID is not asked', async (t) => {
+  let asked = 0;
+  let give;
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { credentials: { get: async () => { asked++; return null; } } } });
+  global.window = { PublicKeyCredential: 1 };
+  t.after(() => { Object.defineProperty(globalThis, 'navigator', nav); delete global.window; });
+  global.document = { body: new Node('body'), createElement: (x) => new Node(x), createTextNode: (x) => new Node('#text', x), addEventListener() {}, removeEventListener() {} };
+  const ui = M.mount({ R: Object.assign({}, R, { requestOptions: (x) => x }), el, toast() {}, authHeaders: () => ({}),
+    api: (m, u) => (u.includes('verify') ? Promise.resolve(top([null], { state: 'none' })) : new Promise((r) => { give = r; })) });
+  for (const cancel of [true, false]) {
+    await ui.open('ask1');
+    rm('start').click();
+    await settle();
+    if (cancel) document.body.querySelectorAll('button').find((b) => b.textContent === 'Cancel').click();
+    give({ options: {} });
+    await settle();
+    assert.strictEqual(asked, cancel ? 0 : 1);
+  }
+});
+
+test('End and Quit say what becomes of a script that has started', async (t) => {
+  const v = await view(t, { gate: () => Object.assign({}, GATE, { kind: 'failed', attempt: 2 }), verify: () => fileTop({}) });
+  await rm('decide-quit').click();
+  assert.strictEqual(v.asked[0], 'Quit? The file does not start again; a later start needs Face ID again.');
+  await rm('end').click();
+  assert.match(v.asked[1], /A script that has started goes on to its end\./);
+  assert.match(rm('gate').textContent, /A script that has started goes on to its end\./);
+});
+
+test('at 64 kB the view says that it stops there, and names no button', async (t) => {
+  const v = await view(t, { gate: () => at(0), verify: () => top([RUN(0, 'running')]) });
+  v.streams[0].ev('capped', { bytes: 65536, note: 'live stream capped at 64 kB: unfold for the rest' });
+  await settle();
+  assert.strictEqual(rm('out').textContent, '[this view shows at most 64 kB of output]\n');
 });

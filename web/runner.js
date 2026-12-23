@@ -305,6 +305,8 @@
     return items.length > 0 && items.every((it) => it && it.run && it.run.state === 'done' && it.run.rc === 0 && !it.run.stale && !it.run.killed);
   }
 
+  const goesOn = (m) => (m.file ? 'A script' : 'A step') + ' that has started goes on to its end.';
+
   // endView(m, reason, top) -> { word, text } for the view after the end: word goes in the bar, text says what happened.
   function endView(m, reason, top) {
     const items = top && Array.isArray(top.items) ? top.items : [];
@@ -313,11 +315,14 @@
     if (m.file && /^ended \(complete\)$/.test(String(reason || '')) && run.state === 'skipped') {
       return { word: 'skipped', text: run.attempt > 1 ? 'Skipped. An earlier attempt did start and did not end well: it may be half done.' : 'Skipped: the script did not run.' };
     }
-    const end = m.file && (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
+    const code = (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
+    const end = m.file && code;
+    // the end of an approval does not stop what runs; after these endings nothing can be running
+    const on = ['refused', 'setting-changed', 'quit', 'complete'].includes(code) ? '' : ' ' + goesOn(m);
     const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
     if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-[a-z0-9-]{1,30}$/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
-    if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] };
-    return { word: 'over', text: 'Runner mode is over' + (reason ? ': ' + reason : '') + '.' + (reason === 'no-loop' ? ' Open the ask again.' : '') };
+    if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] + on };
+    return { word: 'over', text: 'Runner mode is over' + (reason ? ': ' + reason : '') + '.' + (reason === 'no-loop' ? ' Open the ask again.' : '') + on };
   }
 
   // backoff(fails) -> ms until the next poll: 2 s, then doubling to 30 s while errors repeat.
@@ -402,9 +407,10 @@
     }
     function wakeOff(v) { try { if (v.wake) v.wake.release(); } catch (_) { /* gone */ } v.wake = null; }
 
-    async function faceID(askId, rev, file) {
+    async function faceID(askId, rev, file, shown) {
       if (!(window.PublicKeyCredential && navigator.credentials)) throw new Error('no passkeys here (needs the https tailnet URL)');
       const ch = await api('POST', '/api/rc/tower/runner/challenge', Object.assign({ ask: askId, rev }, file ? { source_sha256: file.sha256, mode: file.mode } : {}));
+      if (!shown()) throw new Error('closed'); // Cancel came before the answer: do not ask for Face ID any more
       const cred = await navigator.credentials.get({ publicKey: R.requestOptions(ch.options) });
       if (!cred) throw new Error('Face ID cancelled');
       return R.credentialJSON(cred);
@@ -610,7 +616,7 @@
         go.disabled = true;
         go.textContent = '…';
         try {
-          const assertion = await faceID(askId, m.rev, m.file);
+          const assertion = await faceID(askId, m.rev, m.file, () => back.isConnected);
           const res = await api('POST', '/api/rc/tower/runner/start', Object.assign({ ask: askId, rev: m.rev, assertion }, m.file ? { mode: m.file.mode } : {}));
           close();
           m.elevation = { state: 'elevated', id: res.elevation, exp: res.exp, idle_exp: res.idle_exp };
@@ -756,7 +762,7 @@
         const btn = el('button', 'tbtn' + (b.primary ? ' tprimary' : ''), b.label);
         btn.setAttribute('data-rm', 'decide-' + b.decision);
         btn.addEventListener('click', async () => {
-          if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : 'Quit? The file does not start; a later start needs Face ID again.')) return;
+          if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : 'Quit? The file does not start' + (g.attempt > 1 ? ' again' : '') + '; a later start needs Face ID again.')) return;
           let body;
           try { body = decisionBody(v.elevation, v.gate, b.decision, input && input.value); } catch (e) { msg.textContent = e.message; return; }
           row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
@@ -803,7 +809,7 @@
           buf = p.rest;
           for (const ev of p.events) {
             if (ev.event === 'line') v.out.textContent += ev.data + '\n';
-            else if (ev.event === 'capped') v.out.textContent += '[' + ev.data.note + ']\n';
+            else if (ev.event === 'capped') v.out.textContent += '[this view shows at most 64 kB of output]\n'; // the server's note names a button of another sheet
             else if (ev.event === 'done') {
               done = true;
               const rs = R.runState(ev.data);
@@ -829,7 +835,7 @@
     }
 
     async function end(v) {
-      if (!confirm(v.m.file ? 'End this approval? A new start needs Face ID again.' : 'End runner mode? The tmux window stays; the laptop can resume.')) return;
+      if (!confirm(v.m.file ? 'End this approval? ' + goesOn(v.m) + ' A new start needs Face ID again.' : 'End runner mode? ' + goesOn(v.m) + ' The tmux window stays; the laptop can resume.')) return;
       v.endBtn.disabled = true;
       try {
         await api('POST', '/api/rc/tower/runner/end', { elevation: v.elevation });
@@ -852,7 +858,7 @@
       const ended = endView(v.m, reason, v.top);
       const good = ended.word === 'done';
       // The output goes on to its end, also when the approval is over. The last run of this approval may have come and gone between two polls.
-      const at = ((v.top && v.top.items) || []).filter((it) => it.run && it.run.state === 'done' && typeof it.run.id === 'string' && !v.before.has(it.run.id)).pop();
+      const at = ((v.top && v.top.items) || []).filter((it) => it.run && (it.run.state === 'done' || it.run.state === 'running') && typeof it.run.id === 'string' && !v.before.has(it.run.id)).pop();
       const cur = at ? { step: at.index, id: at.run.id } : v.cur;
       if (cur && cur.id !== v.streamId) stream(v, cur);
       const line = banner(v.m, null, { over: true, word: ended.word });

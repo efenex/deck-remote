@@ -289,7 +289,7 @@ test('no-loop: a loop that never comes ends the view after 15 s, not later', asy
   const r = rig(noLoop, () => on());
   await r.run();
   assert.deepStrictEqual([r.p.reason, r.t], ['no-loop', M.START_WAIT_MS]);
-  assert.strictEqual(M.endView({ file: null }, r.p.reason, r.p.top).text, 'Runner mode is over: no-loop. Open the ask again.');
+  assert.strictEqual(M.endView({ file: null }, r.p.reason, r.p.top).text, 'Runner mode is over: no-loop. Open the ask again. A step that has started goes on to its end.');
 });
 
 test('no-loop: an approval that ends during the wait, or another approval, stops it at once', async () => {
@@ -326,4 +326,7 @@ test('endView: done only when every step ran with rc 0; the rest keeps its reaso
   assert.deepStrictEqual(M.endView({ file: null }, 'ended (complete)', t([ok, ok])), { word: 'done', text: 'Done: every step ran (rc 0).' });
   assert.deepStrictEqual(M.endView({ file: null }, 'ended (complete)', t([ok, { state: 'skipped' }])), { word: 'over', text: 'Runner mode is over: ended (complete).' });
   assert.deepStrictEqual(M.endView({ file: null }, 'ended (quit)', t([ok])), { word: 'over', text: 'Runner mode is over: ended (quit).' });
+  // where a script may still run, and where nothing can
+  for (const r of ['ended (operator)', 'expired', 'ended (error)', 'the ask is closed', 'no-loop']) assert.match(M.endView({ file: {} }, r, t([{ state: 'running' }])).text, /A script that has started goes on to its end\.$/, r);
+  for (const r of ['ended (refused)', 'ended (setting-changed)', 'ended (quit)', 'ended (complete)']) assert.doesNotMatch(M.endView({ file: {} }, r, t([{ state: 'done', rc: 0 }])).text, /goes on/, r);
 });
