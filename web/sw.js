@@ -33,6 +33,7 @@ const SHELL = [
   '/backlog.js?v=74',
   '/gatodo.js?v=74',
   '/towerdraft.js?v=74',
+  '/choices.js?v=74',
   '/recovery.js?v=74',
   '/app.js?v=74',
   '/manifest.webmanifest',

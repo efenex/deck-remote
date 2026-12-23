@@ -1,0 +1,171 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const choiceFixture = `{"generated_at":"2026-12-23T09:00:00Z","counts":{"waiting":1},
+"waiting":[{"id":"sync","text":"how to sync?","choices_rev":"r1","choices":[{"reply":"git sync two","label":"Two folders","advice":true},{"reply":"git sync one"}]},
+{"id":"plain","text":"no buttons here"}]}`
+
+type choiceEnv struct {
+	s       *server
+	ov, log string
+	events  chan []byte
+	do      func(body string) (int, map[string]any)
+}
+
+func newChoiceEnv(t *testing.T, payload string, exit int) choiceEnv {
+	t.Helper()
+	bin, argvLog := fakeAdeckSend(t, payload, exit)
+	dir := t.TempDir()
+	ov := filepath.Join(dir, "overview.json")
+	if err := os.WriteFile(ov, []byte(choiceFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECK_REMOTE_STATE_DIR", dir)
+	s := testServer(t, config{bin: bin, token: "shared-secret", homeDir: dir, towerOverview: ov, towerOperator: "op@example.com", towerSession: "tower"})
+	_, actRaw, _ := s.tokens.mint("phone-act", "act")
+	events := s.hub.subscribe()
+	t.Cleanup(func() { s.hub.unsubscribe(events) })
+	do := func(body string) (int, map[string]any) {
+		r := httptest.NewRequest("POST", "/api/rc/tower/reply", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Header.Set("Authorization", "Bearer "+actRaw)
+		r.Header.Set("Tailscale-User-Login", "op@example.com")
+		w := httptest.NewRecorder()
+		s.auth(s.authAct(http.HandlerFunc(s.handleTowerReply))).ServeHTTP(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	return choiceEnv{s: s, ov: ov, log: argvLog, events: events, do: do}
+}
+
+func (e choiceEnv) result(t *testing.T) map[string]any {
+	t.Helper()
+	select {
+	case raw := <-e.events:
+		var ev map[string]any
+		if err := json.Unmarshal(raw[strings.Index(string(raw), "{"):strings.LastIndex(string(raw), "}")+1], &ev); err != nil {
+			t.Fatalf("event %s: %v", raw, err)
+		}
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("no tower-reply-result event")
+		return nil
+	}
+}
+
+func (e choiceEnv) sends() int {
+	b, _ := os.ReadFile(e.log)
+	return strings.Count(string(b), "session send")
+}
+
+// forgetDup drops the 10 s same-text window, so a test sees what the choice record
+// itself refuses (a retry minutes later).
+func (e choiceEnv) forgetDup() {
+	e.s.towerMu.Lock()
+	e.s.towerLast = nil
+	e.s.towerMu.Unlock()
+}
+
+const tapTwo = `{"ask":"sync","text":"git sync two","choice_rev":"r1"}`
+
+func TestTowerChoiceOneSendPerRevision(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	if code, out := e.do(tapTwo); code != 202 {
+		t.Fatalf("tap: %d %v", code, out)
+	}
+	if ev := e.result(t); ev["error"] != nil || ev["choice"].(map[string]any)["state"] != "sent" {
+		t.Fatalf("event %v", ev)
+	}
+	e.forgetDup()
+	for _, body := range []string{tapTwo, `{"ask":"sync","text":"git sync one","choice_rev":"r1"}`} {
+		if code, out := e.do(body); code != 409 || out["code"] != "already_sent" || out["choice"].(map[string]any)["reply"] != "git sync two" {
+			t.Fatalf("second tap %s: %d %v", body, code, out)
+		}
+	}
+	if e.sends() != 1 {
+		t.Fatalf("sends = %d", e.sends())
+	}
+	w := httptest.NewRecorder()
+	e.s.handleTower(w, httptest.NewRequest("GET", "/api/rc/tower", nil))
+	if !strings.Contains(w.Body.String(), `"choice_sends":{"sync":{"rev":"r1","reply":"git sync two","state":"sent"}}`) {
+		t.Fatalf("overview lacks the record: %s", w.Body.String())
+	}
+	// the text field stays for another answer or a question
+	if code, out := e.do(`{"ask":"sync","text":"wait, what about three?"}`); code != 202 {
+		t.Fatalf("typed reply after a tap: %d %v", code, out)
+	}
+	e.result(t)
+}
+
+func TestTowerChoiceRefusesClosedAndChanged(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	for name, c := range map[string]struct {
+		body, code string
+		status     int
+	}{
+		"closed":            {`{"ask":"gone","text":"git sync two","choice_rev":"r1"}`, "ask_closed", 404},
+		"old revision":      {`{"ask":"sync","text":"git sync two","choice_rev":"r0"}`, "ask_changed", 409},
+		"not offered":       {`{"ask":"sync","text":"git sync three","choice_rev":"r1"}`, "ask_changed", 409},
+		"choices withdrawn": {`{"ask":"plain","text":"yes","choice_rev":"r1"}`, "ask_changed", 409},
+	} {
+		if code, out := e.do(c.body); code != c.status || out["code"] != c.code {
+			t.Errorf("%s: %d %v", name, code, out)
+		}
+	}
+	if e.sends() != 0 {
+		t.Fatalf("sends = %d", e.sends())
+	}
+}
+
+func TestTowerChoiceFailureReturnsOnlyWhenNothingLanded(t *testing.T) {
+	for _, c := range []struct {
+		delivery, state string
+		retry           int
+	}{
+		{"send_failed", "failed", 202},
+		{"typed_not_submitted", "unknown", 409},
+		{"no_evidence", "unknown", 409},
+	} {
+		e := newChoiceEnv(t, `{"success":false,"delivery":"`+c.delivery+`","error":"boom"}`, 1)
+		if code, out := e.do(tapTwo); code != 202 {
+			t.Fatalf("%s: %d %v", c.delivery, code, out)
+		}
+		ev := e.result(t)
+		if ev["error"] == nil || ev["choice"].(map[string]any)["state"] != c.state {
+			t.Fatalf("%s: event %v", c.delivery, ev)
+		}
+		e.forgetDup()
+		if code, out := e.do(tapTwo); code != c.retry {
+			t.Fatalf("%s retry: %d %v", c.delivery, code, out)
+		}
+		if c.retry == 202 {
+			e.result(t)
+		}
+	}
+}
+
+func TestTowerChoiceQueueFullReleases(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	e.s.queue.mu.Lock()
+	e.s.queue.q["tower:tower"] = make(chan func())
+	e.s.queue.mu.Unlock()
+	for i := 0; i < 2; i++ {
+		if code, out := e.do(tapTwo); code != 503 {
+			t.Fatalf("try %d: %d %v", i, code, out)
+		}
+	}
+	if n := len(e.s.choiceSends()); n != 0 {
+		t.Fatalf("reservation kept: %d", n)
+	}
+}

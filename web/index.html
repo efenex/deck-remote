@@ -765,6 +765,15 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tower .tgahead{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:40vh;overflow:auto;margin:6px 0;opacity:.85}.tower .tgapending{margin:4px 12px}
 .tower .tdate{min-height:40px;padding:6px 10px;border-radius:calc(10px*var(--round));border:1px solid #3b4261;background:transparent;color:inherit;font-size:16px}
 .tower .stale{color:var(--red,#f7768e);font-weight:600}
+/* one-tap answers (choices.js): in the Tower tab and on an ask's Inbox card */
+.tchoices{display:flex;flex-direction:column;gap:8px;margin:10px 0 4px;min-width:0}
+.tchoice{display:block;width:100%;min-height:44px;padding:9px 12px;border-radius:calc(10px*var(--round));border:1px solid var(--accent);background:transparent;color:var(--text);font:inherit;font-size:16px;line-height:1.3;text-align:left;white-space:normal;overflow-wrap:anywhere;touch-action:manipulation}
+.tchoice.advice{background:var(--accent);color:var(--on-accent);font-weight:600}
+.tchoice-tag{display:block;font-size:12px;font-weight:400;opacity:.8}
+.tchoice:disabled{opacity:.45;cursor:default}
+.tchoice-status,.tchoice-ask{font-size:13.5px;line-height:1.35;overflow-wrap:anywhere}
+.tchoice-status.sent{color:var(--green);font-weight:600}.tchoice-status.warn{color:var(--yellow)}.tchoice-status.err{color:var(--red)}
+.tchoice-status[hidden]{display:none}
 
 /* ===========================================================
    Appearance options (PREVIEW) — set by theme.js on <html>.
@@ -1089,6 +1098,7 @@ html[data-turns=block] .ts{margin-left:4px}
 <script src="/backlog.js?v=74"></script>
 <script src="/gatodo.js?v=74"></script>
 <script src="/recovery.js?v=74"></script>
+<script src="/choices.js?v=74"></script>
 <script src="/towerdraft.js?v=74"></script>
 <script src="/app.js?v=74"></script>
 </body>

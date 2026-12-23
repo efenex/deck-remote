@@ -243,6 +243,7 @@ type server struct {
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
 	towerExec  func(ctx context.Context, argv []string) (int, string)      // test seam; nil = exec
 	towerLast  map[string]time.Time                                        // reply dedup (tower.go)
+	choices    map[string]choiceSend                                       // one tap per ask revision (tower_choices.go)
 	sessBuild  func(ctx context.Context, all bool) ([]byte, string, error) // test seam; nil = buildSessions
 	sess       *sessionsCache                                              // stale-while-revalidate session-list bodies (sessions.go)
 	lists      *listCache                                                  // TTL-cached session list (agent-deck web HTTP first, CLI fallback)

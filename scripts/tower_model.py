@@ -78,6 +78,7 @@ def main():
     if isinstance(getattr(m, "sfold", None), dict):
         m.sfold["gatodo"] = {"since": "", "why": "phone: bounded feed only"}
 
+    choices = ask_choices(ov)
     sections = []
     for n, (sid, title, items, folded) in enumerate(m.visible(), 1):
         if sid == "gatodo":
@@ -114,6 +115,7 @@ def main():
                 o.update({"tag": it["tag"], "meta": it["meta"], "summary": it.get("summary"), "blocks": bl,
                           # a sequence ask's feed block {"rev", "title", "steps"[, "source"]}: the PWA offers runner mode on it
                           "seq": it.get("seq")})
+                o.update(choices.get(it["id"], {}))
             elif k == "request":
                 lead, trail, text = it["lead"]
                 o.update({"lead": lead.strip(), "text": text, "trail": trail.strip(), "tail": it["tail"],
@@ -136,6 +138,16 @@ def main():
     out.update(ga_todo_extras(ga_block, ov))
     print(json.dumps(out))
     return 0
+
+
+def ask_choices(ov):
+    """{ask id: {"choices", "choices_rev"}} from the feed's waiting lists (tower's ask_choices.py put them there)."""
+    out = {}
+    for key in ("waiting", "waiting_folded"):
+        for w in ov.get(key) or []:
+            if isinstance(w, dict) and w.get("choices") and w.get("choices_rev"):
+                out[w.get("id")] = {"choices": w["choices"], "choices_rev": w["choices_rev"]}
+    return out
 
 
 def backlog_extras(ov):
