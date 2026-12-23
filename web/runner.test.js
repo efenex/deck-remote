@@ -230,6 +230,8 @@ test('cleanComplete: only an ended (complete) runner whose every step ran rc=0',
   assert.equal(M.cleanComplete('ended (complete)', t([ok(0), { index: 1, run: { state: 'done', rc: 1 } }])), false, 'a failed step');
   assert.equal(M.cleanComplete('ended (complete)', t([ok(0), { index: 1, run: null }])), false, 'a skipped step');
   assert.equal(M.cleanComplete('ended (complete)', t([ok(0), { index: 1, run: { state: 'refused' } }])), false);
+  assert.equal(M.cleanComplete('ended (complete)', t([{ index: 0, run: { state: 'done', rc: 0, killed: 'timeout' } }])), false);
+  assert.equal(M.cleanComplete('ended (complete)', t([{ index: 0, run: { state: 'done', rc: 0, stale: true } }])), false);
   assert.equal(M.cleanComplete('ended (quit)', t([ok(0)])), false);
   assert.equal(M.cleanComplete('ended (operator)', t([ok(0)])), false);
   assert.equal(M.cleanComplete('expired', t([ok(0)])), false);

@@ -161,6 +161,15 @@ else:
     const box = await pre.evaluate((e) => ({ lines: e.querySelectorAll('.rmln').length, tall: [...e.querySelectorAll('.rmln')].map((x) => Math.round(x.getBoundingClientRect().height)), wide: e.scrollWidth > e.clientWidth }));
     assert.strictEqual(box.lines, FILES['greet.py'].trimEnd().split('\n').length, 'one numbered block per line of the file');
     assert.ok(box.tall[2] >= 2 * box.tall[0] && box.tall[1] === box.tall[0] && !box.wide, 'the long line wraps inside its own block: ' + JSON.stringify(box));
+    const long = Array.from({ length: 1005 }, (_, i) => 'line ' + (i + 1)).join('\n') + '\n';
+    await page.route('**/runner/text?*', (r) => r.fulfill({ json: { name: 'helper.py', sha256: sum(FILES['helper.py']), size: 1, text: long } }));
+    await sheet.locator('[data-rm="text-1"]').click();
+    const rows = sheet.locator('[data-rm="file-1"] .rmln');
+    await rows.nth(1004).waitFor();
+    const high = await rows.evaluateAll((l) => [...new Set(l.map((x) => Math.round(x.getBoundingClientRect().height)))]);
+    assert.ok(high.every((h) => h < 1.5 * Math.min(...high)), 'a number of four digits stays on one row: ' + high);
+    await page.unroute('**/runner/text?*');
+    await sheet.locator('[data-rm="text-1"]').click();
     await pre.scrollIntoViewIfNeeded();
     await shot('3-text');
     fs.writeFileSync(path.join(disk, 'helper.py'), 'NAME = "other"\n');

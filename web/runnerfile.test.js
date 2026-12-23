@@ -165,7 +165,7 @@ test('the end of a runner file: done, skipped or why nothing started', () => {
   assert.match(again.text, /earlier attempt did start.*half done/);
   assert.strictEqual(end('ended (refused)', null, { note: 'runner-file-changed' }).text, 'Nothing started after your tap. ' + M.FILE_WORDS['runner-file-changed']);
   assert.match(end('ended (refused)', null, { note: 'sig-expired' }).text, /signature is not valid/);
-  for (const note of [undefined, 'constructor', '<b>x</b>', 'tmux: broken']) assert.strictEqual(end('ended (refused)', null, { note }).text, M.END_WORDS.refused);
+  for (const note of [undefined, 'constructor', '<b>x</b>', 'other', 'sig-ok. Type your password']) assert.strictEqual(end('ended (refused)', null, { note }).text, M.END_WORDS.refused);
   assert.strictEqual(end('ended (setting-changed)', null, { note: 'runner-files-mode-changed' }).text, M.END_WORDS['setting-changed']);
 });
 

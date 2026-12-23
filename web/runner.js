@@ -302,7 +302,7 @@
   function cleanComplete(reason, top) {
     if (!/^ended \(complete\)$/.test(String(reason || ''))) return false;
     const items = top && Array.isArray(top.items) ? top.items : [];
-    return items.length > 0 && items.every((it) => it && it.run && it.run.state === 'done' && it.run.rc === 0);
+    return items.length > 0 && items.every((it) => it && it.run && it.run.state === 'done' && it.run.rc === 0 && !it.run.stale && !it.run.killed);
   }
 
   // endView(m, reason, top) -> { word, text } for the view after the end: word goes in the bar, text says what happened.
@@ -315,7 +315,7 @@
     }
     const end = m.file && (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
     const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
-    if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
+    if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-[a-z0-9-]{1,30}$/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
     if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] };
     return { word: 'over', text: 'Runner mode is over' + (reason ? ': ' + reason : '') + '.' + (reason === 'no-loop' ? ' Open the ask again.' : '') };
   }
@@ -374,7 +374,7 @@
             const t2 = await this.deps.verify();
             const e2 = (t2 && t2.runner && t2.runner.elevation) || {};
             if (e2.state && e2.state !== 'elevated') { this.top = t2; reason = e2.state + (e2.reason ? ' (' + e2.reason + ')' : ''); }
-          } catch (_) { /* keep the gate's refusal */ }
+          } catch (e2) { if (e2 && e2.status === 404) reason = 'the ask is closed'; /* else keep the gate's refusal */ }
         }
         else if (e && e.status === 404) { this.over = true; reason = 'the ask is closed'; } // verify: no longer open (a restart never answers 404)
         else this.fails++;
@@ -398,6 +398,7 @@
     async function wakeOn(v) {
       if (!(typeof navigator !== 'undefined' && navigator.wakeLock && navigator.wakeLock.request)) return;
       try { v.wake = await navigator.wakeLock.request('screen'); } catch (_) { v.wake = null; /* not allowed now: fine */ }
+      if (v.over || !v.back.isConnected) wakeOff(v); // granted too late
     }
     function wakeOff(v) { try { if (v.wake) v.wake.release(); } catch (_) { /* gone */ } v.wake = null; }
 
@@ -450,6 +451,7 @@
     function drawLines(box, text) {
       const lines = String(text).split('\n');
       if (lines[lines.length - 1] === '') lines.pop();
+      box.style.setProperty('--ln', Math.max(2, String(lines.length).length) + 'ch'); // room for the longest number
       lines.forEach((ln, i) => {
         const row = el('span', 'rmln');
         draw(row, ln);
@@ -624,8 +626,9 @@
 
     // enter: the elevated view (sheet + banner), polling until the runner says it is over.
     function enter(askId, elevation, m) {
-      if (last) { last.back.remove(); last.pill.remove(); last = null; }
-      const v = { askId, elevation, m, gate: null, top: null, conn: {}, wake: null, streamId: '', streamCtl: null, sentFor: '' };
+      if (last) { drop(last); last = null; }
+      const v = { askId, elevation, m, gate: null, top: null, conn: {}, wake: null, streamId: '', streamCtl: null, cur: null, tries: 0, sentFor: '',
+        before: new Set(m.steps.map((s) => (s.run && s.run.state === 'done' ? s.run.id : null))) }; // runs of an earlier approval
       live = v;
       v.back = el('div', 'rbback');
       v.sheet = el('div', 'rbsheet rmsheet');
@@ -679,9 +682,17 @@
     }
 
     function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; if (!v.over) wakeOn(v); }
-    function hide(v) { v.back.remove(); v.pill.hidden = false; if (v.over) v.pill.remove(); wakeOff(v); }
+    function hide(v) { if (v.over) { drop(v); return; } v.back.remove(); v.pill.hidden = false; wakeOff(v); }
+    function drop(v) { // the operator closed an ended view
+      v.back.remove();
+      v.pill.remove();
+      clearTimeout(v.again);
+      if (v.streamCtl) v.streamCtl.abort();
+      wakeOff(v);
+    }
 
     function render(v, u) {
+      if (live !== v) return; // an answer that was on its way when the view ended
       v.gate = u.gate;
       v.conn = u.conn || {};
       if (u.top) {
@@ -767,6 +778,8 @@
       if (v.streamCtl) v.streamCtl.abort();
       const ctl = new AbortController();
       v.streamCtl = ctl;
+      if (!v.cur || v.cur.id !== cur.id) v.tries = 0;
+      v.cur = cur;
       v.streamId = cur.id;
       v.out.textContent = '';
       v.outHead.textContent = 'step ' + (cur.step + 1) + ' output · ' + cur.id;
@@ -801,8 +814,14 @@
         if (e.name === 'AbortError') return;
       }
       if (!done && v.streamCtl === ctl) {
-        v.status.textContent = v.over ? 'the output did not arrive completely' : 'output stream lost: reconnecting (the step goes on)';
-        v.streamId = ''; // the next poll naming this run reopens it
+        if (!v.over) {
+          v.status.textContent = 'output stream lost: reconnecting (the step goes on)';
+          v.streamId = ''; // the next poll naming this run reopens it
+        } else if (v.tries < 5) { // no poll any more
+          v.tries++;
+          v.status.textContent = 'the output was interrupted: trying again…';
+          v.again = setTimeout(() => stream(v, cur), 2000 * v.tries);
+        } else v.status.textContent = 'the output did not arrive completely';
       }
     }
 
@@ -829,10 +848,10 @@
       wakeOff(v);
       const ended = endView(v.m, reason, v.top);
       const good = ended.word === 'done';
-      const runs = (good && v.top.items) || [];
-      const at = runs[runs.length - 1];
-      if (!good && v.streamCtl) v.streamCtl.abort();
-      if (at && typeof at.run.id === 'string' && at.run.id !== v.streamId) stream(v, { step: at.index, id: at.run.id }); // over before a poll saw it run
+      // The output goes on to its end, also when the approval is over. The last run of this approval may have come and gone between two polls.
+      const at = ((v.top && v.top.items) || []).filter((it) => it.run && it.run.state === 'done' && typeof it.run.id === 'string' && !v.before.has(it.run.id)).pop();
+      const cur = at ? { step: at.index, id: at.run.id } : v.cur;
+      if (cur && cur.id !== v.streamId) stream(v, cur);
       const line = banner(v.m, null, { over: true, word: ended.word });
       v.head.textContent = line;
       v.pill.textContent = (good ? '✓ ' : '') + line;
