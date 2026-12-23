@@ -550,7 +550,9 @@ func (s *server) resolveCodex(ctx context.Context, se sessionInfo) (codexResolut
 			return res, nil
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(home, ".agent-deck", "hooks", se.ID+".sid")); err == nil {
+	if hooks, err := agentDeckHooksDir(home); err != nil {
+		reasons = append(reasons, "sidecar: "+err.Error())
+	} else if b, err := os.ReadFile(filepath.Join(hooks, se.ID+".sid")); err == nil {
 		if res, ok := attempt(strings.TrimSpace(string(b)), firstNonempty(se.ResolvedCodexHome, tmuxHome, defaultCodexHome), "sidecar"); ok {
 			return res, nil
 		}
