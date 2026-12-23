@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -40,7 +41,21 @@ type occurrence struct {
 	carded, unanchored     bool
 	lastSweep              uint64
 	phone                  bool // key sent successfully, no positive receipt yet
+	// When that key went out, zeroed as soon as any read still finds the prompt:
+	// a close after that is no longer provably the phone's.
+	phoneAt time.Time
 }
+
+// Who closed a card, as far as this server can prove it. Tower, the terminal,
+// Remote Control and Claude's own timeout all look the same from here, so they
+// stay "": no longer open.
+const (
+	closedByPhone = "phone" // answered through this server
+	closedByGone  = "gone"  // its session or pane ended
+)
+
+// phoneProof bounds how long after our key a close still counts as ours.
+const phoneProof = 30 * time.Second
 
 const obsBits = 20
 
@@ -221,6 +236,7 @@ func (a *attentionSession) identify(s *server, id string, info *attentionInfo) *
 		o.frames = append(o.frames, info.frame)
 	}
 	info.PromptID = o.id
+	o.phoneAt = time.Time{}
 	return o
 }
 
@@ -295,6 +311,25 @@ func (a *attentionSession) proofs(info attentionInfo, read *attentionRead) map[s
 	return proven
 }
 
+// closers names who closed the proven cards. Ask before the ledger drops them.
+func (a *attentionSession) closers(info attentionInfo, read *attentionRead, proven map[string]bool, now time.Time) map[string]string {
+	by := make(map[string]string)
+	for id := range proven {
+		if read.dead || slices.Contains(info.gone, id) {
+			by[id] = closedByGone
+		}
+	}
+	for _, o := range a.open {
+		if !proven[o.id] {
+			continue
+		}
+		if o.id == read.receipt || by[o.id] == "" && !o.phoneAt.IsZero() && now.Sub(o.phoneAt) < phoneProof {
+			by[o.id] = closedByPhone
+		}
+	}
+	return by
+}
+
 func (c *attentionCache) nextObservation() (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -306,6 +341,30 @@ func (c *attentionCache) nextObservation() (int64, error) {
 	}
 	c.obs = next
 	return next, nil
+}
+
+// cardOpenFor is how long one sighting of a prompt keeps its card "open": a few
+// sweeps, so a throttled or half-drawn read does not flicker it.
+const cardOpenFor = 30 * time.Second
+
+// cardState is what the Inbox may claim about a prompt card right now. Only a
+// recent sighting of this very prompt is "open"; an unresolved card without one
+// (session unreadable or no longer listed, another prompt on top, a card with no
+// prompt identity) is "unconfirmed".
+func (s *server) cardState(n notification, now time.Time) string {
+	if n.Kind != "approval" && n.Kind != "question" {
+		return ""
+	}
+	if n.ResolvedObs != 0 {
+		return "closed"
+	}
+	if s.attn != nil && n.PromptID != "" {
+		row, _ := s.attn.get(n.SessionID)
+		if row.Pending && row.PromptID == n.PromptID && now.Sub(row.seenAt) < cardOpenFor {
+			return "open"
+		}
+	}
+	return "unconfirmed"
 }
 
 func (s *server) commitAttention(id string, a *attentionSession, info attentionInfo) attentionInfo {
@@ -336,10 +395,12 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 			info.Obs = obs
 		}
 	}
+	by := a.closers(info, read, proven, time.Now())
 	a.open = slices.DeleteFunc(a.open, func(o *occurrence) bool { return proven[o.id] })
 	var current *occurrence
 	if info.Pending && !info.Unavailable {
 		current = a.identify(s, se.ID, &info)
+		info.seenAt = time.Now()
 		if read.tick != 0 && a.shouldRecord(current, read.tick) && read.notify && s.push != nil {
 			read.payload, read.card = s.recordAttention(se, info)
 			current.carded = read.card.ID != ""
@@ -352,11 +413,12 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 					continue
 				}
 				if o == current || slices.Contains(o.frames, info.frame) {
-					o.phone = false
+					o.phone, o.phoneAt = false, time.Time{}
 					continue
 				}
 				if current.carded && !info.unanchored {
 					proven[o.id] = true
+					maps.Copy(by, a.closers(info, read, map[string]bool{o.id: true}, time.Now()))
 				}
 			}
 		}
@@ -377,14 +439,20 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 	c.m[se.ID] = row
 	c.mu.Unlock()
 	var resolved []string
+	closed := map[string]string{} // notification ID -> who; a parallel field, older apps read only "resolved"
 	if len(proven) > 0 && s.push != nil {
-		resolved = s.push.resolve(se.ID, info.Obs, proven)
+		resolved = s.push.resolve(se.ID, info.Obs, proven, by)
+		for _, id := range resolved {
+			if n, ok := s.push.notif(id); ok && n.ResolvedBy != "" {
+				closed[id] = n.ResolvedBy
+			}
+		}
 	}
 	if s.hub != nil && (len(resolved) > 0 || prev.Pending != row.Pending || read.tick != 0 && prev.ID != row.ID || !slices.Equal(prev.Actions, row.Actions)) {
 		s.hub.publish(map[string]any{
 			"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
 			"attentionId": row.ID, "n": len(row.Questions), "readOnly": row.ReadOnly, "ts": time.Now().Unix(),
-			"obs": info.Obs, "promptId": row.PromptID, "resolved": resolved,
+			"obs": info.Obs, "promptId": row.PromptID, "resolved": resolved, "resolvedBy": closed,
 		})
 	}
 	return info
@@ -412,12 +480,21 @@ func (s *server) afterResponse(ctx context.Context, se sessionInfo, target atten
 	defer a.unlock()
 	read := attentionRead{}
 	if result.Responded && target.PromptID != "" {
+		// A sweep can close the card between our key and this line.
+		if id := s.push.claimClosed(se.ID, target.PromptID, closedByPhone); id != "" && s.hub != nil {
+			row, _ := s.attn.get(se.ID)
+			s.hub.publish(map[string]any{
+				"type": "attention", "sessionId": se.ID, "pending": row.Pending, "kind": row.Kind,
+				"attentionId": row.ID, "n": len(row.Questions), "readOnly": row.ReadOnly, "ts": time.Now().Unix(),
+				"obs": row.Obs, "promptId": row.PromptID, "resolved": []string{id}, "resolvedBy": map[string]string{id: closedByPhone},
+			})
+		}
 		for _, o := range a.open {
 			if o.id == target.PromptID && o.pane == target.pane {
 				if result.verified {
 					read.receipt = o.id
 				} else {
-					o.phone = true
+					o.phone, o.phoneAt = true, time.Now()
 				}
 				break
 			}

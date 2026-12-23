@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -67,6 +68,9 @@ type pushManager struct {
 	notifPath string
 	notifs    []notification
 	onNotify  func(notification)
+	// Failed prompt notifications (push_retry.go).
+	retryPath string
+	retries   []*pushRetry
 }
 
 func newPushManager(dir, subject string) (*pushManager, error) {
@@ -80,6 +84,7 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		prefs:     defaultPushPrefs(),
 		prefsPath: filepath.Join(dir, "deck-remote-push-prefs.json"),
 		notifPath: filepath.Join(dir, "deck-remote-notifications.json"),
+		retryPath: filepath.Join(dir, "deck-remote-push-retry.json"),
 	}
 	if b, err := os.ReadFile(pm.prefsPath); err == nil {
 		var p pushPrefs
@@ -114,6 +119,7 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		}
 	}
 	pm.loadNotifs()
+	pm.loadRetries()
 	return pm, nil
 }
 
@@ -223,6 +229,7 @@ func shortEndpoint(ep string) string {
 
 type pushPayload struct {
 	prompt    attentionInfo // inbox identity, never sent to the push gateway
+	wire      string        // body for the push service when it must not get Body; "" = a preview of Body
 	Title     string        `json:"title"`
 	Body      string        `json:"body"`
 	SessionID string        `json:"sessionId"`
@@ -260,10 +267,14 @@ func (pm *pushManager) deliver(p pushPayload, n notification) {
 	if pm.onNotify != nil {
 		pm.onNotify(n)
 	}
-	p.ID, p.URL = n.ID, "/?notif="+n.ID
 	if pm.suppressed() {
 		return
 	}
+	if n.PromptID != "" && n.openPrompt() {
+		pm.sendPrompt(n) // tried again while the prompt is open (push_retry.go)
+		return
+	}
+	p.ID, p.URL = n.ID, "/?notif="+n.ID
 	_ = pm.sendTo(p)
 }
 
@@ -277,60 +288,92 @@ var pushHTTPClient = &http.Client{Timeout: 10 * time.Second}
 // status + body and every transport error via the std logger. It returns the
 // per-subscription results.
 func (pm *pushManager) sendTo(p pushPayload) []sendResult {
-	// The wire copy is a preview: push services cap payloads (~4 KB) and the OS
-	// truncates the text anyway. The full body is in the inbox.
-	p.Body = preview(p.Body, 140)
-	body, _ := json.Marshal(p)
+	body := p.wireBody()
 	pm.mu.Lock()
 	subs := make([]*webpush.Subscription, 0, len(pm.subs))
 	for _, s := range pm.subs {
 		subs = append(subs, s)
 	}
-	pub, priv, subj := pm.vapidPub, pm.vapidPriv, pm.subject
 	pm.mu.Unlock()
 
 	results := make([]sendResult, 0, len(subs))
 	var dead []string
 	for _, s := range subs {
 		short := shortEndpoint(s.Endpoint)
-		resp, err := webpush.SendNotification(body, s, &webpush.Options{
-			Subscriber:      subj,
-			VAPIDPublicKey:  pub,
-			VAPIDPrivateKey: priv,
-			TTL:             60,
-			HTTPClient:      pushHTTPClient,
-		})
-		if err != nil {
-			log.Printf("push: transport error endpoint=%s: %v", short, err)
-			results = append(results, sendResult{Endpoint: short, Err: err.Error()})
-			continue
-		}
-		code := resp.StatusCode
-		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		_ = resp.Body.Close()
-		res := sendResult{Endpoint: short, Status: code}
+		res := pm.sendOne(body, s)
 		switch {
-		case code/100 == 2:
+		case res.ok():
 			// delivered
-		case code == http.StatusNotFound || code == http.StatusGone:
-			log.Printf("push: subscription gone (%d) endpoint=%s — pruning", code, short)
+		case res.gone():
+			log.Printf("push: subscription gone (%d) endpoint=%s — pruning", res.Status, short)
 			dead = append(dead, s.Endpoint)
+		case res.Status == 0:
+			log.Printf("push: transport error endpoint=%s: %s", short, res.Err)
 		default:
-			trimmed := strings.TrimSpace(string(rb))
-			log.Printf("push: non-2xx %d endpoint=%s body=%q", code, short, trimmed)
-			res.Err = trimmed
+			log.Printf("push: non-2xx %d endpoint=%s body=%q", res.Status, short, res.Err)
 		}
 		results = append(results, res)
 	}
-	if len(dead) > 0 {
-		pm.mu.Lock()
-		for _, e := range dead {
-			delete(pm.subs, e)
-		}
-		pm.saveSubsLocked()
-		pm.mu.Unlock()
-	}
+	pm.dropSubs(dead)
 	return results
+}
+
+// wireBody is what the push service gets: a preview, because services cap
+// payloads (~4 KB) and the OS truncates anyway. The full body is in the inbox.
+func (p pushPayload) wireBody() []byte {
+	if p.wire != "" {
+		p.Body = p.wire
+	}
+	p.Body = preview(p.Body, 140)
+	b, _ := json.Marshal(p)
+	return b
+}
+
+func (r sendResult) ok() bool { return r.Status/100 == 2 }
+
+// gone: the service says this subscription no longer exists.
+func (r sendResult) gone() bool {
+	return r.Status == http.StatusNotFound || r.Status == http.StatusGone
+}
+
+// sendOne makes one delivery attempt and logs nothing.
+func (pm *pushManager) sendOne(body []byte, s *webpush.Subscription) sendResult {
+	res := sendResult{Endpoint: shortEndpoint(s.Endpoint)}
+	resp, err := webpush.SendNotification(body, s, &webpush.Options{
+		Subscriber:      pm.subject,
+		VAPIDPublicKey:  pm.vapidPub,
+		VAPIDPrivateKey: pm.vapidPriv,
+		TTL:             60,
+		HTTPClient:      pushHTTPClient,
+	})
+	if err != nil {
+		// url.Error repeats the full endpoint, which is the device's secret.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		res.Err = err.Error()
+		return res
+	}
+	defer resp.Body.Close()
+	res.Status = resp.StatusCode
+	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	if !res.ok() && !res.gone() {
+		res.Err = strings.TrimSpace(string(rb))
+	}
+	return res
+}
+
+func (pm *pushManager) dropSubs(endpoints []string) {
+	if len(endpoints) == 0 {
+		return
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for _, e := range endpoints {
+		delete(pm.subs, e)
+	}
+	pm.saveSubsLocked()
 }
 
 // --- HTTP handlers (deck-remote's own push API; the PWA uses these, not

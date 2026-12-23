@@ -163,11 +163,12 @@ func main() {
 		log.Fatalf("attention init: %v", err)
 	}
 	pm.onNotify = func(n notification) {
-		srv.hub.publish(map[string]any{"type": "notification", "notification": n})
+		srv.hub.publish(map[string]any{"type": "notification", "notification": srv.cardWire(n)})
 	}
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	go srv.runWatcher(watchCtx)
+	go srv.runPushRetries(watchCtx)
 	srv.resumeSends()
 	go srv.runTowerWatch(watchCtx)
 	go srv.warmSessions()

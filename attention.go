@@ -31,6 +31,8 @@ type attentionInfo struct {
 	PromptID string `json:"promptId,omitempty"`
 	// Evidence stays server-side. A nil listed slice is NOT an empty service listing.
 	pane, frame, transcriptID string
+	what                      string    // prompt_kind.go: a fixed string for the notification, "" = not recognised
+	seenAt                    time.Time // ledger row: when this prompt was last read off a live source
 	sole, unanchored          bool
 	answered, listed, gone    []string
 	MenuState                 string              `json:"menuState,omitempty"`

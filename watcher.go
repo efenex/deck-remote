@@ -148,7 +148,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			a.unlock()
 			if read.card.ID != "" {
 				if read.silent {
-					s.hub.publish(map[string]any{"type": "notification", "notification": read.card})
+					s.hub.publish(map[string]any{"type": "notification", "notification": s.cardWire(read.card)})
 				} else {
 					s.push.deliver(read.payload, read.card)
 				}
@@ -238,10 +238,12 @@ func (s *server) recordAttention(se sessionInfo, info attentionInfo) (pushPayloa
 	if pushDenylisted(se.Title) || !s.push.allow(info.Kind) {
 		return pushPayload{}, notification{}
 	}
-	body := "Permission requested — tap to review"
+	body, wire := promptBody(info.what), ""
 	kind := "approval"
 	if info.Kind == "question" {
-		body, kind = "Question waiting — tap to answer", "question"
+		// The model wrote the question: it can hold a path or a command, so the
+		// Inbox keeps it and the push service only gets the fixed line.
+		body, wire, kind = questionWireBody, questionWireBody, "question"
 		if len(info.Questions) > 0 {
 			body = info.Questions[0].Question
 			if n := len(info.Questions); n > 1 {
@@ -249,7 +251,7 @@ func (s *server) recordAttention(se sessionInfo, info attentionInfo) (pushPayloa
 			}
 		}
 	}
-	p := pushPayload{Title: se.Title, Body: body, SessionID: se.ID, Kind: kind, prompt: info}
+	p := pushPayload{Title: se.Title, Body: body, SessionID: se.ID, Kind: kind, prompt: info, wire: wire}
 	return p, s.push.record(p)
 }
 

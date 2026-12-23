@@ -27,6 +27,7 @@ type notification struct {
 	AttentionID  string `json:"attentionId,omitempty"`
 	Obs          int64  `json:"obs,omitempty"`
 	ResolvedObs  int64  `json:"resolvedObs,omitempty"`
+	ResolvedBy   string `json:"resolvedBy,omitempty"` // closedBy*; "" = no longer open, by whom is not known
 	Unanchored   bool   `json:"unanchored,omitempty"`
 	Pane         string `json:"pane,omitempty"`
 	TranscriptID string `json:"transcriptId,omitempty"`
@@ -39,6 +40,28 @@ type notification struct {
 	Body         string `json:"body"`
 	// File is set on kind "file": the SendUserFile card (sentfile.go).
 	File *sentCard `json:"file,omitempty"`
+}
+
+// cardWire is a notification plus what is true of it at this moment; State is
+// never stored (attention_ledger.go cardState).
+type cardWire struct {
+	notification
+	State string `json:"state,omitempty"`
+}
+
+func (s *server) cardWire(n notification) cardWire {
+	return cardWire{n, s.cardState(n, time.Now())}
+}
+
+func (pm *pushManager) notif(id string) (notification, bool) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for _, n := range pm.notifs {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return notification{}, false
 }
 
 func (pm *pushManager) loadNotifs() {
@@ -132,9 +155,11 @@ func (s *server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		limit = min(v, notifKeep)
 	}
-	list := []notification{}
+	list := []cardWire{}
 	if s.push != nil {
-		list = s.push.listNotifs(limit, r.URL.Query().Get("before"))
+		for _, n := range s.push.listNotifs(limit, r.URL.Query().Get("before")) {
+			list = append(list, s.cardWire(n))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
 }
@@ -160,7 +185,7 @@ func (pm *pushManager) learnTranscript(session, prompt, transcript string) {
 
 // Only explicit proofs change a verdict. The empty ID denotes unbound legacy
 // or external cards; it is never inferred from an empty set of current prompts.
-func (pm *pushManager) resolve(id string, obs int64, proven map[string]bool) []string {
+func (pm *pushManager) resolve(id string, obs int64, proven map[string]bool, by map[string]string) []string {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	var ids []string
@@ -169,11 +194,30 @@ func (pm *pushManager) resolve(id string, obs int64, proven map[string]bool) []s
 		if n.SessionID != id || !n.openPrompt() || !proven[n.PromptID] {
 			continue
 		}
-		n.ResolvedObs = obs
+		n.ResolvedObs, n.ResolvedBy = obs, by[n.PromptID]
 		ids = append(ids, n.ID)
 	}
 	if len(ids) > 0 {
 		pm.saveNotifsLocked()
 	}
 	return ids
+}
+
+// claimClosed names who closed a card that is already closed without a name. It
+// never closes one. Returns the card's ID when it changed.
+func (pm *pushManager) claimClosed(session, prompt, by string) string {
+	if pm == nil || prompt == "" {
+		return ""
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for i := range pm.notifs {
+		n := &pm.notifs[i]
+		if n.SessionID == session && n.PromptID == prompt && n.ResolvedObs != 0 && n.ResolvedBy == "" {
+			n.ResolvedBy = by
+			pm.saveNotifsLocked()
+			return n.ID
+		}
+	}
+	return ""
 }

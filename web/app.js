@@ -1693,6 +1693,19 @@
   // ordered projection of the currently displayed prompt, not a verdict.
   const resolvedCards = new Set(), attentionMarks = new Map();
   function cardResolved(n) { return isInboxPrompt(n) && resolvedCards.has(n.id); }
+  // Who closed a card, when the server could prove it. "open" is the server's own
+  // recent sighting of that prompt and lapses here too, so a phone that was asleep
+  // or offline never shows an old card as open.
+  const closedBy = new Map(), CARD_FRESH_MS = 40000;
+  const CLOSED_LABEL = { phone: 'Answered from the phone', gone: 'Session or pane ended' };
+  function cardOpen(n) {
+    return !cardResolved(n) && n.state === 'open' && Math.abs(Date.now() - n.stateAt) < CARD_FRESH_MS;
+  }
+  function cardStateLabel(n) {
+    if (!isInboxPrompt(n)) return '';
+    if (cardResolved(n)) return CLOSED_LABEL[closedBy.get(n.id)] || 'No longer open';
+    return cardOpen(n) ? 'Open' : 'Not confirmed as open';
+  }
   // true: current; false: superseded; undefined: no usable observation.
   function noteAttention(id, r) {
     if (!id || r?.unavailable || typeof r?.pending !== 'boolean' || !Number.isSafeInteger(r.obs) || r.obs <= 0) return;
@@ -1730,6 +1743,8 @@
     for (const n of inbox.items) {
       const known = listed(n);
       if (n.listed !== known) { n.listed = known; changed = true; }
+      const shown = cardStateLabel(n);
+      if (n.shown !== shown) { n.shown = shown; changed = true; }
     }
     if (!changed) return;
     renderInboxBadge();
@@ -1737,11 +1752,18 @@
   }
   let inboxRead = 0, appliedInboxRead = 0;
   async function loadInbox(userInitiated = false) {
-    const read = ++inboxRead, before = new Set(inbox.items.map(n => n.id));
+    const read = ++inboxRead, before = new Map(inbox.items.map(n => [n.id, n])), asked = Date.now();
+    updateInbox(); // let an "Open" that is too old lapse now, not after the reply
     try {
       const r = await api('GET', '/api/rc/notifications?limit=200');
       const items = r.notifications;
-      for (const n of items) if (n.resolvedObs) resolvedCards.add(n.id);
+      for (const n of items) {
+        if (n.resolvedObs) resolvedCards.add(n.id);
+        if (n.resolvedBy) closedBy.set(n.id, n.resolvedBy);
+        const { listed, shown } = before.get(n.id) || {};
+        Object.assign(n, { stateAt: asked, listed, shown });
+      }
+      const render = userInitiated || !inbox.loaded || !!inbox.focusId;
       if (read > appliedInboxRead) {
         appliedInboxRead = read;
         // SSE can deliver a new card while this older body is in flight.
@@ -1750,7 +1772,7 @@
         inbox.items = arrived.concat(items).slice(0, 200);
         inbox.loaded = true;
       }
-      updateInbox(true);
+      updateInbox(render);
     } catch (e) { if (userInitiated) throw e; }
   }
   async function refreshInbox() {
@@ -1778,6 +1800,7 @@
   function addInboxItem(n) {
     if (!n?.id) return;
     if (n.resolvedObs) resolvedCards.add(n.id);
+    n.stateAt = Date.now();
     if (!inbox.items.some(x => x.id === n.id)) {
       inbox.items.unshift(n);
       if (inbox.items.length > 200) inbox.items.length = 200;
@@ -1805,10 +1828,9 @@
     return state.sessions.get(id) || state.allSessions.get(id);
   }
   function inboxBody(n) {
-    // Preserve the actual question in history, but retire the watcher's calls to action.
-    if (cardResolved(n) && n.body === 'Permission requested — tap to review') return 'Permission request no longer pending.';
-    if (cardResolved(n) && n.body === 'Question waiting — tap to answer') return 'Question no longer pending.';
-    return n.body || '';
+    // Keep the kind and the actual question in history, but only an open card calls to action.
+    const body = n.body || '';
+    return isInboxPrompt(n) && !cardOpen(n) ? body.replace(/^(Permission .*) — tap to review$|^(Question waiting) — tap to answer$/, '$1$2') : body;
   }
   function renderInbox() {
     const list = $('#inboxList');
@@ -1843,8 +1865,8 @@
         '<div class="card-top">' + (unread ? '<span class="unread-dot" title="Unread"></span>' : '') +
           '<div class="card-title">' + esc(n.title || 'deck-remote') + '</div>' +
           '<div class="card-meta">' + esc(fmtWhen(n.at)) + '</div></div>' +
-        '<div class="notif-kind"><span class="kind-chip ' + (handled ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
-          (handled ? '<span class="kind-chip k-done">handled</span>' : '') + '</div>' +
+        '<div class="notif-kind"><span class="kind-chip ' + (isInboxPrompt(n) && !cardOpen(n) ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
+          (isInboxPrompt(n) ? '<span class="kind-chip card-state ' + (cardOpen(n) ? 'k-needs' : 'k-done') + '">' + esc(cardStateLabel(n)) + '</span>' : '') + '</div>' +
         (n.file ? '<div class="notif-file"></div>' : '<div class="notif-body">' + renderMarkdown(inboxBody(n)) + '</div>') +
         (n.sessionId
           ? '<div class="notif-actions"><button class="notif-open" data-open="' + esc(n.sessionId) + '"' + (known ? '' : ' disabled') + '>' +
@@ -4151,12 +4173,17 @@
       }
     } else if (ev.type === 'attention') {
       // Even an old event can carry a final verdict for a different card.
-      if (Array.isArray(ev.resolved) && ev.resolved.length) {
-        for (const key of ev.resolved) resolvedCards.add(key);
-        updateInbox(true);
+      for (const key of Array.isArray(ev.resolved) ? ev.resolved : []) {
+        resolvedCards.add(key);
+        if (ev.resolvedBy?.[key]) closedBy.set(key, ev.resolvedBy[key]);
       }
-      const s = lookupSession(id);
-      if (noteAttention(id, ev)) renderDeck();
+      const s = lookupSession(id), current = noteAttention(id, ev);
+      // Nothing, or another prompt, is on screen now: an older card cannot say "Open".
+      if (current && (!ev.pending || ev.promptId)) {
+        for (const n of inbox.items) if (n.sessionId === id && !(ev.pending && n.promptId === ev.promptId)) n.state = '';
+      }
+      updateInbox();
+      if (current) renderDeck();
       if (s && state.openSheetId === id) checkAttention(s, false);
     } else if (ev.type === 'attention-result') {
       // A walk that failed after the phone stopped waiting (the host kept going): say how far it got.
@@ -4699,7 +4726,9 @@
   function startRefresh() {
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') loadSessions(false);
+      if (document.visibilityState !== 'visible') return;
+      loadSessions(false);
+      if (!$('#screenInbox').hidden) loadInbox(); // "Open" has to be confirmed again
     }, REFRESH_MS);
   }
 
