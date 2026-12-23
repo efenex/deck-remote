@@ -241,7 +241,10 @@ func TestStatuslineStoreRealSqlite(t *testing.T) {
 	}
 	home := t.TempDir()
 	st := newStatuslineStore(home)
-	db := st.dbPath("default")
+	db, err := st.dbPath(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(db), 0o755); err != nil {
 		t.Fatal(err)
 	}

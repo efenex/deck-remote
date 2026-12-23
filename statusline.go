@@ -17,7 +17,7 @@ import (
 //
 // The numbers claude-pulse shows in Claude Code's statusline (context %, 5 h and
 // 7 d rate limits) reach agent-deck as one statusline record per Claude session,
-// stored in the profile's state.db (table claude_statuslines; the stock CLI
+// stored in the profile's state.db (folder: agentdeck_paths.go; table claude_statuslines; the stock CLI
 // reads the same row with `agent-deck usage statusline --session <id>`).
 // Tower's board.py/ctx.py use that CLI once per session. Here that would be one
 // agent-deck exec per session per refresh — the process churn the polling budget
@@ -112,6 +112,7 @@ type statuslineStore struct {
 	m      map[string]statuslineCacheEntry
 	run    func(ctx context.Context, db string) ([]byte, error) // test seam
 	home   string
+	roots  map[string]string // both data folders populated: the one the row counts picked
 	warned time.Time
 
 	execSqlite atomic.Int64
@@ -123,14 +124,18 @@ type statuslineCacheEntry struct {
 }
 
 func newStatuslineStore(home string) *statuslineStore {
-	return &statuslineStore{m: map[string]statuslineCacheEntry{}, home: home}
+	return &statuslineStore{m: map[string]statuslineCacheEntry{}, roots: map[string]string{}, home: home}
 }
 
-func (st *statuslineStore) dbPath(profile string) string {
+func (st *statuslineStore) dbPath(ctx context.Context, profile string) (string, error) {
 	if profile == "" {
 		profile = "default"
 	}
-	return filepath.Join(st.home, ".agent-deck", "profiles", profile, "state.db")
+	root, err := st.storeRoot(ctx)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "profiles", filepath.Base(profile), "state.db"), nil
 }
 
 const statuslineQuery = "select claude_session_id, coalesce(session_id,'') as session_id, captured_at, record from claude_statuslines"
@@ -142,12 +147,17 @@ func (st *statuslineStore) exec(ctx context.Context, db string) ([]byte, error) 
 	if _, err := os.Stat(db); err != nil {
 		return nil, err
 	}
+	return st.sqlite(ctx, "-json", db, statuslineQuery)
+}
+
+// sqlite runs one read-only sqlite3 query.
+func (st *statuslineStore) sqlite(ctx context.Context, args ...string) ([]byte, error) {
 	bin := "sqlite3"
 	if _, err := exec.LookPath(bin); err != nil {
 		bin = "/usr/bin/sqlite3" // launchd's PATH may not carry it; stock on macOS
 	}
 	st.execSqlite.Add(1)
-	return exec.CommandContext(ctx, bin, "-readonly", "-cmd", ".timeout 1500", "-json", db, statuslineQuery).Output()
+	return exec.CommandContext(ctx, bin, append([]string{"-readonly", "-cmd", ".timeout 1500"}, args...)...).Output()
 }
 
 // snapshot returns the indexed table for profile, at most statuslineTTL old. A
@@ -161,7 +171,11 @@ func (st *statuslineStore) snapshot(ctx context.Context, profile string) *status
 	}
 	rctx, cancel := context.WithTimeout(ctx, statuslineTimeout)
 	defer cancel()
-	out, err := st.exec(rctx, st.dbPath(profile))
+	var out []byte
+	db, err := st.dbPath(rctx, profile)
+	if err == nil {
+		out, err = st.exec(rctx, db)
+	}
 	if err != nil {
 		if time.Since(st.warned) > time.Minute {
 			st.warned = time.Now()
