@@ -786,7 +786,7 @@ func (a opencodeAdapter) attention(ctx context.Context, sid string) (attentionIn
 			actions = []string{"approve-once", "approve-prefix", "decline"}
 			text += "\n(always allows: " + strings.Join(p.Save, ", ") + ")"
 		}
-		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, listed: ids, pane: pane, transcriptID: p.ID, frame: p.ID}, nil
+		return attentionInfo{Pending: true, Kind: "approval", ID: p.ID, Text: text, Actions: actions, listed: ids, pane: pane, transcriptID: p.ID, frame: p.ID, what: opencodePromptKind(p)}, nil
 	}
 	if len(forms.Data) > 0 {
 		f := forms.Data[0]

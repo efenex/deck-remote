@@ -221,6 +221,9 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 		actions = "true"
 	}
 	buf.WriteString(actions)
+	sends, _ := json.Marshal(s.choiceSends())
+	buf.WriteString(`,"choice_sends":`)
+	buf.Write(sends)
 	buf.WriteString(`,"overview":`)
 	buf.Write(bytes.TrimSpace(raw))
 	buf.WriteString("}")
@@ -252,9 +255,11 @@ func (s *server) handleTowerWhoami(w http.ResponseWriter, r *http.Request) {
 type towerReplyReq struct {
 	Ask  string `json:"ask"`
 	Text string `json:"text"`
+	// Set by a choice button only: the ask revision it was drawn from (tower_choices.go).
+	ChoiceRev string `json:"choice_rev,omitempty"`
 }
 
-// POST /api/rc/tower/reply {ask, text} — the operator's answer to an open ask,
+// POST /api/rc/tower/reply {ask, text[, choice_rev]} — the operator's answer to an open ask,
 // sent to the tower session as a message tower journals and fans out (/ask).
 // Gated by authAct. The ask must exist in the CURRENT overview (a stale tab
 // cannot answer something already closed).
@@ -274,19 +279,42 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "reply too long")
 		return
 	}
+	rev := req.ChoiceRev
 	ask, ok := s.tower.ask(req.Ask)
 	if !ok {
+		if rev != "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "ask_closed", "error": "this ask is closed: nothing was sent"})
+			return
+		}
 		httpError(w, http.StatusNotFound, "ask not open in the current overview")
 		return
 	}
+	if rev != "" {
+		if !choiceOffered(ask, rev, req.Text) {
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
+			return
+		}
+		if prior, free := s.reserveChoice(req.Ask, rev, req.Text); !free {
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "already_sent", "error": "already answered: " + prior.Reply, "choice": prior})
+			return
+		}
+	}
 	if s.towerDup(req.Ask, req.Text) {
+		if rev != "" {
+			s.releaseChoice(req.Ask, rev)
+		}
 		httpError(w, http.StatusConflict, "same reply sent seconds ago")
 		return
 	}
 	device, _ := s.towerActionOK(r)
 	askText, _ := ask["text"].(string)
+	drawnFrom := ""
+	if rev != "" {
+		// the tap can wait minutes for a busy tower: tower compares this with the ask as it is then
+		drawnFrom = "; ask revision " + rev
+	}
 	msg := "[deck-remote reply] ask " + req.Ask + " (" + oneLineGo(askText, 80) + "): " + req.Text + "\n" +
-		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + "; journal it --to answered and fan out)"
+		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	target := s.cfg.towerSession
 	s.towerLog(map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)})
@@ -297,6 +325,17 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		// mid-turn, no [agent-deck from:] envelope (the body says where it came from).
 		_, err := s.sendMessage(ctx, target, msg, "--defer-if-busy", "--defer-timeout", "5m", "--no-tag")
 		ev := map[string]any{"type": "tower-reply-result", "requestId": reqID, "ask": req.Ask, "ts": time.Now().Unix()}
+		if rev != "" {
+			state, msg := choiceSent, ""
+			if err != nil {
+				state, msg = choiceUnknown, err.Error()
+				if ctx.Err() == nil && nothingLanded(err) {
+					state = choiceFailed
+				}
+			}
+			s.settleChoice(req.Ask, rev, req.Text, state, msg)
+			ev["choice"] = choiceSend{Rev: rev, Reply: req.Text, State: state, Error: msg}
+		}
 		if err != nil {
 			s.towerUndup(req.Ask, req.Text)
 			ev["error"] = err.Error()
@@ -308,6 +347,9 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	})
 	if !queued {
 		s.towerUndup(req.Ask, req.Text) // nothing was sent: a retry must not read as a double tap
+		if rev != "" {
+			s.releaseChoice(req.Ask, rev)
+		}
 		httpError(w, http.StatusServiceUnavailable, "tower reply queue is full")
 		return
 	}

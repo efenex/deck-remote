@@ -163,11 +163,12 @@ func main() {
 		log.Fatalf("attention init: %v", err)
 	}
 	pm.onNotify = func(n notification) {
-		srv.hub.publish(map[string]any{"type": "notification", "notification": n})
+		srv.hub.publish(map[string]any{"type": "notification", "notification": srv.cardWire(n)})
 	}
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	go srv.runWatcher(watchCtx)
+	go srv.runPushRetries(watchCtx)
 	srv.resumeSends()
 	go srv.runTowerWatch(watchCtx)
 	go srv.warmSessions()
@@ -243,6 +244,7 @@ type server struct {
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
 	towerExec  func(ctx context.Context, argv []string) (int, string)      // test seam; nil = exec
 	towerLast  map[string]time.Time                                        // reply dedup (tower.go)
+	choices    map[string]choiceSend                                       // one tap per ask revision (tower_choices.go)
 	sessBuild  func(ctx context.Context, all bool) ([]byte, string, error) // test seam; nil = buildSessions
 	sess       *sessionsCache                                              // stale-while-revalidate session-list bodies (sessions.go)
 	lists      *listCache                                                  // TTL-cached session list (agent-deck web HTTP first, CLI fallback)

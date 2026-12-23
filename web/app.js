@@ -15,6 +15,7 @@
  *   GET  /api/rc/reply?id    -> {claude_session_id,content,role,timestamp}
  *   GET  /api/rc/attention?id -> {pending,kind,id,text?,questions?,actions?}
  *   POST /api/rc/attention/respond {sessionId,attentionId,action,answers}
+ *   POST /api/rc/tower/reply {ask,text[,choice_rev]} (choice_rev: a tap on one of the ask's choices, choices.js)
  *   POST /api/rc/ask         {sessionId,text,delivery} -> 202 {requestId,sessionId,status}
  *   POST /api/rc/slash       {sessionId,text} -> same
  *   POST /api/rc/interrupt   {sessionId} -> {sessionId,stopped,state}
@@ -327,7 +328,7 @@
     $('#screenTower').hidden = tab !== 'tower';
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
     if (tab === 'settings') { refreshPushUI(); refreshDevicesUI(); }
-    if (tab === 'inbox') { renderInbox(); loadInbox(); }
+    if (tab === 'inbox') { renderInbox(); loadInbox(); refreshTowerData(); }
     if (tab === 'tower') { tower.unseen = false; renderTowerBadge(); loadTower(); }
   }
 
@@ -568,7 +569,7 @@
     tower.enabled = ov.status === 'fulfilled' && !!(ov.value && ov.value.enabled);
     $('#tabTower').hidden = !tower.enabled;
     if (!tower.enabled) return;
-    if (ov.value.overview) { tower.data = ov.value.overview; tower.mtime = ov.value.mtime || ''; tower.loaded = true; renderTowerBadge(); }
+    if (ov.value.overview) { tower.data = ov.value.overview; tower.mtime = ov.value.mtime || ''; tower.loaded = true; renderTowerBadge(); takeChoiceSends(ov.value); }
     if (who.status === 'fulfilled' && who.value) {
       tower.act = !!(who.value.actions_enabled && who.value.act && !who.value.would_refuse);
       tower.actReason = who.value.would_refuse || '';
@@ -578,6 +579,7 @@
       tower.runProg = tower.act && (who.value.caps || []).includes('run:prog');
       tower.profPower = tower.act && (who.value.caps || []).includes('prof:power'); // may post the Vault-signed arm (V-2)
     }
+    if (!$('#screenInbox').hidden) renderInbox(); // it may have drawn before the asks were known
   }
 
   async function loadTower(userInitiated = false) {
@@ -589,6 +591,7 @@
       if (r && r.overview) {
         tower.data = r.overview; tower.mtime = r.mtime || ''; tower.loaded = true;
         renderTowerBadge();
+        takeChoiceSends(r);
         if (!tower.model) renderTower();
       } else if (r && r.error && !tower.model) {
         $('#towerList').innerHTML = '<div class="placeholder">' + esc(r.error) + '</div>';
@@ -657,6 +660,36 @@
     } finally {
       tower.replyInFlight = false;
       towerFlush();
+    }
+  }
+
+  // One-tap answers (choices.js): the same road as a typed reply, plus the ask revision tapped.
+  const choiceStore = window.DeckChoices ? window.DeckChoices.createStore() : null;
+  // Every tower read carries the server's send records; an older server has none and gets no buttons.
+  function takeChoiceSends(r) {
+    if (!choiceStore || !r || !r.overview) return;
+    choiceStore.supported = !!r.choice_sends;
+    choiceStore.sync(r.choice_sends);
+    paintChoices();
+  }
+  function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
+  function towerChoiceBox(askId, ask) {
+    if (!choiceStore || !choiceStore.supported || !tower.act) return null;
+    return window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
+  }
+  async function sendChoice(askId, rev, choice) {
+    try {
+      await api('POST', '/api/rc/tower/reply', { ask: askId, text: choice.reply, choice_rev: rev });
+      choiceStore.accepted(askId, rev, choice.reply);
+      paintChoices();
+    } catch (e) {
+      choiceStore.refused(askId, rev, choice.reply, e);
+      paintChoices();
+      const code = e.data && e.data.code;
+      toast(code === 'already_sent' ? 'Already answered' : 'Reply refused', e.message || String(e));
+      if (code === 'ask_closed' || code === 'ask_changed') {
+        if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
+      }
     }
   }
 
@@ -1293,6 +1326,8 @@
       if (it.tag) head.append(towerStyle(el('b', '', it.tag), 'st_urgent'));
       head.append(el('span', 'tid', it.id), el('span', 'tmeta', ' ' + (it.meta || '')));
       card.append(head, towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
+      const choices = towerChoiceBox(it.id, it);
+      if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));
     } else if (it.kind === 'request') {
       head.append(towerStyle(el('b', '', it.lead + ' '), it.style), el('span', 'tid', '[' + it.id + ']'));
@@ -1578,6 +1613,8 @@
       const cb = el('button', 'tcopy', 'Copy'); cb.addEventListener('click', () => towerCopy(w.detail || w.text || '', cb));
       bodyRow.append(cb); card.append(bodyRow);
       (w.items || []).forEach((it) => card.append(towerCmdRow(it)));
+      const choices = towerChoiceBox(w.id, w);
+      if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(w.id));
       return card;
     };
@@ -1693,6 +1730,22 @@
   // ordered projection of the currently displayed prompt, not a verdict.
   const resolvedCards = new Set(), attentionMarks = new Map();
   function cardResolved(n) { return isInboxPrompt(n) && resolvedCards.has(n.id); }
+  // Who closed a card, when the server could prove it. "open" is the server's own
+  // recent sighting of that prompt and lapses here too, so a phone that was asleep
+  // or offline never shows an old card as open.
+  const closedBy = new Map(), CARD_FRESH_MS = 40000;
+  const CLOSED_LABEL = { phone: 'Answered from the phone', gone: 'Session or pane ended' };
+  function cardOpen(n) {
+    if (cardResolved(n) || n.state !== 'open' || Math.abs(Date.now() - n.stateAt) >= CARD_FRESH_MS) return false;
+    // A newer observation of the session that shows nothing, or another prompt, wins.
+    const m = attentionMarks.get(n.sessionId);
+    return !(m && m.attentionObs > (n.stateObs || 0) && (!m.needsAttention || m.promptId && m.promptId !== n.promptId));
+  }
+  function cardStateLabel(n) {
+    if (!isInboxPrompt(n)) return '';
+    if (cardResolved(n)) return CLOSED_LABEL[closedBy.get(n.id)] || 'No longer open';
+    return cardOpen(n) ? 'Open' : 'Not confirmed as open';
+  }
   // true: current; false: superseded; undefined: no usable observation.
   function noteAttention(id, r) {
     if (!id || r?.unavailable || typeof r?.pending !== 'boolean' || !Number.isSafeInteger(r.obs) || r.obs <= 0) return;
@@ -1730,6 +1783,8 @@
     for (const n of inbox.items) {
       const known = listed(n);
       if (n.listed !== known) { n.listed = known; changed = true; }
+      const shown = cardStateLabel(n);
+      if (n.shown !== shown) { n.shown = shown; changed = true; }
     }
     if (!changed) return;
     renderInboxBadge();
@@ -1737,20 +1792,29 @@
   }
   let inboxRead = 0, appliedInboxRead = 0;
   async function loadInbox(userInitiated = false) {
-    const read = ++inboxRead, before = new Set(inbox.items.map(n => n.id));
+    const read = ++inboxRead, before = new Set(inbox.items.map(n => n.id)), asked = Date.now();
+    updateInbox(); // let an "Open" that is too old lapse now, not after the reply
     try {
       const r = await api('GET', '/api/rc/notifications?limit=200');
       const items = r.notifications;
-      for (const n of items) if (n.resolvedObs) resolvedCards.add(n.id);
+      for (const n of items) {
+        if (n.resolvedObs) resolvedCards.add(n.id);
+        if (n.resolvedBy) closedBy.set(n.id, n.resolvedBy);
+        n.stateAt = asked - (n.stateAge || 0);
+      }
+      const render = userInitiated || !inbox.loaded || !!inbox.focusId;
       if (read > appliedInboxRead) {
         appliedInboxRead = read;
         // SSE can deliver a new card while this older body is in flight.
         const ids = new Set(items.map(n => n.id));
         const arrived = inbox.items.filter(n => !before.has(n.id) && !ids.has(n.id));
+        // What is on screen now, not when this list was asked for: that decides a redraw.
+        const drawn = new Map(inbox.items.map(n => [n.id, n]));
+        for (const n of items) ({ listed: n.listed, shown: n.shown } = drawn.get(n.id) || {});
         inbox.items = arrived.concat(items).slice(0, 200);
         inbox.loaded = true;
       }
-      updateInbox(true);
+      updateInbox(render);
     } catch (e) { if (userInitiated) throw e; }
   }
   async function refreshInbox() {
@@ -1778,6 +1842,7 @@
   function addInboxItem(n) {
     if (!n?.id) return;
     if (n.resolvedObs) resolvedCards.add(n.id);
+    n.stateAt = Date.now() - (n.stateAge || 0);
     if (!inbox.items.some(x => x.id === n.id)) {
       inbox.items.unshift(n);
       if (inbox.items.length > 200) inbox.items.length = 200;
@@ -1805,16 +1870,49 @@
     return state.sessions.get(id) || state.allSessions.get(id);
   }
   function inboxBody(n) {
-    // Preserve the actual question in history, but retire the watcher's calls to action.
-    if (cardResolved(n) && n.body === 'Permission requested — tap to review') return 'Permission request no longer pending.';
-    if (cardResolved(n) && n.body === 'Question waiting — tap to answer') return 'Question no longer pending.';
-    return n.body || '';
+    // Keep the kind and the actual question in history, but a closed card calls to nothing.
+    // Not confirmed as open can still be open: that one keeps the call.
+    const body = n.body || '';
+    return isInboxPrompt(n) && cardResolved(n) ? body.replace(/^(Permission .*) — tap to review$|^(Question waiting) — tap to answer$/, '$1$2') : body;
   }
+  // An 'ask' notification is titled "ask: <id>" (tower's ask_notify.py): its buttons come from the ask
+  // as it is open now, not from the notification.
+  function inboxAsk(n) {
+    if (n.kind !== 'ask' || !String(n.title || '').startsWith('ask: ') || !tower.data) return null;
+    const id = n.title.slice(5);
+    return (tower.data.waiting || []).concat(tower.data.waiting_folded || []).find((w) => w.id === id) || null;
+  }
+  function inboxChoiceKey() {
+    return JSON.stringify(inbox.items.filter((n) => n.kind === 'ask').map((n) => {
+      const ask = inboxAsk(n);
+      return [n.id, (ask && ask.choices_rev) || '', !!(choiceStore && choiceStore.supported), tower.act];
+    }));
+  }
+  function inboxChoices(n) {
+    const ask = inboxAsk(n);
+    const box = ask && towerChoiceBox(ask.id, ask);
+    // the question as it stands, when the notification's text is not it
+    if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(el('div', 'tchoice-ask', ask.text));
+    return box;
+  }
+  async function refreshTowerData() {
+    if (!tower.enabled) return;
+    try {
+      const r = await api('GET', '/api/rc/tower');
+      if (!r || !r.overview) return;
+      tower.data = r.overview; tower.mtime = r.mtime || ''; tower.loaded = true;
+      renderTowerBadge();
+      takeChoiceSends(r);
+    } catch (_) { return; } // a stale button is refused by the server
+    if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+  }
+
   function renderInbox() {
     const list = $('#inboxList');
     if (!list) return;
     const bar = $('#inboxFilter');
     if (bar) $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === inbox.filter));
+    inbox.choiceKey = inboxChoiceKey();
     const items = inbox.filter === 'needs' ? inbox.items.filter((n) => NEEDS_KINDS.has(n.kind) && !cardResolved(n)) : inbox.items;
     if (!items.length) {
       list.innerHTML = '<div class="inbox-empty">' + (!inbox.loaded ? 'Loading…'
@@ -1843,14 +1941,16 @@
         '<div class="card-top">' + (unread ? '<span class="unread-dot" title="Unread"></span>' : '') +
           '<div class="card-title">' + esc(n.title || 'deck-remote') + '</div>' +
           '<div class="card-meta">' + esc(fmtWhen(n.at)) + '</div></div>' +
-        '<div class="notif-kind"><span class="kind-chip ' + (handled ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
-          (handled ? '<span class="kind-chip k-done">handled</span>' : '') + '</div>' +
+        '<div class="notif-kind"><span class="kind-chip ' + (isInboxPrompt(n) && handled ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
+          (isInboxPrompt(n) ? '<span class="kind-chip card-state ' + (handled ? 'k-done' : cardOpen(n) ? 'k-needs' : 'k-stall') + '">' + esc(cardStateLabel(n)) + '</span>' : '') + '</div>' +
         (n.file ? '<div class="notif-file"></div>' : '<div class="notif-body">' + renderMarkdown(inboxBody(n)) + '</div>') +
         (n.sessionId
           ? '<div class="notif-actions"><button class="notif-open" data-open="' + esc(n.sessionId) + '"' + (known ? '' : ' disabled') + '>' +
             (known ? 'Open session ›' : 'Session no longer listed') + '</button></div>'
           : '');
       if (n.file) $('.notif-file', card).appendChild(DeckSentFile.cardEl(document, n.file, n.sessionId || '', null));
+      const choices = inboxChoices(n);
+      if (choices) card.append(choices);
       card.addEventListener('click', (e) => {
         if (e.target.closest('[data-sf-card]')) return; // the file's own Open (delegated)
         const btn = e.target.closest('[data-open]');
@@ -4073,10 +4173,15 @@
       return;
     }
     if (ev.type === 'tower-overview') {
-      if (!$('#screenTower').hidden) loadTower(); else { tower.unseen = true; renderTowerBadge(); }
+      if (!$('#screenTower').hidden) loadTower();
+      else {
+        tower.unseen = true; renderTowerBadge();
+        if (!$('#screenInbox').hidden) refreshTowerData();
+      }
       return;
     }
     if (ev.type === 'tower-reply-result') {
+      if (ev.choice && choiceStore) { choiceStore.verdict(ev.ask, ev.choice); paintChoices(); }
       if (ev.error) toast('Tower reply failed', ev.error); else toast('Delivered to tower', 'ask ' + (ev.ask || '') + ' answered');
       return;
     }
@@ -4151,12 +4256,13 @@
       }
     } else if (ev.type === 'attention') {
       // Even an old event can carry a final verdict for a different card.
-      if (Array.isArray(ev.resolved) && ev.resolved.length) {
-        for (const key of ev.resolved) resolvedCards.add(key);
-        updateInbox(true);
+      for (const key of Array.isArray(ev.resolved) ? ev.resolved : []) {
+        resolvedCards.add(key);
+        if (ev.resolvedBy?.[key]) closedBy.set(key, ev.resolvedBy[key]);
       }
-      const s = lookupSession(id);
-      if (noteAttention(id, ev)) renderDeck();
+      const s = lookupSession(id), current = noteAttention(id, ev);
+      updateInbox();
+      if (current) renderDeck();
       if (s && state.openSheetId === id) checkAttention(s, false);
     } else if (ev.type === 'attention-result') {
       // A walk that failed after the phone stopped waiting (the host kept going): say how far it got.
@@ -4699,7 +4805,9 @@
   function startRefresh() {
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') loadSessions(false);
+      if (document.visibilityState !== 'visible') return;
+      loadSessions(false);
+      if (!$('#screenInbox').hidden) loadInbox(); // "Open" has to be confirmed again
     }, REFRESH_MS);
   }
 
