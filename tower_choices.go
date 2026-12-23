@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // One-tap answers for tower asks. An ask in the overview may carry `choices`
@@ -47,19 +48,24 @@ func choiceOffered(ask map[string]any, rev, reply string) bool {
 	return false
 }
 
-// nothingLanded reports whether a failed send provably left nothing with tower. Anything
-// else (typed, a partial socket write, a killed CLI, a state this build does not know) must
-// not bring the buttons back: a second tap could be a second, different answer.
+// nothingLanded reports whether a failed send provably left nothing with tower. The
+// outcomes are agent-deck's own safe ones (session_send_queue_cmd.go: notSentDeliveries,
+// and a menu_open refused before typing). Everything else may have typed the text, so it
+// must not bring the buttons back: a second tap could be a second, different answer.
 func nothingLanded(err error) bool {
 	var se *sendError
 	if !errors.As(err, &se) {
 		return false
 	}
 	switch se.Delivery {
-	case "send_failed", "composer_blocked", "target_busy", "acceptance_refused", "line_too_long", "menu_open", "deferred_target_busy":
+	case "target_busy", "composer_blocked", "acceptance_refused":
 		return true
+	case "menu_open":
+		return strings.Contains(se.Error(), "no keys typed")
 	case "":
-		return se.Reported // refused before sending: no such session, not running, defer timeout
+		// Refused before the send was tried (not running, still busy after the defer
+		// timeout): every outcome of an attempted send names its delivery.
+		return se.Reported
 	}
 	return false
 }
