@@ -159,3 +159,15 @@ test('a screen lock granted after the end is given back', async (t) => {
   await settle();
   assert.strictEqual(back, 1);
 });
+
+test('a runner file: before Face ID the sheet says what the script can reach, right above the list of files', async (t) => {
+  const file = top([null], { state: 'none' });
+  Object.assign(file.runner, { kind: 'file', line: '/usr/bin/bash /h/a.sh', here: 'box', mode: 'faceid', policy: { ok: true }, look_first: false, phone_steps: [0], laptop_steps: [],
+    source: { kind: 'file', v: 1, host: 'box', path: '/h/a.sh', sha256: 'e'.repeat(64), interpreter: 'bash', args: [], files: [{ name: 'a.sh', sha256: 'a'.repeat(64), size: 4 }], rerun: 'no',
+      about: { goal: 'g', eta: '5 s', asks: 'nothing', reader: 'b', report: { path: '/r', sha256: 'd'.repeat(64) }, undo: 'nothing' } } });
+  await view(t, { gate: () => GATE, verify: () => file });
+  assert.ok(rm('start'), 'Face ID was not asked for yet');
+  assert.strictEqual(rm('reach').textContent, 'The script can also read and change other files of this account; only the listed files are fixed.');
+  const list = rm('reach').up.kids;
+  assert.strictEqual(list[list.indexOf(rm('reach')) + 1], rm('file-0'));
+});

@@ -146,6 +146,8 @@ else:
       const box = await sheet.locator('[data-rm="file-' + i + '"]').textContent();
       assert.ok(box.includes(n) && box.includes(sum(s)) && box.includes(Buffer.byteLength(s) + ' bytes'), box);
     }
+    assert.strictEqual(await sheet.locator('[data-rm="reach"] + [data-rm="file-0"]').count(), 1, 'the reach of the script stands right above the list of files');
+    assert.ok(await sheet.locator('[data-rm="reach"]').isVisible());
     assert.ok(await start.isVisible());
     await shot('1-sheet');
     await start.scrollIntoViewIfNeeded();

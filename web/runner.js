@@ -486,6 +486,9 @@
       row('approval', f.approval || (f.mode === 'off' ? 'switched off' : ''));
       facts.append(el('div', 'rbnote', 'This runs a file. Goal, time, questions and way back are the author\'s words. The script runs from a read-only copy that holds only the signed files below, so it does not find its neighbours next to it. It can still reach everything you can reach on this machine.'));
       row('path', f.path);
+      const reach = el('div', 'rbnote', 'The script can also read and change other files of this account; only the listed files are fixed.');
+      reach.setAttribute('data-rm', 'reach');
+      facts.append(reach);
       f.files.forEach((x, i) => {
         const box = el('div', 'rmfile');
         box.setAttribute('data-rm', 'file-' + i);
