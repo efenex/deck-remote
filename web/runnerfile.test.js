@@ -43,7 +43,7 @@ const MISSING = {
   'what it asks': (r) => { r.source.about.asks = ' '; }, 'who read it': (r) => { r.source.about.reader = 7; }, "reader's report": (r) => { r.source.about.report = { path: '/r/hello.md' }; },
   'the way back': (r) => { delete r.source.about.undo; }, 'second run': (r) => { r.source.rerun = 'toString'; }, 'Face ID or Vault': (r) => { r.mode = 'off'; },
   checksum: (r) => { r.source.sha256 = 'abc'; }, interpreter: (r) => { r.source.interpreter = ''; }, arguments: (r) => { delete r.source.args; },
-  files: (r) => { r.source.files[1].size = 0; }, path: (r) => { r.source.path = '/home/op/runs/other.py'; },
+  files: (r) => { delete r.source.files[1].size; }, 'last start': (r) => { delete r.look_first; }, 'Vault login': (r) => { r.needs_arm = null; }, path: (r) => { r.source.path = '/home/op/runs/other.py'; },
 };
 for (const [name, patch] of Object.entries(MISSING)) {
   test('runner file: no ' + name + ' blocks Run and says so', () => {
@@ -65,22 +65,22 @@ test('runner file: refusals block Run, in ordinary words', () => {
     [(r) => { r.file = 'runner-file-linked'; }, /a link to another place/],
     [(r) => { delete r.file; }, /changed after it was signed/],
     [(r) => { r.look_first = true; }, /Look first/],
-    [(r) => { delete r.look_first; }, /Look first/],
     [(r) => { r.mode = 'vault'; }, /contradicts itself/],
     [(r) => { r.needs_arm = true; }, /contradicts itself/],
-    [(r) => { delete r.policy; }, /Tower refused this \(runner-files-policy\)/],
+    [(r) => { delete r.policy; }, /does not allow this file and gave no reason/],
     [(r) => { r.policy = { ok: false, code: 'constructor' }; }, /Tower refused this \(constructor\)/],
     [(r) => { delete r.kind; }, /does not know this kind/],
     [(r) => { r.source.kind = 'tree'; }, /does not know this kind/],
     [(r) => { r.source.v = 2; }, /does not know this kind/],
     [(r) => { delete r.source.kind; }, /does not know this kind/],
     [(r, t) => { t.seq.sig = 'expired'; }, /signature is not valid \(expired\)/],
-    [(r, t) => { t.seq.state = 'complete'; }, /already run to the end/],
-    [(r, t) => { t.seq.complete = true; }, /already run to the end/],
+    [(r, t) => { t.seq.state = 'complete'; }, /the file ran, or you skipped it/],
+    [(r, t) => { t.seq.state = 'running'; }, /is running now/],
+    [(r, t) => { t.seq.complete = true; }, /the file ran, or you skipped it/],
   ];
   for (const [patch, want] of cases) {
     const m = model(patch);
-    assert.strictEqual(m.startable, false, String(want));
+    assert.ok(!m.startable && !m.offerArm, String(want));
     assert.match(m.why, want);
   }
 });
@@ -94,6 +94,46 @@ test('runner file: Face ID alone or with a Vault login is what verify says', () 
   const armed = model((r, t) => { vault(r); t.seq.arm.state = 'armed'; }, { prog: true });
   assert.strictEqual(armed.startable, true);
   assert.strictEqual(model(null, { prog: false }).startable, true);
+});
+
+test('runner file: an unknown kind shows no made-up facts', () => {
+  assert.deepStrictEqual(model((r) => { r.source.v = 2; }), { ok: false, why: M.fileWords('runner-kind'), steps: [] });
+});
+
+test('runner file: tower leaves the runner block out when the signature does not hold', () => {
+  const m = model((r, t) => { delete t.runner; t.seq.sig = 'expired'; });
+  assert.ok(!m.startable);
+  assert.match(m.why, /signature is not valid \(expired\)/);
+});
+
+test('runner file: size and number limits, an empty side file is fine', () => {
+  const file = (i, size) => ({ name: 'f' + i, sha256: 'a'.repeat(64), size });
+  const list = (n) => (r) => { r.source.files = [r.source.files[0], ...Array.from({ length: n - 1 }, (_, i) => file(i, 1))]; };
+  assert.ok(model((r) => { r.source.files[1].size = 0; }).startable);
+  assert.ok(model((r) => { r.source.files[1].size = 5 << 20; }).startable);
+  assert.ok(!model((r) => { r.source.files[1].size = (5 << 20) + 1; }).startable);
+  assert.ok(model(list(10)).startable);
+  assert.ok(!model(list(11)).startable);
+});
+
+test('runner file: a Vault login on a phone that may not use one', () => {
+  const m = model((r, t) => { r.mode = 'vault'; r.needs_arm = true; t.seq.arm.state = 'armed'; }, { prog: false });
+  assert.ok(!m.startable);
+  assert.strictEqual(m.why, M.fileWords('cap-run-prog'));
+});
+
+test('hiddenParts: whatever cannot be seen is marked, the rest is untouched', () => {
+  for (const c of [0x2028, 0xE0041, 0xE0100, 0x180B, 0x1D173, 0x202E, 0x200B, 0xA0, 0x3000, 0x2800, 0x0D, 0x1B, 0xE000, 0x3164]) {
+    assert.deepStrictEqual(M.hiddenParts('a' + String.fromCodePoint(c) + 'b'), [{ esc: false, s: 'a' }, { esc: true, s: '⟨U+' + c.toString(16).toUpperCase().padStart(4, '0') + '⟩' }, { esc: false, s: 'b' }]);
+  }
+  const plain = '\tif x == "é漢😀": # ok';
+  assert.deepStrictEqual(M.hiddenParts(plain), [{ esc: false, s: plain }]);
+  assert.deepStrictEqual(M.hiddenParts(''), []);
+});
+
+test('banner of a runner file: its name, no step count', () => {
+  const m = model();
+  assert.match(M.banner(m, { pending: true, step: 0 }, {}), /^Say hello · waiting for you$/);
 });
 
 test('look first: Quit only', () => {

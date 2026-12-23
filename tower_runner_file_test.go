@@ -18,11 +18,12 @@ import (
 
 type fileRig struct {
 	*pkEnv
-	st    *runnerStub
-	tok   string
-	auth  *softAuth
-	disk  map[string]string
-	patch func(v, runner, source map[string]any)
+	st     *runnerStub
+	tok    string
+	auth   *softAuth
+	disk   map[string]string
+	showRC int
+	patch  func(v, runner, source map[string]any)
 }
 
 const (
@@ -58,7 +59,7 @@ func newFileRig(t *testing.T) *fileRig {
 			st.mu.Lock()
 			defer st.mu.Unlock()
 			st.calls = append(st.calls, argv)
-			return 0, jsonStr(map[string]any{"b64": base64.StdEncoding.EncodeToString([]byte(fr.disk[argvFlag(argv, "--name")]))}) + "\n"
+			return fr.showRC, jsonStr(map[string]any{"refused": "runner-file-linked", "b64": base64.StdEncoding.EncodeToString([]byte(fr.disk[argvFlag(argv, "--name")]))}) + "\n"
 		}
 		rc, out := st.exec(ctx, argv)
 		if argv[3] != "verify" {
@@ -144,6 +145,13 @@ func TestRunnerFileRefusals(t *testing.T) {
 	}
 	file := func(name, sum string, size int) any { return map[string]any{"name": name, "sha256": sum, "size": size} }
 	ok := hexSum(fileMain)
+	many := func(n int) (out []any) {
+		for i := range n {
+			out = append(out, file(fmt.Sprintf("f%d.py", i), ok, 9))
+		}
+		out[0] = file("hello.py", ok, 9)
+		return out
+	}
 	cases := map[string]struct {
 		patch func(v, r, s map[string]any)
 		want  string
@@ -168,7 +176,7 @@ func TestRunnerFileRefusals(t *testing.T) {
 		"no files":                {src("files", []any{}), "files"},
 		"path in a file name":     {src("files", []any{file("../hello.py", ok, 9)}), "files"},
 		"same name twice":         {src("files", []any{file("hello.py", ok, 9), file("hello.py", ok, 9)}), "files"},
-		"file without size":       {src("files", []any{file("hello.py", ok, 0)}), "files"},
+		"file without size":       {src("files", []any{file("hello.py", ok, -1)}), "files"},
 		"file without sum":        {src("files", []any{file("hello.py", "", 9)}), "files"},
 		"path of another file":    {src("path", "/home/op/runs/other.py"), "path"},
 		"path with dots":          {src("path", "/home/op/../op/hello.py"), "path"},
@@ -178,6 +186,12 @@ func TestRunnerFileRefusals(t *testing.T) {
 		"another argument":        {src("args", []string{"--all"}), "runner-file-contradiction"},
 		"another checksum":        {src("files", []any{file("hello.py", hexSum("x"), len(fileMain)), file("helper.py", hexSum(fileHelper), len(fileHelper))}), "runner-file-contradiction"},
 		"here is elsewhere":       {rn("here", "otherbox"), "runner-files-host"},
+		"file over 5 MB":          {src("files", []any{file("hello.py", ok, 5<<20+1)}), "files"},
+		"eleven files":            {src("files", many(11)), "files"},
+		"no word on last start":   {rn("look_first", nil), "last start"},
+		"no word on Vault":        {rn("needs_arm", nil), "Vault login"},
+		"report without path":     {func(_, _, s map[string]any) { s["about"].(map[string]any)["report"] = map[string]any{"sha256": ok} }, "reader's report"},
+		"path not absolute":       {src("path", "hello.py"), "path"},
 		"block says no kind":      {rn("kind", nil), "runner-kind"},
 		"older source, kind file": {rn("source", map[string]any{"path": "/home/op/runs/hello.py", "sha256": fileList}), "runner-kind"},
 		"report without sum":      {func(_, _, s map[string]any) { s["about"].(map[string]any)["report"] = map[string]any{"path": "/r"} }, "reader's report"},
@@ -211,7 +225,8 @@ func TestRunnerFileNotShown(t *testing.T) {
 	fr := newFileRig(t)
 	expectCode(t, "older app", fr.runnerChallenge(fr.tok, armRev), 409, "runner-file-not-shown")
 	expectCode(t, "other list", fr.challenge(fr.tok, hexSum("x"), "faceid"), 409, "runner-file-not-shown")
-	expectCode(t, "other mode", fr.challenge(fr.tok, fileList, "vault"), 409, "runner-file-not-shown")
+	expectCode(t, "other mode", fr.challenge(fr.tok, fileList, "vault"), 409, "runner-files-mode-changed")
+	expectCode(t, "no mode", fr.challenge(fr.tok, fileList, ""), 409, "runner-file-not-shown")
 
 	tok := runnerTok(t, fr.pkEnv)
 	auth := newSoftAuth(t)
@@ -223,7 +238,7 @@ func TestRunnerFileNotShown(t *testing.T) {
 		rn["mode"] = "vault"
 		v["seq"].(map[string]any)["arm"] = map[string]any{"state": "armed"}
 	}
-	expectCode(t, "mode changed after Face ID", fr.runnerStart(tok, as), 409, "setting for runner files changed")
+	expectCode(t, "mode changed after Face ID", fr.runnerStart(tok, as), 409, "runner-files-mode-changed")
 	if fr.calls("start") != 0 {
 		t.Fatal("started")
 	}
@@ -292,4 +307,46 @@ func TestRunnerTextRefusals(t *testing.T) {
 		rn["source"] = map[string]any{"path": "/home/op/hello.py", "sha256": fileList}
 	}
 	read("older runner", 404, "not-a-runner", fr.text("hello.py"))
+}
+
+// The setting moves to vault while the sheet still says Face ID: the answer is about the setting,
+// not about a Vault login or a capability the operator never saw.
+func TestRunnerFileModeMoved(t *testing.T) {
+	fr := newFileRig(t) // this phone has no run:prog
+	fr.auth.count++
+	as := fr.auth.get(t, fr.options(fr.challenge(fr.tok, fileList, "faceid")))
+	fr.patch = func(_, rn, _ map[string]any) { rn["needs_arm"], rn["mode"] = true, "vault" }
+	expectCode(t, "challenge", fr.challenge(fr.tok, fileList, "faceid"), 409, "runner-files-mode-changed")
+	expectCode(t, "start", fr.req("POST", "/api/rc/tower/runner/start", fr.tok, map[string]any{"ask": "ask1", "rev": armRev, "mode": "faceid", "assertion": as}), 409, "runner-files-mode-changed")
+	fr.patch = func(_, rn, _ map[string]any) {
+		rn["mode"], rn["policy"] = "off", map[string]any{"ok": false, "code": "runner-files-off"}
+	}
+	expectCode(t, "off says off", fr.challenge(fr.tok, fileList, "faceid"), 403, "runner-files-off")
+	if fr.calls("start") != 0 {
+		t.Fatal("started")
+	}
+}
+
+// An empty side file is a valid file.
+func TestRunnerFileEmptySideFile(t *testing.T) {
+	fr := newFileRig(t)
+	fr.disk["helper.py"] = ""
+	sum := hexSum(fmt.Sprintf("run-bang-file/v1\ninterpreter python3\narg --check\nfile %s %d hello.py\nfile %s 0 helper.py\n", hexSum(fileMain), len(fileMain), hexSum("")))
+	fr.patch = func(_, _, s map[string]any) {
+		f := s["files"].([]any)[1].(map[string]any)
+		f["sha256"], f["size"], s["sha256"] = hexSum(""), 0, sum
+	}
+	expectCode(t, "challenge", fr.challenge(fr.tok, sum, "faceid"), 200, "options")
+	expectCode(t, "text", fr.text("helper.py"), 200, `"text":""`)
+}
+
+// The read call names ask, revision and file; tower's own refusal comes through, without text.
+func TestRunnerTextCall(t *testing.T) {
+	fr := newFileRig(t)
+	expectCode(t, "text", fr.text("helper.py"), 200, "X = 1")
+	wantArgv(t, fr.pkEnv, fr.st.runnerCalls()[0], "show", "--ask", "ask1", "--expect-rev", armRev, "--name", "helper.py")
+	fr.showRC = 3
+	if w := fr.text("helper.py"); w.Code != 403 || !strings.Contains(w.Body.String(), "runner-file-linked") || strings.Contains(w.Body.String(), "X = 1") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
 }

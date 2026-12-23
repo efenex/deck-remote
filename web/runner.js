@@ -42,14 +42,25 @@
     'runner-file-not-text': 'The file matches its checksum, but it is not text. Look at it on the laptop.',
     'runner-file-not-shown': 'This page shows an older version. Close it, reload the app and look again.',
     'runner-file-contradiction': 'The answer from tower contradicts itself. Nothing runs.',
+    'runner-files-policy': 'Tower does not allow this file and gave no reason. Ask tower.',
+    'runner-file-incomplete': 'Tower did not say everything about this file, so nothing runs.',
+    'cap-run-prog': 'This needs a Vault login, and this phone may not use one here. Use the laptop.',
     'runner-kind': 'This phone does not know this kind of runner. Use the laptop.',
     'look-first': 'The last start did not end well, and nobody confirmed that a second run is safe. Look first: tower finds out what happened and makes a new ask.',
-    complete: 'This file has already run to the end.',
+    complete: 'This ask is finished: the file ran, or you skipped it. Another start needs a new ask.',
     'seq-busy': 'This file is running now.',
     'already-elevated': 'This file is already open on another device. End it there first.',
     'seq-rev-changed': 'The ask was signed again after you opened it. Close it and look again.',
     'not-open': 'This ask is no longer open.',
     expired: 'The time for this approval is over. Open the ask again and approve it again.',
+  };
+  // how an approval ended (tower elev.py REASONS), where the code alone would not tell the operator
+  const END_WORDS = {
+    'setting-changed': FILE_WORDS['setting-changed'],
+    expired: FILE_WORDS.expired,
+    idle: 'Nothing was tapped for 15 minutes, so the approval ended. Open the ask again and approve it again.',
+    refused: 'Tower refused the start after your tap. Open the ask again: the sheet says why.',
+    error: 'Something went wrong at tower and the approval ended. Open the ask again to see where it stands.',
   };
   function fileWords(code) {
     const c = String(code || '');
@@ -63,6 +74,19 @@
     checkpoints: 'safe: it goes on after the last finished part',
   };
   const MODE_WORDS = { faceid: 'Face ID', vault: 'Face ID and a Vault login' };
+  // hiddenParts(line) -> [{esc, s}] as runbang.js visibleParts, with all that cannot be seen: every
+  // control, format, private or unassigned character, every space but the ordinary one, fillers.
+  const HIDDEN = /(?![ \t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  function hiddenParts(line) {
+    const out = [];
+    for (const ch of line) {
+      const esc = HIDDEN.test(ch);
+      const s = esc ? '⟨U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟩' : ch;
+      if (out.length && !esc && !out[out.length - 1].esc) out[out.length - 1].s += s;
+      else out.push({ esc, s });
+    }
+    return out;
+  }
   const HEX64 = /^[0-9a-f]{64}$/;
   const NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$/;
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -98,14 +122,16 @@
     if (src.interpreter !== 'python3' && src.interpreter !== 'bash') missing.push('interpreter');
     if (!Array.isArray(src.args)) missing.push('arguments');
     const files = Array.isArray(src.files) ? src.files : [];
-    const good = (x) => x && typeof x === 'object' && NAME.test(x.name) && HEX64.test(x.sha256) && Number.isSafeInteger(x.size) && x.size > 0;
-    if (!files.length || !files.every(good) || new Set(files.map((x) => x.name)).size !== files.length) missing.push('files');
+    const good = (x) => x && typeof x === 'object' && NAME.test(x.name) && HEX64.test(x.sha256) && Number.isSafeInteger(x.size) && x.size >= 0 && x.size <= 5 << 20;
+    if (typeof rn.look_first !== 'boolean') missing.push('last start');
+    if (typeof rn.needs_arm !== 'boolean') missing.push('Vault login');
+    if (!files.length || files.length > 10 || !files.every(good) || new Set(files.map((x) => x.name)).size !== files.length) missing.push('files');
     else {
       f.files = files.map((x) => ({ name: x.name, sha256: x.sha256, size: sizeText(x.size) }));
       if (f.path && !f.path.endsWith('/' + files[0].name)) missing.push('path');
     }
     f.refused = policy.ok !== true ? String(policy.code || 'runner-files-policy') : rn.file !== 'ok' ? String(rn.file || 'runner-file-changed')
-      : rn.look_first !== false ? 'look-first' : '';
+      : rn.look_first === true ? 'look-first' : '';
     if (!f.refused && !missing.length) {
       if (src.host !== rn.here) f.refused = 'runner-files-host';
       else if (rn.needs_arm !== (rn.mode === 'vault')) f.refused = 'runner-file-contradiction';
@@ -124,7 +150,11 @@
     if (!top || typeof top !== 'object') return bad('no answer from the runner');
     if (top.ask !== askId) return bad('verify names another ask');
     const rn = top.runner;
+    // Tower leaves the runner block out when the signature does not hold: say that, not "not a runner".
+    if (!rn && top.seq && top.seq.sig && top.seq.sig !== 'ok') return bad(fileWords('sig-' + top.seq.sig));
     if (!rn || typeof rn !== 'object' || !rn.source) return bad('This ask is not a runner (verify has no runner block): use the per-step Run.');
+    const kind = sourceKind(rn);
+    if (kind === 'unknown') return bad(fileWords('runner-kind'));
     const seq = top.seq && typeof top.seq === 'object' ? top.seq : {};
     const items = Array.isArray(top.items) ? top.items : [];
     const titles = new Map((Array.isArray(seq.steps) ? seq.steps : []).map((s) => [s.index, s.title || '']));
@@ -145,8 +175,6 @@
       prelude: typeof rn.prelude === 'string' ? rn.prelude : null, cd: typeof rn.cd === 'string' ? rn.cd : null,
       needsArm: !!rn.needs_arm, armState, offerArm: false, startable: false, resume: mine, elevation: el,
     };
-    const kind = sourceKind(rn);
-    if (kind === 'unknown') { out.why = fileWords('runner-kind'); return out; }
     if (kind === 'file') {
       const f = out.file = fileModel(rn);
       if (mine) return out;
@@ -161,6 +189,8 @@
       if (!mine) out.why = 'Runner mode is on from another device (' + (el.device || '?') + '): end it there or at the laptop.';
       return out;
     }
+    if (out.file && seq.state === 'running') { out.why = fileWords('seq-busy'); return out; }
+    if (out.file && out.needsArm && caps && caps.prog === false) { out.why = fileWords('cap-run-prog'); return out; }
     if (out.needsArm && caps && caps.prog === false) {
       out.why = 'This runner has steps that need the Vault arm, and this phone lacks the run:prog capability: run it at the laptop.';
       return out;
@@ -255,8 +285,8 @@
     else if (gate && gate.running && Number.isInteger(gate.running.step)) k = gate.running.step;
     else if (Number.isInteger(m.pointer)) k = m.pointer;
     const el = m.elevation || {};
-    const parts = ['Runner ' + m.title];
-    if (k !== null) parts.push('step ' + (k + 1) + '/' + n);
+    const parts = [m.file ? m.title : 'Runner ' + m.title];
+    if (k !== null && !m.file) parts.push('step ' + (k + 1) + '/' + n);
     if (el.exp) parts.push('ends ' + isoMin(el.exp) + (el.idle_exp ? ' (idle ' + isoMin(el.idle_exp) + ')' : ''));
     if (conn && conn.reconnecting) parts.push('reconnecting…');
     else if (gate && gate.pending) parts.push('waiting for you');
@@ -372,7 +402,7 @@
     function draw(box, text) {
       String(text).split('\n').forEach((ln, i) => {
         if (i) box.append(document.createTextNode('\n'));
-        R.visibleParts(ln).forEach((p) => box.append(p.esc ? el('span', 'rbesc', p.s) : document.createTextNode(p.s)));
+        hiddenParts(ln).forEach((p) => box.append(p.esc ? el('span', 'rbesc', p.s) : document.createTextNode(p.s)));
       });
     }
 
@@ -400,7 +430,7 @@
       row('run again', f.rerun);
       row('way back', f.undo);
       row('approval', f.approval || (f.mode === 'off' ? 'switched off' : ''));
-      facts.append(el('div', 'rbnote', 'This runs a file. The goal and the way back are the author\'s words. The script runs from a read-only copy with only the signed files below; it does not see the other files in its own folder.'));
+      facts.append(el('div', 'rbnote', 'This runs a file. Goal, time, questions and way back are the author\'s words. The script runs from a read-only copy that holds only the signed files below, so it does not find its neighbours next to it. It can still reach everything you can reach on this machine.'));
       row('path', f.path);
       f.files.forEach((x, i) => {
         const box = el('div', 'rmfile');
@@ -509,7 +539,11 @@
         offerArm(askId, note, btns, close);
         return;
       }
-      if (!m.startable) { note.textContent = m.why; return; }
+      if (!m.startable) {
+        note.textContent = m.why;
+        if (m.file) { note.className = 'rbwarn rmtop'; sh.insertBefore(note, facts); } // before the long list, not after it
+        return;
+      }
       note.textContent = m.file ? 'Face ID opens this file for this phone. It starts only when you tap Run after that.'
         : 'One Face ID starts runner mode for this revision (idle 15 min, at most 2 h). Each step still waits for your tap; laptop steps stay at the laptop.';
       const go = el('button', 'tbtn tprimary', 'Start with Face ID');
@@ -520,7 +554,7 @@
         go.textContent = '…';
         try {
           const assertion = await faceID(askId, m.rev, m.file);
-          const res = await api('POST', '/api/rc/tower/runner/start', { ask: askId, rev: m.rev, assertion });
+          const res = await api('POST', '/api/rc/tower/runner/start', Object.assign({ ask: askId, rev: m.rev, assertion }, m.file ? { mode: m.file.mode } : {}));
           close();
           m.elevation = { state: 'elevated', id: res.elevation, exp: res.exp, idle_exp: res.idle_exp };
           enter(askId, res.elevation, m);
@@ -599,7 +633,7 @@
       if (u.top) {
         v.top = u.top;
         const m2 = sheetModel(u.top, v.askId, { prog: !deps.canProg || deps.canProg() });
-        if (m2.ok) { v.m = m2; v.steps.replaceChildren(stepList(m2)); }
+        if (m2.ok) { v.m = m2; if (!m2.file) v.steps.replaceChildren(stepList(m2)); }
       }
       const line = banner(v.m, v.gate, v.conn);
       v.head.textContent = line;
@@ -621,15 +655,16 @@
         if (v.conn.reconnecting) v.gateBox.append(el('div', 'rbnote', 'reconnecting to deck-remote… the runner keeps waiting at its gate'));
         return;
       }
-      v.gateBox.append(el('div', 'rbtitle', 'Step ' + (g.step + 1) + ': ' + (g.title || '(untitled)')));
-      const meta = el('div', 'rbnote', 'class ' + g.class + (g.attempt > 1 ? ' · attempt ' + g.attempt : ''));
+      const file = v.m.file;
+      v.gateBox.append(el('div', 'rbtitle', (file ? '' : 'Step ' + (g.step + 1) + ': ') + (g.title || '(untitled)')));
+      const meta = el('div', 'rbnote', file ? (g.attempt > 1 ? 'attempt ' + g.attempt : 'approved, not started yet') : 'class ' + g.class + (g.attempt > 1 ? ' · attempt ' + g.attempt : ''));
       v.gateBox.append(meta);
       if (g.note) v.gateBox.append(el('div', g.word ? 'rbwarn' : 'rbnote', g.note));
       if (g.body !== null) {
-        const pre = el('pre', 'rbline rmcode');
+        const pre = el('pre', file ? 'rbline' : 'rbline rmcode');
         pre.setAttribute('data-rm', 'body');
         pre.textContent = g.body; // already escaped by tower; never HTML
-        v.gateBox.append(el('div', 'rbnote', 'the exact step' + (g.sha8 ? ' · sha256 ' + g.sha8 : '')), pre);
+        v.gateBox.append(el('div', 'rbnote', (file ? 'the exact command' : 'the exact step') + (g.sha8 ? ' · sha256 ' + g.sha8 : '')), pre);
       } else v.gateBox.append(el('div', 'rbwarn', 'the runner sent no step text: check it on the laptop before you run it'));
       let input = null;
       if (g.word) {
@@ -650,7 +685,7 @@
         const btn = el('button', 'tbtn' + (b.primary ? ' tprimary' : ''), b.label);
         btn.setAttribute('data-rm', 'decide-' + b.decision);
         btn.addEventListener('click', async () => {
-          if (b.decision === 'quit' && !confirm('Quit this runner here? The steps left stay open for the laptop.')) return;
+          if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : 'Quit? The file does not start; a later start needs Face ID again.')) return;
           let body;
           try { body = decisionBody(v.elevation, v.gate, b.decision, input && input.value); } catch (e) { msg.textContent = e.message; return; }
           row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
@@ -660,10 +695,7 @@
             msg.textContent = '✓ ' + b.label.toLowerCase() + ' sent';
           } catch (e) {
             msg.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
-            if (v.m.file && e.data && e.data.refused) {
-              msg.textContent = fileWords(e.data.refused);
-              if (e.data.refused === 'look-first') row.querySelectorAll('button').forEach((x) => { if (x.dataset.rm !== 'decide-quit') x.remove(); });
-            }
+            if (v.m.file && e.data && e.data.refused) msg.textContent = fileWords(e.data.refused);
             row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
           }
         });
@@ -718,7 +750,7 @@
     }
 
     async function end(v) {
-      if (!confirm('End runner mode? The tmux window stays; the laptop can resume.')) return;
+      if (!confirm(v.m.file ? 'End this approval? A new start needs Face ID again.' : 'End runner mode? The tmux window stays; the laptop can resume.')) return;
       v.endBtn.disabled = true;
       try {
         await api('POST', '/api/rc/tower/runner/end', { elevation: v.elevation });
@@ -743,17 +775,18 @@
         if (deps.loadTower) deps.loadTower();
         return;
       }
-      const why = v.m.file && (String(reason || '').match(/^ended \((.+)\)$/) || [])[1];
-      v.gateBox.replaceChildren(el('div', 'rbnote', why && why !== 'complete' && own(FILE_WORDS, why) ? FILE_WORDS[why] : 'Runner mode is over' + (reason ? ': ' + reason : '') + '.'));
+      const end = v.m.file && (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
+      const words = end && own(END_WORDS, end) ? END_WORDS[end] : '';
+      v.gateBox.replaceChildren(el('div', 'rbnote', words || 'Runner mode is over' + (reason ? ': ' + reason : '') + '.'));
       v.endBtn.hidden = true;
-      if (!v.back.isConnected) toast('Runner mode', 'over' + (reason ? ': ' + reason : ''));
+      if (!v.back.isConnected) toast('Runner mode', words || 'over' + (reason ? ': ' + reason : ''));
       if (deps.loadTower) deps.loadTower();
     }
 
     return { open, active: () => (live ? { askId: live.askId, elevation: live.elevation } : null) };
   }
 
-  const api = { FILE_WORDS, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
+  const api = { FILE_WORDS, END_WORDS, hiddenParts, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRunner = api;
 })(typeof window !== 'undefined' ? window : globalThis);

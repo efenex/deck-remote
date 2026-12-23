@@ -77,8 +77,8 @@ type runnerFileBlock struct {
 		OK   bool   `json:"ok"`
 		Code string `json:"code"`
 	} `json:"policy"`
-	NeedsArm  bool `json:"needs_arm"`
-	LookFirst bool `json:"look_first"`
+	NeedsArm  *bool `json:"needs_arm"` // nil: not said, and that blocks
+	LookFirst *bool `json:"look_first"`
 }
 
 type runnerFile struct {
@@ -127,6 +127,8 @@ func (f *runnerFile) missing() []string {
 	need("reader's report", s.About.Report.Path != "" && runSHARe.MatchString(s.About.Report.SHA256))
 	text("the way back", s.About.Undo)
 	need("second run", s.Rerun == "no" || s.Rerun == "safe" || s.Rerun == "checkpoints")
+	need("last start", f.blk.LookFirst != nil)
+	need("Vault login", f.blk.NeedsArm != nil)
 	need("interpreter", s.Interpreter == "python3" || s.Interpreter == "bash")
 	need("arguments", s.Args != nil)
 	need("checksum", runSHARe.MatchString(s.SHA256))
@@ -134,7 +136,7 @@ func (f *runnerFile) missing() []string {
 	files := len(s.Files) > 0 && len(s.Files) <= runnerFileMaxFiles
 	seen := map[string]bool{}
 	for _, x := range s.Files {
-		files = files && runnerNameRe.MatchString(x.Name) && !seen[x.Name] && runSHARe.MatchString(x.SHA256) && x.Size > 0 && x.Size <= runnerFileMaxSize
+		files = files && runnerNameRe.MatchString(x.Name) && !seen[x.Name] && runSHARe.MatchString(x.SHA256) && x.Size >= 0 && x.Size <= runnerFileMaxSize
 		seen[x.Name] = true
 	}
 	need("files", files)
@@ -184,7 +186,7 @@ func (f *runnerFile) refusal() *runnerRefusal {
 		}
 		return no(code, "the files on disk are not the signed ones: "+oneLineGo(code, 80))
 	}
-	if f.blk.LookFirst {
+	if f.blk.LookFirst != nil && *f.blk.LookFirst {
 		return no("look-first", "the last start did not end well and a second run is not known to be safe: look first")
 	}
 	if m := f.missing(); len(m) > 0 {
@@ -193,10 +195,20 @@ func (f *runnerFile) refusal() *runnerRefusal {
 	if f.src.Host != f.blk.Here {
 		return no("runner-files-host", "the ask is for another machine")
 	}
-	if f.blk.NeedsArm != (f.blk.Mode == "vault") || f.blk.Line != f.line() || f.src.SHA256 != f.listSum() {
+	if *f.blk.NeedsArm != (f.blk.Mode == "vault") || f.blk.Line != f.line() || f.src.SHA256 != f.listSum() {
 		return no("runner-file-contradiction", "verify contradicts itself about the command, the checksum or the Vault login")
 	}
 	return nil
+}
+
+// modeMoved is the refusal when the setting is no longer the approval the sheet showed. It comes
+// before the arm checks: those would talk about a Vault login the operator never saw.
+func (f *runnerFile) modeMoved(shown string) *runnerRefusal {
+	if f == nil || f.refusal() != nil || shown == "" || shown == f.blk.Mode {
+		return nil
+	}
+	return &runnerRefusal{http.StatusConflict, "the setting for runner files changed since the sheet loaded: look again",
+		map[string]any{"refused": "runner-files-mode-changed", "stale": true}}
 }
 
 func (f *runnerFile) listed(name string) *runnerListed {

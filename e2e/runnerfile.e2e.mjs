@@ -33,7 +33,7 @@ function verify() {
       source: { kind: 'file', v: 1, host: 'testbox', path: '/home/op/runs/greet.py', sha256: LIST, interpreter: 'python3', args: ['--check'],
         files: Object.entries(FILES).map(([name, t]) => ({ name, sha256: sum(t), size: Buffer.byteLength(t) })), rerun: 'no',
         about: { goal: 'Print one greeting and stop.', eta: 'about 5 seconds', asks: 'nothing', reader: 'session b', report: { path: '/r/greet.md', sha256: 'd'.repeat(64) }, undo: 'Nothing to undo: it only prints.' } },
-      kind: 'file', line: LINE, here: 'testbox', mode: 'faceid', policy: { ok: true }, file: 'ok', look_first: false, needs_arm: false, elevation: { state: 'none' },
+      kind: 'file', line: LINE, here: 'testbox', mode: 'faceid', policy: { ok: true }, file: 'ok', look_first: false, needs_arm: false, phone_steps: [0], laptop_steps: [], elevation: { state: 'none' },
     },
   };
 }
@@ -62,6 +62,9 @@ if a[0] == "verify":
 elif a[:2] == ["runner", "show"]:
     print(json.dumps({"b64": base64.b64encode(open(os.path.join(root, "disk", arg("--name")), "rb").read()).decode()}))
 elif a[:2] == ["runner", "start"]:
+    v = json.load(open(os.path.join(root, "verify.json")))
+    v["runner"]["elevation"] = {"state": "elevated", "id": "ask1:elev:50b7656d:x.1", "device": arg("--device"), "exp": 4102444800, "mode": arg("--expect-mode")}
+    json.dump(v, open(os.path.join(root, "verify.json"), "w"))
     print(json.dumps({"id": "ask1:elev:50b7656d:x.1", "tmux": "t", "exp": 4102444800, "idle_exp": 4102444800}))
 elif a[:2] == ["runner", "gate"] and "--pending" in a:
     print(open(os.path.join(root, "gate.json")).read())
@@ -155,6 +158,10 @@ else:
     await pre.scrollIntoViewIfNeeded();
     await shot('3-text');
     fs.writeFileSync(path.join(disk, 'helper.py'), 'NAME = "other"\n');
+    await page.route('**/runner/text?*', (r) => r.fulfill({ json: { name: 'greet.py', sha256: sum(FILES['greet.py']), size: 1, text: 'other' } }));
+    await sheet.locator('[data-rm="text-1"]').click();
+    await sheet.locator('[data-rm="file-1"]', { hasText: 'the answer is about another file' }).waitFor();
+    await page.unroute('**/runner/text?*');
     await sheet.locator('[data-rm="text-1"]').click();
     await sheet.locator('[data-rm="file-1"]', { hasText: 'changed after it was signed' }).waitFor();
     assert.ok(await sheet.locator('[data-rm="file-1"] pre').isHidden());
@@ -172,10 +179,12 @@ else:
 
   await t.test('refusals: words, and no way to run', async () => {
     const cases = [['4-missing', (r) => { delete r.source.about.undo; }, /Missing: the way back/], ['5-off', (r) => { r.policy = { ok: false, code: 'runner-files-off' }; r.mode = 'off'; }, /switched off/],
-      ['', (r) => { r.policy = { ok: false, code: 'runner-files-host' }; }, /another machine/], ['', (r) => { r.file = 'runner-file-changed'; }, /changed after it was signed/], ['6-look-first', (r) => { r.look_first = true; }, /Look first/]];
+      ['', (r) => { r.policy = { ok: false, code: 'runner-files-host' }; }, /another machine/], ['', (r) => { r.file = 'runner-file-changed'; }, /changed after it was signed/], ['6-look-first', (r) => { r.look_first = true; }, /Look first/],
+      ['', (r, v) => { delete v.runner; v.seq.sig = 'expired'; }, /signature is not valid/]];
     for (const [name, patch, want] of cases) {
       setVerify(patch);
-      await open();
+      await page.click('#tabTower');
+      await page.getByRole('button', { name: 'Runner mode…' }).click();
       await page.waitForFunction(() => document.querySelector('[data-rm="note"]').textContent);
       assert.match(await note.textContent(), want);
       assert.strictEqual(await start.count(), 0);
@@ -184,13 +193,24 @@ else:
     }
   });
 
-  await t.test('a refusal after Face ID takes the button away', async () => {
+  await t.test('a refusal when Face ID is asked for takes the button away', async () => {
     setVerify();
     await open();
     setVerify((r) => { r.look_first = true; });
     await start.click();
     await sheet.locator('[data-rm="note"]', { hasText: 'Look first' }).waitFor();
     assert.strictEqual(await start.count(), 0);
+    await cancel();
+  });
+
+  await t.test('the setting changes between Face ID and the start', async () => {
+    setVerify();
+    await open();
+    await page.route('**/runner/start', async (r) => { setVerify((x) => { x.mode = 'vault'; x.needs_arm = true; }); await r.continue(); });
+    await start.click();
+    await sheet.locator('[data-rm="note"]', { hasText: 'The setting for runner files changed after you opened this' }).waitFor();
+    assert.strictEqual(await start.count(), 0);
+    await page.unroute('**/runner/start');
     await cancel();
   });
 

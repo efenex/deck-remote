@@ -275,6 +275,9 @@ func (s *server) handleRunnerChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rb, bad := runnerOK(v, req.Rev, dt)
+	if f, _ := v.runnerFile(); bad != nil && f.modeMoved(req.Mode) != nil {
+		bad = f.modeMoved(req.Mode)
+	}
 	if rb != nil {
 		entry["sha8"] = rb.Source.SHA256[:min(8, len(rb.Source.SHA256))]
 	}
@@ -285,6 +288,10 @@ func (s *server) handleRunnerChallenge(w http.ResponseWriter, r *http.Request) {
 	mode := ""
 	if f, _ := v.runnerFile(); f != nil {
 		mode = f.blk.Mode
+		if bad := f.modeMoved(req.Mode); bad != nil {
+			refuse(bad.code, bad.reason, bad.extra)
+			return
+		}
 		if req.Source != f.src.SHA256 || req.Mode != mode {
 			refuse(http.StatusConflict, "this phone did not show this file as it is signed now: reload the app", map[string]any{"refused": "runner-file-not-shown", "stale": true})
 			return
@@ -311,6 +318,7 @@ type runnerStartReq struct {
 	Ask       string          `json:"ask"`
 	Rev       string          `json:"rev"`
 	Assertion json.RawMessage `json:"assertion"`
+	Mode      string          `json:"mode"` // runner files: as in the challenge, only to say it well; the challenge binds it
 }
 
 // POST /api/rc/tower/runner/start — see the file comment. Gated by authAct.
@@ -345,6 +353,9 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rb, bad := runnerOK(v, req.Rev, dt)
+	if f, _ := v.runnerFile(); bad != nil && f.modeMoved(req.Mode) != nil {
+		bad = f.modeMoved(req.Mode)
+	}
 	if rb != nil {
 		entry["sha8"] = rb.Source.SHA256[:min(8, len(rb.Source.SHA256))]
 	}
@@ -359,6 +370,7 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return ""
 	}
+	moved := map[string]any{"assertion": "refused"}
 	var modeArg []string // runner files: the approval the sheet showed, for tower to compare with its setting
 	recheck := func(ch runChallenge) (int, string) {
 		if ch.runnerSHA != rb.Source.SHA256 {
@@ -366,7 +378,8 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		}
 		if f, _ := v.runnerFile(); f != nil {
 			if ch.runnerMode != f.blk.Mode {
-				return http.StatusConflict, "the setting for runner files changed since the challenge: try again"
+				moved = map[string]any{"assertion": "refused", "refused": "runner-files-mode-changed", "stale": true}
+				return http.StatusConflict, "the setting for runner files changed since the challenge: look again"
 			}
 			modeArg = []string{"--expect-mode", ch.runnerMode}
 		}
@@ -375,7 +388,7 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 	rcpt, code, why := s.spendAssertion(r, dt, req.Assertion, aEntry, bind, recheck)
 	if why != "" {
 		entry["outcome"] = "assertion-refused"
-		refuse(code, why, map[string]any{"assertion": "refused"})
+		refuse(code, why, moved)
 		return
 	}
 	entry["cred"], entry["challenge"] = rcpt.Cred, rcpt.Challenge
