@@ -129,35 +129,76 @@ func TestTowerChoiceRefusesClosedAndChanged(t *testing.T) {
 	}
 }
 
+// Buttons come back only for agent-deck's own safe outcomes (notSentDeliveries, and a
+// menu_open refused before typing) and for a refusal that names no delivery at all.
 func TestTowerChoiceFailureReturnsOnlyWhenNothingLanded(t *testing.T) {
 	for _, c := range []struct {
-		delivery, state string
-		retry           int
+		delivery, msg, state string
+		retry                int
 	}{
-		{"send_failed", "failed", 202},
-		{"composer_blocked", "failed", 202},
-		{"", "failed", 202}, // agent-deck refused it: no such session
-		{"socket_write_failed", "unknown", 409},
-		{"a_state_of_tomorrow", "unknown", 409},
-		{"typed_not_submitted", "unknown", 409},
-		{"no_evidence", "unknown", 409},
+		{"target_busy", "another send held it", "failed", 202},
+		{"composer_blocked", "composer is occupied", "failed", 202},
+		{"acceptance_refused", "unresolved submission", "failed", 202},
+		{"menu_open", "input prompt unavailable; no keys typed", "failed", 202},
+		{"", "session 'tower' is not running", "failed", 202},
+		{"menu_open", "a permission dialog is open", "unknown", 409},
+		{"send_failed", "failed to send message", "unknown", 409},
+		{"line_too_long", "too long for one line", "unknown", 409},
+		{"typed_not_submitted", "typed", "unknown", 409},
+		{"no_evidence", "dropped", "unknown", 409},
+		{"pane_gone", "pane gone", "unknown", 409},
+		{"socket_write_failed", "do not resend", "unknown", 409},
+		{"deferred_target_busy", "never reported for a send", "unknown", 409},
+		{"a_state_of_tomorrow", "?", "unknown", 409},
 	} {
-		e := newChoiceEnv(t, `{"success":false,"delivery":"`+c.delivery+`","error":"boom"}`, 1)
-		t.Log(c.delivery)
-		if code, out := e.do(tapTwo); code != 202 {
-			t.Fatalf("%s: %d %v", c.delivery, code, out)
+		t.Run(c.delivery+"/"+c.state, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{"success": false, "delivery": c.delivery, "error": c.msg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := newChoiceEnv(t, strings.ReplaceAll(string(payload), `\u0027`, "'"), 1)
+			if code, out := e.do(tapTwo); code != 202 {
+				t.Fatalf("tap: %d %v", code, out)
+			}
+			ev := e.result(t)
+			if ev["error"] == nil || ev["choice"].(map[string]any)["state"] != c.state {
+				t.Fatalf("event %v", ev)
+			}
+			e.forgetDup()
+			if code, out := e.do(`{"ask":"sync","text":"git sync one","choice_rev":"r1"}`); code != c.retry {
+				t.Fatalf("other answer: %d %v", code, out)
+			}
+			if c.retry == 202 {
+				e.result(t)
+			}
+		})
+	}
+}
+
+// L1: tower can tell that the ask was reworded while the tap waited for it.
+func TestTowerChoiceMessageNamesTheRevision(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	stdin := e.log + ".stdin"
+	script := "#!/bin/sh\ncat >>" + stdin + "\necho >>" + stdin + "\necho '{\"success\":true}'\n"
+	if err := os.WriteFile(e.s.cfg.bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{tapTwo, `{"ask":"sync","text":"a typed one"}`} {
+		if code, out := e.do(body); code != 202 {
+			t.Fatalf("%s: %d %v", body, code, out)
 		}
-		ev := e.result(t)
-		if ev["error"] == nil || ev["choice"].(map[string]any)["state"] != c.state {
-			t.Fatalf("%s: event %v", c.delivery, ev)
-		}
-		e.forgetDup()
-		if code, out := e.do(tapTwo); code != c.retry {
-			t.Fatalf("%s retry: %d %v", c.delivery, code, out)
-		}
-		if c.retry == 202 {
-			e.result(t)
-		}
+		e.result(t)
+	}
+	b, err := os.ReadFile(stdin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := strings.Split(strings.TrimSpace(string(b)), "[deck-remote reply] ")[1:]
+	if len(msgs) != 2 || !strings.Contains(msgs[0], "; ask revision r1; journal it") {
+		t.Fatalf("tap lacks the revision: %q", msgs)
+	}
+	if strings.Contains(msgs[1], "revision") {
+		t.Fatalf("a typed reply was not drawn from a revision: %q", msgs[1])
 	}
 }
 

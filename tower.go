@@ -308,8 +308,13 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	}
 	device, _ := s.towerActionOK(r)
 	askText, _ := ask["text"].(string)
+	drawnFrom := ""
+	if rev != "" {
+		// the tap can wait minutes for a busy tower: tower compares this with the ask as it is then
+		drawnFrom = "; ask revision " + rev
+	}
 	msg := "[deck-remote reply] ask " + req.Ask + " (" + oneLineGo(askText, 80) + "): " + req.Text + "\n" +
-		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + "; journal it --to answered and fan out)"
+		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	target := s.cfg.towerSession
 	s.towerLog(map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)})

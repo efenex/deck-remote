@@ -43,6 +43,8 @@
       tap(id, rev, choice, now) {
         const r = sends.get(id);
         if (r && (r.phase === 'sending' || (r.rev === rev && r.phase !== 'failed'))) return 'ignore';
+        // the confirm step makes a button grow: a tap right after it may land where it did not aim
+        if (armed && armed.id === id && armed.reply !== choice.reply && now - armed.at < ARM_MIN_MS) return 'ignore';
         if (choice.confirm) {
           const same = armed && armed.id === id && armed.rev === rev && armed.reply === choice.reply;
           if (same && now - armed.at < ARM_MIN_MS) { armed.at = now; return 'ignore'; } // a triple tap neither
@@ -131,8 +133,11 @@
       data.choices.forEach((c, i) => {
         const b = buttons[i];
         b.disabled = v.locked;
-        b.textContent = !v.locked && store.armed(id, data.rev, c.reply, now) ? 'Tap again to confirm: ' + c.label : c.label;
-        if (c.advice) { const tag = node('span', 'tchoice-tag'); tag.textContent = 'tower\u2019s advice'; b.append(tag); }
+        const confirming = !v.locked && store.armed(id, data.rev, c.reply, now);
+        b.textContent = confirming ? 'Tap again to confirm: ' + c.label : c.label;
+        const tag = (text) => { const n = node('span', 'tchoice-tag'); n.textContent = text; b.append(n); };
+        if (confirming && c.reply !== c.label) tag('sends: ' + c.reply);
+        if (c.advice) tag('tower\u2019s advice');
       });
       status.textContent = v.text;
       status.className = 'tchoice-status' + (v.kind ? ' ' + v.kind : '');

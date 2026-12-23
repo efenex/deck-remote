@@ -54,6 +54,21 @@ test('confirm needs a second tap, and a double tap is not one', () => {
   assert.strictEqual(other.tap('sync', 'r2', DEL, 2000), 'arm', 'a changed ask does not inherit the first tap');
 });
 
+test('the confirm step shows the exact reply when the label says something else', () => {
+  const store = C.createStore(), sent = [];
+  const ask = { choices_rev: 'r1', choices: [{ reply: 'yes, delete all', label: 'No, keep it', confirm: true },
+    { reply: 'drop it', confirm: true }, { reply: 'b' }] };
+  const box = C.box(stubDoc(), 'sync', ask, store, (id, rev, c) => sent.push(c.reply), () => box.paint());
+  const [a, plain, b] = box.children;
+  assert.strictEqual(a.textContent, 'No, keep it', 'nothing extra before the first tap');
+  click(a);
+  assert.strictEqual(a.textContent, 'Tap again to confirm: No, keep itsends: yes, delete all');
+  click(b);
+  assert.deepStrictEqual(sent, [], 'a tap right after arming is a slip, whatever it lands on');
+  click(plain);
+  assert.strictEqual(plain.textContent, 'drop it', 'still within the slip window');
+});
+
 test('a failed send gives the buttons back; an unconfirmed delivery does not', () => {
   const s = C.createStore();
   s.tap('sync', 'r1', TWO, 0);
