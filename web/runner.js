@@ -23,6 +23,96 @@
   const sha8 = (s) => String(s || '').slice(0, 8);
   const isoMin = (sec) => (typeof sec === 'number' && isFinite(sec) ? new Date(sec * 1000).toISOString().slice(11, 16) + 'Z' : '');
 
+  // --- runner files (kind "file": one signed file plus the files listed with it) ---
+  // Ordinary words for what tower or deck-remote refuses. Used for runner files only: the older
+  // runners keep their texts. An unknown code is shown as it is.
+  const FILE_WORDS = {
+    'runner-files-off': 'Runner files are switched off on this machine.',
+    'runner-files-mode-changed': 'The setting for runner files changed after you opened this. Close it, open it again and look at the approval.',
+    'setting-changed': 'The setting for runner files changed, so your approval no longer counts. Open the ask again and approve it again.',
+    'runner-files-host': 'This file is for another machine.',
+    'runner-files-report': 'The report of the session that read this file is gone, changed, or does not say ok for exactly these files. Tower has to have it read again and make a new ask.',
+    'runner-files-no-copy': 'This machine cannot make the read-only copy, so nothing runs.',
+    'runner-file-changed': 'A file changed after it was signed. Nothing runs; tower has to make a new ask.',
+    'runner-file-missing': 'A signed file is gone or cannot be read. Nothing runs.',
+    'runner-file-linked': 'The file or its folder is now a link to another place. Nothing runs.',
+    'runner-file-irregular': 'One of the signed names is not an ordinary file. Nothing runs.',
+    'runner-file-too-big': 'A file is larger than 5 MB. Nothing runs.',
+    'no-such-file': 'This file is not in the signed list.',
+    'runner-file-not-text': 'The file matches its checksum, but it is not text. Look at it on the laptop.',
+    'runner-file-not-shown': 'This page shows an older version. Close it, reload the app and look again.',
+    'runner-file-contradiction': 'The answer from tower contradicts itself. Nothing runs.',
+    'runner-kind': 'This phone does not know this kind of runner. Use the laptop.',
+    'look-first': 'The last start did not end well, and nobody confirmed that a second run is safe. Look first: tower finds out what happened and makes a new ask.',
+    complete: 'This file has already run to the end.',
+    'seq-busy': 'This file is running now.',
+    'already-elevated': 'This file is already open on another device. End it there first.',
+    'seq-rev-changed': 'The ask was signed again after you opened it. Close it and look again.',
+    'not-open': 'This ask is no longer open.',
+    expired: 'The time for this approval is over. Open the ask again and approve it again.',
+  };
+  function fileWords(code) {
+    const c = String(code || '');
+    if (Object.prototype.hasOwnProperty.call(FILE_WORDS, c)) return FILE_WORDS[c];
+    if (/^sig-/.test(c)) return 'The signature is not valid (' + c.slice(4) + '). Tower has to sign it again.';
+    return 'Tower refused this (' + (c || 'no reason given') + '). Ask tower what it means.';
+  }
+  const RERUN_WORDS = {
+    no: 'not known to be safe: after a failure you look first',
+    safe: 'safe: it may run again after a failure',
+    checkpoints: 'safe: it goes on after the last finished part',
+  };
+  const MODE_WORDS = { faceid: 'Face ID', vault: 'Face ID and a Vault login' };
+  const HEX64 = /^[0-9a-f]{64}$/;
+  const NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$/;
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  // sourceKind(rn) -> 'old' (a source of exactly path and sha256) | 'file' | 'unknown'
+  function sourceKind(rn) {
+    const src = rn.source;
+    if (!own(src, 'kind') && !rn.kind) return Object.keys(src).every((k) => k === 'path' || k === 'sha256') ? 'old' : 'unknown';
+    return rn.kind === 'file' && src.kind === 'file' && src.v === 1 ? 'file' : 'unknown';
+  }
+
+  function sizeText(n) { return n < 1024 ? n + ' bytes' : (n / 1024).toFixed(1) + ' KB (' + n + ' bytes)'; }
+
+  // fileModel(rn) -> everything the sheet of a runner file shows, from verify's runner block only,
+  // plus `missing`: the names of what verify did not give. One missing name blocks Run.
+  function fileModel(rn) {
+    const src = rn.source;
+    const obj = (o) => (o && typeof o === 'object' ? o : {});
+    const about = obj(src.about);
+    const report = obj(about.report);
+    const policy = obj(rn.policy);
+    const missing = [];
+    const text = (name, v) => { if (typeof v === 'string' && v.trim()) return v; missing.push(name); return ''; };
+    const word = (name, v, words) => { if (typeof v === 'string' && own(words, v)) return words[v]; missing.push(name); return ''; };
+    const f = {
+      command: text('command', rn.line), host: text('machine', src.host),
+      goal: text('goal', about.goal), eta: text('how long', about.eta), asks: text('what it asks', about.asks),
+      reader: text('who read it', about.reader), report: text("reader's report", HEX64.test(report.sha256) ? report.path : ''), undo: text('the way back', about.undo),
+      rerun: word('second run', src.rerun, RERUN_WORDS), approval: word('Face ID or Vault', rn.mode, MODE_WORDS), mode: rn.mode,
+      path: text('path', src.path), sha256: HEX64.test(src.sha256) ? src.sha256 : '', files: [], missing,
+    };
+    if (!f.sha256) missing.push('checksum');
+    if (src.interpreter !== 'python3' && src.interpreter !== 'bash') missing.push('interpreter');
+    if (!Array.isArray(src.args)) missing.push('arguments');
+    const files = Array.isArray(src.files) ? src.files : [];
+    const good = (x) => x && typeof x === 'object' && NAME.test(x.name) && HEX64.test(x.sha256) && Number.isSafeInteger(x.size) && x.size > 0;
+    if (!files.length || !files.every(good) || new Set(files.map((x) => x.name)).size !== files.length) missing.push('files');
+    else {
+      f.files = files.map((x) => ({ name: x.name, sha256: x.sha256, size: sizeText(x.size) }));
+      if (f.path && !f.path.endsWith('/' + files[0].name)) missing.push('path');
+    }
+    f.refused = policy.ok !== true ? String(policy.code || 'runner-files-policy') : rn.file !== 'ok' ? String(rn.file || 'runner-file-changed')
+      : rn.look_first !== false ? 'look-first' : '';
+    if (!f.refused && !missing.length) {
+      if (src.host !== rn.here) f.refused = 'runner-files-host';
+      else if (rn.needs_arm !== (rn.mode === 'vault')) f.refused = 'runner-file-contradiction';
+    }
+    return f;
+  }
+
   // sheetModel(top, askId[, caps {prog}]) -> the runner sheet's model from one run/verify response (caps.prog false:
   // an arm-needing runner is not startable on this phone):
   // { ok, why, title, source: {path, sha8}, rev, steps: [{index, title, class, where}], preludeLines,
@@ -55,6 +145,15 @@
       prelude: typeof rn.prelude === 'string' ? rn.prelude : null, cd: typeof rn.cd === 'string' ? rn.cd : null,
       needsArm: !!rn.needs_arm, armState, offerArm: false, startable: false, resume: mine, elevation: el,
     };
+    const kind = sourceKind(rn);
+    if (kind === 'unknown') { out.why = fileWords('runner-kind'); return out; }
+    if (kind === 'file') {
+      const f = out.file = fileModel(rn);
+      if (mine) return out;
+      if (seq.sig !== 'ok') { out.why = fileWords('sig-' + (seq.sig || 'missing')); return out; }
+      if (f.refused) { out.why = fileWords(f.refused); return out; }
+      if (f.missing.length) { out.why = 'You cannot run this: tower did not say everything. Missing: ' + f.missing.join(', ') + '.'; return out; }
+    }
     if (rn.file && rn.file !== 'ok') { out.why = 'The runner file no longer matches its signed sha256 (' + rn.file + '): re-sign it on the laptop.'; return out; }
     if (seq.sig !== 'ok') { out.why = 'The sequence signature is ' + (seq.sig || 'missing') + ': re-sign it on the laptop.'; return out; }
     if (!/^[0-9a-f]{16}$/.test(out.rev)) { out.why = 'verify reports no revision for this runner'; return out; }
@@ -68,9 +167,10 @@
     }
     if (out.needsArm && armState !== 'armed') {
       out.offerArm = true;
-      out.why = 'This runner needs a Vault-signed arm of its revision first (arm-' + armState + ').';
+      out.why = out.file ? 'First a Vault login: it approves exactly this version of the file, for 4 hours.' : 'This runner needs a Vault-signed arm of its revision first (arm-' + armState + ').';
       return out;
     }
+    if (out.file && (seq.complete === true || seq.state === 'complete' || seq.pointer === null)) { out.why = fileWords('complete'); return out; }
     if (seq.state === 'complete' || seq.pointer === null) { out.why = 'Every step has run: nothing left for runner mode.'; return out; }
     out.startable = true;
     return out;
@@ -108,10 +208,15 @@
         v.note = 'Laptop step: do it at the laptop, or Skip.';
         v.buttons = [b('skip', 'Skip'), b('quit', 'Quit')];
         break;
+      case 'look-first': // a runner file that did not end well and is not known to be safe to run again: no Retry
+        v.note = fileWords('look-first');
+        v.buttons = [b('quit', 'Quit')];
+        break;
       default:
         v.note = 'Unknown gate kind ' + g.kind + ': answer it at the laptop, or Quit.';
         v.buttons = [b('quit', 'Quit')];
     }
+    if (Array.isArray(g.decisions)) v.buttons = v.buttons.filter((x) => g.decisions.includes(x.decision));
     return v;
   }
 
@@ -226,9 +331,9 @@
     }
     function wakeOff(v) { try { if (v.wake) v.wake.release(); } catch (_) { /* gone */ } v.wake = null; }
 
-    async function faceID(askId, rev) {
+    async function faceID(askId, rev, file) {
       if (!(window.PublicKeyCredential && navigator.credentials)) throw new Error('no passkeys here (needs the https tailnet URL)');
-      const ch = await api('POST', '/api/rc/tower/runner/challenge', { ask: askId, rev });
+      const ch = await api('POST', '/api/rc/tower/runner/challenge', Object.assign({ ask: askId, rev }, file ? { source_sha256: file.sha256, mode: file.mode } : {}));
       const cred = await navigator.credentials.get({ publicKey: R.requestOptions(ch.options) });
       if (!cred) throw new Error('Face ID cancelled');
       return R.credentialJSON(cred);
@@ -261,6 +366,76 @@
         localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(keep.map((k) => [k, seen[k]]))));
       } catch (_) { /* a convenience */ }
       return det;
+    }
+
+    // draw: text as text nodes, invisible characters as ⟨U+XXXX⟩, line breaks kept. Never HTML.
+    function draw(box, text) {
+      String(text).split('\n').forEach((ln, i) => {
+        if (i) box.append(document.createTextNode('\n'));
+        R.visibleParts(ln).forEach((p) => box.append(p.esc ? el('span', 'rbesc', p.s) : document.createTextNode(p.s)));
+      });
+    }
+
+    // fileFacts: the sheet of a runner file. Only what verify gave; a missing part says so.
+    function fileFacts(askId, m, facts) {
+      const f = m.file;
+      const row = (k, v) => {
+        const d = el('div', 'rbfact');
+        d.setAttribute('data-rm', 'fact-' + k);
+        const val = el('span', 'rbv');
+        if (v) draw(val, v); else val.append(el('span', 'rbwarn', 'missing'));
+        d.append(el('span', 'rbk', k), val);
+        facts.append(d);
+      };
+      const cmd = el('pre', 'rbline');
+      cmd.setAttribute('data-rm', 'command');
+      draw(cmd, f.command || 'missing');
+      facts.append(cmd);
+      row('machine', f.host);
+      row('goal', f.goal);
+      row('takes', f.eta);
+      row('asks you', f.asks);
+      row('read by', f.reader);
+      row('report', f.report);
+      row('run again', f.rerun);
+      row('way back', f.undo);
+      row('approval', f.approval || (f.mode === 'off' ? 'switched off' : ''));
+      facts.append(el('div', 'rbnote', 'This runs a file. The goal and the way back are the author\'s words. The script runs from a read-only copy with only the signed files below; it does not see the other files in its own folder.'));
+      row('path', f.path);
+      f.files.forEach((x, i) => {
+        const box = el('div', 'rmfile');
+        box.setAttribute('data-rm', 'file-' + i);
+        const head = el('div', 'rmfilehead');
+        const what = el('div', 'rmfilewhat');
+        what.append(el('div', 'rmfilename', x.name), el('div', 'rbk', (i ? 'comes with it' : 'the file that starts') + ' · ' + x.size), el('div', 'rmsha', 'sha256 ' + x.sha256));
+        const show = el('button', 'tbtn', 'Show text');
+        show.setAttribute('data-rm', 'text-' + i);
+        head.append(what, show);
+        const pre = el('pre', 'rbline rmcode');
+        pre.hidden = true;
+        const msg = el('div', 'rbwarn');
+        box.append(head, msg, pre);
+        show.addEventListener('click', async () => {
+          if (!pre.hidden) { pre.hidden = true; show.textContent = 'Show text'; return; }
+          show.disabled = true;
+          msg.textContent = '';
+          pre.replaceChildren();
+          try {
+            const q = '?ask=' + encodeURIComponent(askId) + '&rev=' + encodeURIComponent(m.rev) + '&name=' + encodeURIComponent(x.name);
+            const res = await api('GET', '/api/rc/tower/runner/text' + q);
+            if (res.name !== x.name || res.sha256 !== x.sha256 || typeof res.text !== 'string') throw new Error('the answer is about another file');
+            draw(pre, res.text);
+            pre.hidden = false;
+            show.textContent = 'Hide text';
+          } catch (e) {
+            msg.textContent = e.data && e.data.refused ? fileWords(e.data.refused) : 'No text: ' + (e.message || e);
+          }
+          show.disabled = false;
+        });
+        facts.append(box);
+      });
+      if (!f.files.length) row('files', '');
+      row('list sha256', f.sha256);
     }
 
     function offerArm(askId, note, btns, close) {
@@ -314,6 +489,11 @@
       } catch (e) { facts.textContent = 'check failed: ' + (e.message || e); return; }
       facts.textContent = '';
       if (!m.ok) { note.textContent = m.why; return; }
+      if (m.file) {
+        sh.querySelector('.rbtitle').textContent = m.title;
+        if (m.resume) { close(); enter(askId, m.elevation.id, m); return; }
+        fileFacts(askId, m, facts);
+      } else {
       fact(facts, 'runner', m.title);
       fact(facts, 'file', m.source.path + ' · sha256 ' + m.source.sha8);
       fact(facts, 'revision', m.rev + ' · ' + m.steps.length + ' steps');
@@ -322,6 +502,7 @@
       if (m.prelude !== null) facts.append(preludeBlock(askId, m));
       fact(facts, 'arm', m.needsArm ? (m.armState === 'armed' ? '✓ armed' : 'needs an arm (' + m.armState + ')') : 'not needed (ro/mut only)');
       sh.insertBefore(stepList(m), note);
+      }
       if (m.resume) { close(); enter(askId, m.elevation.id, m); return; }
       if (m.offerArm) {
         note.textContent = m.why;
@@ -329,7 +510,8 @@
         return;
       }
       if (!m.startable) { note.textContent = m.why; return; }
-      note.textContent = 'One Face ID starts runner mode for this revision (idle 15 min, at most 2 h). Each step still waits for your tap; laptop steps stay at the laptop.';
+      note.textContent = m.file ? 'Face ID opens this file for this phone. It starts only when you tap Run after that.'
+        : 'One Face ID starts runner mode for this revision (idle 15 min, at most 2 h). Each step still waits for your tap; laptop steps stay at the laptop.';
       const go = el('button', 'tbtn tprimary', 'Start with Face ID');
       go.setAttribute('data-rm', 'start');
       btns.append(go);
@@ -337,7 +519,7 @@
         go.disabled = true;
         go.textContent = '…';
         try {
-          const assertion = await faceID(askId, m.rev);
+          const assertion = await faceID(askId, m.rev, m.file);
           const res = await api('POST', '/api/rc/tower/runner/start', { ask: askId, rev: m.rev, assertion });
           close();
           m.elevation = { state: 'elevated', id: res.elevation, exp: res.exp, idle_exp: res.idle_exp };
@@ -347,6 +529,7 @@
           if (resume) { close(); enter(askId, resume, m); return; }
           note.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
           if (e.data && ARM_FIX(e.data.refused)) { go.remove(); offerArm(askId, note, btns, close); return; }
+          if (m.file && e.data && e.data.refused) { note.textContent = fileWords(e.data.refused); go.remove(); return; } // the same tap would get the same answer
           go.textContent = 'Start with Face ID';
           go.disabled = false;
         }
@@ -477,6 +660,10 @@
             msg.textContent = '✓ ' + b.label.toLowerCase() + ' sent';
           } catch (e) {
             msg.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
+            if (v.m.file && e.data && e.data.refused) {
+              msg.textContent = fileWords(e.data.refused);
+              if (e.data.refused === 'look-first') row.querySelectorAll('button').forEach((x) => { if (x.dataset.rm !== 'decide-quit') x.remove(); });
+            }
             row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
           }
         });
@@ -556,7 +743,8 @@
         if (deps.loadTower) deps.loadTower();
         return;
       }
-      v.gateBox.replaceChildren(el('div', 'rbnote', 'Runner mode is over' + (reason ? ': ' + reason : '') + '.'));
+      const why = v.m.file && (String(reason || '').match(/^ended \((.+)\)$/) || [])[1];
+      v.gateBox.replaceChildren(el('div', 'rbnote', why && why !== 'complete' && own(FILE_WORDS, why) ? FILE_WORDS[why] : 'Runner mode is over' + (reason ? ': ' + reason : '') + '.'));
       v.endBtn.hidden = true;
       if (!v.back.isConnected) toast('Runner mode', 'over' + (reason ? ': ' + reason : ''));
       if (deps.loadTower) deps.loadTower();
@@ -565,7 +753,7 @@
     return { open, active: () => (live ? { askId: live.askId, elevation: live.elevation } : null) };
   }
 
-  const api = { ARM_FIX, cleanComplete, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
+  const api = { FILE_WORDS, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRunner = api;
 })(typeof window !== 'undefined' ? window : globalThis);

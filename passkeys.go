@@ -113,6 +113,8 @@ type runChallenge struct {
 	// runner mode only: the revision and the runner file's sha256 the sheet showed
 	rev       string
 	runnerSHA string
+	// runner files only: faceid or vault, as the sheet showed it
+	runnerMode string
 }
 
 // needCaps are the caps the presenting token must still hold when the assertion arrives.
