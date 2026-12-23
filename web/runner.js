@@ -318,7 +318,9 @@
     const code = (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
     const end = m.file && code;
     // the end of an approval does not stop what runs; after these endings nothing can be running
-    const on = ['refused', 'setting-changed', 'quit', 'complete'].includes(code) ? '' : ' ' + goesOn(m);
+    const on = ['refused', 'setting-changed', 'quit', 'complete'].includes(code) ? ''
+      : end === 'no-loop' ? ' A script that was running may have stopped halfway.' // it dies with tower's loop (bwrap --die-with-parent)
+        : ' ' + goesOn(m);
     const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
     if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-[a-z0-9-]{1,30}$/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
     if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] + on };
