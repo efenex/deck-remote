@@ -134,6 +134,9 @@ func TestClosedByIsStoredAndPublished(t *testing.T) {
 	r := newPromptRig(t, "claude")
 	r.sweep()
 	r.show(claudeDialog)
+	if r.s.push.claimClosed(r.se.ID, r.cards()[0].PromptID, closedByPhone) != "" {
+		t.Fatal("an open card got a closer")
+	}
 	events := r.s.hub.subscribe()
 	defer r.s.hub.unsubscribe(events)
 	r.answered(attentionResponseResult{Responded: true, Cleared: true}, composer(t))

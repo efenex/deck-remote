@@ -210,6 +210,9 @@ func TestRetryNeverForClosedPrompt(t *testing.T) {
 			}
 			r.later(10 * time.Second)
 			r.want(1, mode)
+			if strings.HasPrefix(mode, "answered") && r.lost() != 1 {
+				t.Fatal("a closed prompt stays in the queue")
+			}
 			for range 6 {
 				r.later(10 * time.Minute)
 			}
@@ -261,6 +264,17 @@ func TestRetryClosesBetweenDevices(t *testing.T) {
 	r.later(10 * time.Second)
 	if a, b := r.apple.count("/a"), r.apple.count("/b"); a+b != 3 {
 		t.Fatalf("%d + %d sends, want 3: the second device's retry came after the answer", a, b)
+	}
+}
+
+// The same for the first round: one device is slow, and the prompt is answered meanwhile.
+func TestFirstRoundStopsWhenAnswered(t *testing.T) {
+	r := newRetryRig(t, 201)
+	r.s.push.addSub(testSub(t, r.apple.URL+"/b"))
+	r.apple.hook = func(string) { r.s.push.resolve(r.se.ID, 1, map[string]bool{r.cards()[0].PromptID: true}, nil) }
+	r.show(claudeDialog)
+	if a, b := r.apple.count("/a"), r.apple.count("/b"); a+b != 1 {
+		t.Fatalf("%d + %d sends, want 1", a, b)
 	}
 }
 

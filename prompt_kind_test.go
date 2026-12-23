@@ -54,6 +54,16 @@ func TestClaudePromptKind(t *testing.T) {
 	}
 }
 
+// Without both edges of the dialog the rows above it can be anything.
+func TestPromptKindNeedsWholeDialog(t *testing.T) {
+	pane := claudeBox("Bash command", "Clean up", "rm -r /srv/demo", "Dangerous rm operation on critical path: /srv/demo", proceed)
+	pane = pane[:strings.Index(pane, " tab to amend")]
+	info, err := claudeAdapter{testServer(t, config{})}.Attention(t.Context(), sessionInfo{ID: "s", Tool: "claude"}, pane, true)
+	if err != nil || !info.Pending || !info.unanchored || info.what != "" {
+		t.Fatalf("kind %q unanchored %v pending %v %v", info.what, info.unanchored, info.Pending, err)
+	}
+}
+
 func TestOtherPromptKinds(t *testing.T) {
 	for dialog, want := range map[string]string{
 		"Would you like to run the following command?\n$ x":    kindCommand,

@@ -621,9 +621,9 @@ function pendingEnv({ at = Date.now(), ageMs = 0, buildMs = 0, cachedAt, skew = 
   env.ctx.fetch = async (url, opts) => {
     const u = String(url);
     if (u.includes('/api/rc/notifications')) {
-      const items = structuredClone(server.items);
+      const items = structuredClone(server.items), status = server.notificationsStatus || 200;
       await server.delay;
-      return reply(server.notificationsStatus || 200, { notifications: items });
+      return reply(status, { notifications: items });
     }
     if (u.includes('/api/rc/attention/respond')) return reply(200, server.response);
     if (u.includes('/api/rc/attention?')) {
@@ -1028,8 +1028,8 @@ test('Inbox list that was asked for long ago does not say Open', async () => {
   const refresh = env.tap('#inboxRefresh');
   await env.settle();
   env.clock.skew = 60000; // the phone slept while the request was out
+  env.server.notificationsStatus = 502; // only that late reply arrives
   release();
-  env.server.notificationsStatus = 502;
   await refresh;
   assert.equal(cardText(env).state, 'k-done Not confirmed as open');
 });
