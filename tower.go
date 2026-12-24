@@ -325,7 +325,13 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	target := s.cfg.towerSession
-	s.towerLog(map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)})
+	logged := map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)}
+	if rev != "" && req.HoldOK != "" { // a button on HOLD: the confirmed text, from the feed
+		if h := holdOf(ask); h.why == req.HoldOK {
+			logged["hold_confirmed"] = h.why
+		}
+	}
+	s.towerLog(logged)
 	queued := s.queue.submit("tower:"+target, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 		defer cancel()

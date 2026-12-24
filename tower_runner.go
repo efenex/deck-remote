@@ -332,9 +332,13 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		refuse(bad.code, bad.reason, bad.extra)
 		return
 	}
-	if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+	code, why, extra, confirmed := s.startRefusal(isAsk(req.Ask), req.HoldOK)
+	if code != 0 {
 		refuse(code, why, extra)
 		return
+	}
+	if confirmed != "" {
+		entry["hold_confirmed"] = confirmed
 	}
 	aEntry := map[string]any{"action": "runner/assert", "allowed": false, "device": dt.Name, "login": tsLogin(r), "ask": req.Ask, "rev": req.Rev}
 	bind := func(ch runChallenge) string {
@@ -472,9 +476,13 @@ func (s *server) handleRunnerGate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Decision == "run" || req.Decision == "retry" { // these start a line; skip and quit never wait
 		ofRunner := func(id string) bool { return elevationAsk(req.Elevation, id) }
-		if code, why, extra := s.holdRefusal(ofRunner, req.HoldOK); code != 0 {
+		code, why, extra, confirmed := s.startRefusal(ofRunner, req.HoldOK)
+		if code != 0 {
 			refuse(code, why, extra)
 			return
+		}
+		if confirmed != "" {
+			entry["hold_confirmed"] = confirmed
 		}
 	}
 	dupKey := "gate\x00" + req.Nonce

@@ -73,7 +73,7 @@ func (st *stubRunner) count(cmd string) int {
 // runServer: a tower-enabled server with a stub runner and tokens with the given cap sets.
 func runServer(t *testing.T) (*server, *stubRunner) {
 	t.Helper()
-	s, _ := towerTestServer(t, "ruben@example.com", towerFixture)
+	s, _ := towerTestServer(t, "ruben@example.com", madeNow(towerFixture))
 	s.cfg.towerRoot = t.TempDir()
 	st := &stubRunner{runOut: `{"id":"ask1:0:aaaaaaaa","class":"ro","log":"state/runs/x.log","pid":42,"timeout":120}` + "\n"}
 	s.towerExec = st.exec

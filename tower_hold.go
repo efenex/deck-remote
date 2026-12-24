@@ -1,10 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 )
+
+// feedMaxAge: tower rewrites the feed at least every few minutes while its watch runs. An older
+// one may miss a hold, so nothing is started on it.
+const feedMaxAge = 15 * time.Minute
 
 // An ask may carry `hold` (why the step should wait) and `hold_label` ("until 13:25"), set by
 // tower's overview.py; only tower clears it, a time that has passed does not. A reply button and
@@ -77,6 +83,36 @@ func elevationAsk(elevation, ask string) bool {
 		safe = safe[:96]
 	}
 	return ask != "" && strings.HasPrefix(elevation, string(safe)+":elev:")
+}
+
+// startRefusal is holdRefusal for what starts a line, a runner or a step: there the feed must also
+// be recent. confirmed is the hold text the operator confirmed, "" when there was no hold; it goes
+// into the action log.
+func (s *server) startRefusal(match func(id string) bool, holdOK string) (code int, why string, extra map[string]any, confirmed string) {
+	if s.tower != nil {
+		// an unreadable feed is holdRefusal's to answer
+		if doc, _, _, err := s.tower.load(); err == nil {
+			made, _ := doc["generated_at"].(string)
+			at, err := time.Parse(time.RFC3339, made)
+			stale := ""
+			switch age := time.Since(at); {
+			case err != nil:
+				stale = "the overview does not say when it was made"
+			case age > feedMaxAge:
+				stale = fmt.Sprintf("the overview is %d min old (limit %d)", int(age.Minutes()), int(feedMaxAge.Minutes()))
+			}
+			if stale != "" {
+				return http.StatusBadGateway, "cannot check for HOLD, " + stale + ": nothing was started", map[string]any{"code": "feed_stale"}, ""
+			}
+		}
+	}
+	code, why, extra = s.holdRefusal(match, holdOK)
+	if code == 0 && holdOK != "" {
+		if h, err := s.findHold(match); err == nil && h.why == holdOK {
+			confirmed = h.why
+		}
+	}
+	return code, why, extra, confirmed
 }
 
 // holdRefusal is the answer to a start or button reply on a held ask that was not confirmed

@@ -311,9 +311,13 @@ func (s *server) handleTowerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// before the assertion is spent, so the confirmed retry sends the same one
-	if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+	code, why, extra, confirmed := s.startRefusal(isAsk(req.Ask), req.HoldOK)
+	if code != 0 {
 		refuse(code, why, extra)
 		return
+	}
+	if confirmed != "" {
+		entry["hold_confirmed"] = confirmed
 	}
 	argv := []string{"run", "--ask", req.Ask, "--item", strconv.Itoa(*req.Item), "--sha", req.SHA256,
 		"--via", "phone", "--device", dt.Name, "--login", tsLogin(r)}

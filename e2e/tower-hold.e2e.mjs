@@ -31,7 +31,8 @@ test('Tower shows reason and HOLD; a held button asks once more, a free one does
     if (p.endsWith('/whoami')) return r.fulfill({ json: { actions_enabled: true, act: true } });
     if (p.endsWith('/model')) return r.fulfill({ json: { model: { header: 'Fixture tower',
       sections: [{ id: 'waiting', title: 'WAITING ON YOU', count: items.length, items }] } } });
-    return r.fulfill({ json: { enabled: true, choice_sends: {}, overview: { counts: { waiting: items.length } } } });
+    const generated_at = new Date(Date.now() - 3600e3).toISOString(); // an old feed: buttons work and say its age
+    return r.fulfill({ json: { enabled: true, choice_sends: {}, overview: { generated_at, counts: { waiting: items.length } } } });
   });
   await openApp(page, base + '/?token=fake');
   await page.locator('#tabTower').click();
@@ -45,6 +46,7 @@ test('Tower shows reason and HOLD; a held button asks once more, a free one does
   assert.match(await card('fresh').innerText(), /NEW ·\s+fresh/);
   assert.doesNotMatch(await card('fresh').innerText(), /folded/);
   assert.equal(await card('held').locator('.tholdline').innerText(), 'HOLD: key not back (until 13:25)');
+  assert.match(await card('plain').locator('.tchoice-age').innerText(), /^The overview is 1\.0 h old$/);
 
   const settled = () => page.waitForTimeout(500);
   await button('held').click(); await settled(); // no

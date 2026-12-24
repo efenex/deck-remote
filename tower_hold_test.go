@@ -6,12 +6,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
 
 const heldWhy = `the key is not back yet`
+
+// madeNow dates a feed fixture now: a start is refused on an old one.
+func madeNow(feed string) string { return madeAgo(feed, 0) }
+
+func madeAgo(feed string, age time.Duration) string {
+	return regexp.MustCompile(`"generated_at":"[^"]*"`).ReplaceAllString(feed, `"generated_at":"`+time.Now().Add(-age).UTC().Format(time.RFC3339)+`"`)
+}
 
 // holdFeed is a feed with ask1 (the stub runner's ask) on hold; why "" leaves it free.
 func holdFeed(why string) string {
@@ -20,7 +28,7 @@ func holdFeed(why string) string {
 	if why != "" {
 		ask["hold"], ask["hold_label"] = why, "until 13:25"
 	}
-	return jsonStr(map[string]any{"generated_at": "2026-12-24T12:00:00Z", "waiting": []any{}, "waiting_folded": []any{ask}})
+	return madeNow(jsonStr(map[string]any{"generated_at": "", "waiting": []any{}, "waiting_folded": []any{ask}}))
 }
 
 // setFeed rewrites the feed with a later mtime, so the store reads it again.
@@ -212,5 +220,119 @@ func TestTowerModelPassesReasonAndHold(t *testing.T) {
 	}
 	if old["reason"] != "" || old["hold"] != "" || len(old["waits"].([]any)) != 0 {
 		t.Fatalf("an older tower reads as: %v", old)
+	}
+}
+
+// must-fail: a line starts on a feed an hour old. must-pass: a one-minute-old feed without a hold
+// starts on one tap.
+func TestStaleFeedStartsNoLine(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		feed string
+		code int
+	}{
+		{"an hour old", madeAgo(holdFeed(""), time.Hour), http.StatusBadGateway},
+		{"16 minutes old", madeAgo(holdFeed(""), 16*time.Minute), http.StatusBadGateway},
+		{"undated", `{"waiting":[],"waiting_folded":[]}`, http.StatusBadGateway},
+		{"one minute old", madeAgo(holdFeed(""), time.Minute), http.StatusAccepted},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, st := runServer(t)
+			tok := mintTok(t, s, "p", "act", "run:ro")
+			setFeed(t, s, c.feed)
+			w := postRun(s, tok, 0, shaRo)
+			started := c.code == http.StatusAccepted
+			if w.Code != c.code || (st.count("run") == 1) != started {
+				t.Fatalf("%d %s, runs %d", w.Code, w.Body.String(), st.count("run"))
+			}
+			if !started && !strings.Contains(w.Body.String(), "nothing was started") {
+				t.Fatalf("no reason for the screen: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A confirmed hold cannot pass an old feed either; skip and quit start nothing and stay open.
+func TestStaleFeedRunner(t *testing.T) {
+	e, st := runnerServer(t)
+	tok := runnerTok(t, e)
+	a := newSoftAuth(t)
+	e.enrol(a, tok)
+	assertion := e.runnerFaceID(a, tok)
+	setFeed(t, e.s, madeAgo(holdFeed(heldWhy), time.Hour))
+	w := e.req("POST", "/api/rc/tower/runner/start", tok, map[string]any{"ask": "ask1", "rev": armRev, "assertion": assertion, "hold_ok": heldWhy})
+	expectCode(t, "start", w, 502, "min old")
+	gate := func(decision string) *httptest.ResponseRecorder {
+		return e.gate(tok, map[string]any{"elevation": runnerElev, "nonce": runnerNonce, "decision": decision})
+	}
+	expectCode(t, "run", gate("run"), 502, "min old")
+	expectCode(t, "retry", gate("retry"), 502, "min old")
+	if n := len(st.runnerCalls()); n != 0 {
+		t.Fatalf("runner calls on an old feed: %d", n)
+	}
+	for _, d := range []string{"skip", "quit"} {
+		e.s.towerMu.Lock()
+		e.s.towerLast = nil
+		e.s.towerMu.Unlock()
+		expectCode(t, d, gate(d), 200, `"ok":true`)
+	}
+}
+
+func TestStaleFeedReplyButtonStillSends(t *testing.T) {
+	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+	setFeed(t, e.s, madeAgo(holdFeed(""), time.Hour))
+	if code, out := e.do(`{"ask":"ask1","text":"yes","choice_rev":"r1"}`); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, out)
+	}
+	e.result(t)
+}
+
+// A confirmed HOLD is in the action log with the feed's text; a hold_ok with no hold logs nothing.
+func TestHoldConfirmationIsLogged(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		why := map[bool]string{true: heldWhy}[held]
+		s, _ := runServer(t)
+		tok := mintTok(t, s, "p", "act", "run:ro")
+		setFeed(t, s, holdFeed(why))
+		body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "hold_ok": heldWhy})
+		if w := runReq(s, tok, "POST", "/api/rc/tower/run", body, s.handleTowerRun); w.Code != http.StatusAccepted {
+			t.Fatalf("run: %d %s", w.Code, w.Body.String())
+		}
+		e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
+		setFeed(t, e.s, holdFeed(why))
+		if code, out := e.do(jsonStr(map[string]any{"ask": "ask1", "text": "yes", "choice_rev": "r1", "hold_ok": heldWhy})); code != http.StatusAccepted {
+			t.Fatalf("reply: %d %v", code, out)
+		}
+		e.result(t)
+		// the second server's state dir is the current one: its log holds the reply
+		reply := actionLog(t)
+		if len(reply) != 1 || (reply[0]["hold_confirmed"] == heldWhy) != held || (!held && reply[0]["hold_confirmed"] != nil) {
+			t.Fatalf("held=%v reply log: %v", held, reply)
+		}
+	}
+}
+
+func TestHoldConfirmationIsLoggedForLineAndRunner(t *testing.T) {
+	s, _ := runServer(t)
+	tok := mintTok(t, s, "p", "act", "run:ro")
+	setFeed(t, s, holdFeed(heldWhy))
+	body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "hold_ok": heldWhy})
+	runReq(s, tok, "POST", "/api/rc/tower/run", body, s.handleTowerRun)
+	if l := actionLog(t); len(l) != 1 || l[0]["allowed"] != true || l[0]["hold_confirmed"] != heldWhy {
+		t.Fatalf("line log: %v", l)
+	}
+
+	e, _ := runnerServer(t)
+	rtok := runnerTok(t, e)
+	a := newSoftAuth(t)
+	e.enrol(a, rtok)
+	assertion := e.runnerFaceID(a, rtok)
+	setFeed(t, e.s, holdFeed(heldWhy))
+	expectCode(t, "start", e.req("POST", "/api/rc/tower/runner/start", rtok, map[string]any{"ask": "ask1", "rev": armRev, "assertion": assertion, "hold_ok": heldWhy}), 202, runnerElev)
+	expectCode(t, "run", e.gate(rtok, map[string]any{"elevation": runnerElev, "nonce": runnerNonce, "decision": "run", "hold_ok": heldWhy}), 200, `"ok":true`)
+	for _, action := range []string{"runner/start", "runner/gate"} {
+		if l := e.logLines(action); len(l) != 1 || l[0]["hold_confirmed"] != heldWhy {
+			t.Fatalf("%s log: %v", action, l)
+		}
 	}
 }

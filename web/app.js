@@ -675,7 +675,20 @@
   function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
-    return window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
+    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
+    if (!box) return box;
+    const old = el('div', 'tchoice-age');
+    const paint = box.paint;
+    box.paint = () => {
+      paint();
+      const gen = (tower.data && tower.data.generated_at) || (tower.model && tower.model.generated_at);
+      const stale = Date.now() - Date.parse(gen) > 15 * 60000; // the server's feedMaxAge
+      old.textContent = stale ? 'The overview is ' + towerAgo(gen) + ' old' : '';
+      old.hidden = !stale;
+    };
+    box.append(old);
+    box.paint();
+    return box;
   }
   // postHeld: a POST that asks once more when the ask is on HOLD (choices.js).
   const postHeld = (path, body, question) => window.DeckChoices.held(api, (q) => window.confirm(q), path, body, question);
