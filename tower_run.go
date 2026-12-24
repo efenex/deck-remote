@@ -209,6 +209,7 @@ type towerRunReq struct {
 	Ask       string          `json:"ask"`
 	Item      *int            `json:"item"`
 	SHA256    string          `json:"sha256"`
+	HoldOK    string          `json:"hold_ok"`             // the hold text the operator confirmed (tower_hold.go)
 	Assertion json.RawMessage `json:"assertion,omitempty"` // WebAuthn assertion for a class that needs one (passkeys.go)
 }
 
@@ -286,6 +287,11 @@ func (s *server) handleTowerRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if !it.Runnable {
 		refuse(http.StatusForbidden, "runner says not runnable: "+it.Why, map[string]any{"refused": it.Why, "hint": runHint(it.Why, req.Ask)})
+		return
+	}
+	// before the assertion is spent, so the confirmed retry sends the same one
+	if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+		refuse(code, why, extra)
 		return
 	}
 	argv := []string{"run", "--ask", req.Ask, "--item", strconv.Itoa(*req.Item), "--sha", req.SHA256,

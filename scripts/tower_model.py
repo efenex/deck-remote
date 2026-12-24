@@ -114,7 +114,10 @@ def main():
                     bl.append(b)
                 o.update({"tag": it["tag"], "meta": it["meta"], "summary": it.get("summary"), "blocks": bl,
                           # a sequence ask's feed block {"rev", "title", "steps"[, "source"]}: the PWA offers runner mode on it
-                          "seq": it.get("seq")})
+                          "seq": it.get("seq"),
+                          # why the ask stands where it stands, and HOLD ("why (until 13:25)"), as the TUI shows
+                          # them; an older tower_tui or feed has none of these
+                          "reason": it.get("reason") or "", "hold": it.get("hold") or "", "waits": it.get("waits") or []})
                 o.update(answers.get(it["id"], {}))
             elif k == "request":
                 lead, trail, text = it["lead"]

@@ -257,6 +257,8 @@ type towerReplyReq struct {
 	Text string `json:"text"`
 	// Set by a choice button only: the ask revision it was drawn from (tower_choices.go).
 	ChoiceRev string `json:"choice_rev,omitempty"`
+	// On a button for an ask on HOLD: the hold text the operator confirmed (tower_hold.go).
+	HoldOK string `json:"hold_ok,omitempty"`
 }
 
 // POST /api/rc/tower/reply {ask, text[, choice_rev]} — the operator's answer to an open ask,
@@ -292,6 +294,12 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	if rev != "" {
 		if !choiceOffered(ask, rev, req.Text) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
+			return
+		}
+		// before the reservation: an unconfirmed tap leaves the buttons as they were
+		if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+			extra["error"] = why
+			writeJSON(w, code, extra)
 			return
 		}
 		if prior, free := s.reserveChoice(req.Ask, rev, req.Text); !free {

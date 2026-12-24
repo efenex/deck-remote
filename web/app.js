@@ -677,12 +677,15 @@
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
     return window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
   }
+  // postHeld: a POST that asks once more when the ask is on HOLD (choices.js).
+  const postHeld = (path, body, question) => window.DeckChoices.held(api, (q) => window.confirm(q), path, body, question);
   async function sendChoice(askId, rev, choice) {
     try {
-      await api('POST', '/api/rc/tower/reply', { ask: askId, text: choice.reply, choice_rev: rev });
+      await postHeld('/api/rc/tower/reply', { ask: askId, text: choice.reply, choice_rev: rev }, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
       choiceStore.accepted(askId, rev, choice.reply);
       paintChoices();
     } catch (e) {
+      if (e.cancelled) { choiceStore.cancel(askId, rev, choice.reply); paintChoices(); return; }
       choiceStore.refused(askId, rev, choice.reply, e);
       paintChoices();
       const code = e.data && e.data.code;
@@ -911,10 +914,10 @@
       let res;
       try {
         if (m.passkey) body.assertion = await passkeyAssert(askId, rb.index, sha);
-        res = await api('POST', '/api/rc/tower/run', body);
+        res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
       } catch (e) {
         const resigned = e.status === 409 && /re-signed/.test(e.message || '');
-        note.textContent = resigned ? 'Re-signed since this sheet opened: close it and try again.' : 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
+        note.textContent = e.cancelled ? 'Not started: on HOLD.' : resigned ? 'Re-signed since this sheet opened: close it and try again.' : 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
         run.textContent = label;
         run.disabled = resigned;
         return;
@@ -1132,7 +1135,10 @@
 
   // Runner mode v1 (runner.js): the sheet, gates and banner; the server re-checks everything.
   const runnerUI = window.DeckRunner ? DeckRunner.mount({
-    api, el, toast, authHeaders, openArmSheet, loadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
+    // runner start and a step's run/retry ask once more on HOLD
+    api: (method, path, body, ...rest) => (method === 'POST' && /\/runner\/(start|gate)$/.test(path)
+      ? postHeld(path, body, 'Run it anyway?') : api(method, path, body, ...rest)),
+    el, toast, authHeaders, openArmSheet, loadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
   }) : null;
 
   const RUN_OK_CLOSE_MS = 700;
@@ -1303,6 +1309,17 @@
     return row;
   }
 
+  // Why an ask stands where it stands ("Fri 03:15", "2 wait", "harm", "HOLD"), in front of its title.
+  function towerReason(reason, hold) {
+    const name = hold ? 'st_hold' : reason === 'harm' || reason === 'urgent' ? 'st_urgent' : 'warn';
+    return towerStyle(el('span', 'treason' + (hold ? ' thold' : ''), reason + ' · '), name);
+  }
+  // the same words as the TUI: at most five titles of the work that stands still
+  function towerWaits(waits) {
+    const cut = (t) => (t.length > 60 ? t.slice(0, 59) + '…' : t);
+    return 'Waits for your answer: ' + waits.slice(0, 5).map((t) => cut(String(t))).join('; ') + (waits.length > 5 ? '; +' + (waits.length - 5) + ' more' : '');
+  }
+
   function towerItemCard(it) {
     const folded = it.fold_ok && towerFoldedNow(it);
     const urgent = it.status === 'urgent';
@@ -1312,8 +1329,18 @@
     head.append(towerGlyph(it));
     if (folded) {
       head.classList.add('tfoldhead');
-      const since = it.folded && it.folded.since ? ' (folded ' + String(it.folded.since).slice(11, 16) + 'Z)' : '';
-      head.append(towerStyle(el('span', 'tid', '▸ ' + it.id), 'dim'), el('span', 'tmeta', ' — ' + (it.summary || it.text || it.head) + since));
+      const at = String((it.folded && it.folded.since) || '').slice(11, 16);
+      const since = at ? ' (folded ' + at + 'Z)' : '';
+      const label = it.summary || it.text || it.head;
+      if (it.hold) {
+        head.classList.add('tholdhead');
+        head.append(towerStyle(el('span', 'thold', '▸ ' + (it.reason || 'HOLD') + ' · ' + it.id + ' — ' + it.hold + ' · ' + label + since), 'st_hold'));
+      } else {
+        head.append(towerStyle(el('span', 'tid', '▸ '), 'dim'));
+        if (it.folded && it.folded.why === 'new') head.append(towerStyle(el('span', 'treason', 'NEW · '), 'st_urgent'));
+        if (it.reason) head.append(towerReason(it.reason));
+        head.append(towerStyle(el('span', 'tid', it.id), 'dim'), el('span', 'tmeta', ' — ' + label + since));
+      }
       head.addEventListener('click', () => {
         if (tower.act && it.folded) towerAct({ op: 'unfold', id: it.id }, null, 'Unfolded ' + it.id);
         else { tower.localFold.set(it.key, false); renderTower(true); }
@@ -1323,9 +1350,14 @@
     }
     card.classList.add('topen');
     if (it.kind === 'ask') {
-      if (it.tag) head.append(towerStyle(el('b', '', it.tag), 'st_urgent'));
+      // the TUI's order: reason, tag, id. harm and urgent have their mark in the tag already
+      if (it.reason && it.reason !== 'harm' && it.reason !== 'urgent') head.append(towerReason(it.reason, it.hold));
+      if (it.tag) head.append(towerStyle(el('b', '', it.tag), it.hold ? 'st_hold' : 'st_urgent'));
       head.append(el('span', 'tid', it.id), el('span', 'tmeta', ' ' + (it.meta || '')));
-      card.append(head, towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
+      card.append(head);
+      if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + it.hold), 'st_hold'));
+      if ((it.waits || []).length) card.append(towerStyle(el('div', 'twaits', towerWaits(it.waits)), 'warn'));
+      card.append(towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
       const choices = towerChoiceBox(it.id, it);
       if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));
@@ -1606,7 +1638,8 @@
     const nFolded = c.waiting_folded != null ? c.waiting_folded : folded.length;
     const askCard = (w) => {
       const card = towerCard(w.urgent ? 'urgent' : '',
-        '<span class="tid">' + esc(w.id) + '</span><span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(w.goal || '-') + ' · open ' + esc(towerAgo(w.opened)) + (w.blocks && w.blocks.length ? ' · blocks ' + esc(w.blocks.join(', ')) : '') + '</span>');
+        '<span class="tid">' + esc(w.id) + '</span><span class="tmeta">' + (w.reason && w.reason !== 'urgent' ? esc(w.reason) + ' · ' : '') + (w.urgent ? 'URGENT · ' : '') + esc(w.goal || '-') + ' · open ' + esc(towerAgo(w.opened)) + (w.blocks && w.blocks.length ? ' · blocks ' + esc(w.blocks.join(', ')) : '') + '</span>');
+      if (w.hold) card.append(el('div', 'thold tholdline', 'HOLD: ' + w.hold + (w.hold_label ? ' (' + w.hold_label + ')' : '')));
       const body = towerRich(el('div', 'tbody'), w.detail || w.text || '');
       card.append(body);
       const bodyRow = el('div', 'tcmd');
@@ -1632,7 +1665,7 @@
         const row = document.createElement('details');
         row.className = 'tfrow';
         const rs = document.createElement('summary');
-        rs.innerHTML = '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(w.text || '', 90)) + '</span>';
+        rs.innerHTML = (w.reason && w.reason !== 'urgent' ? '<span class="treason' + (w.hold ? ' thold' : '') + '">' + esc(w.reason) + ' · </span>' : '') + '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(w.text || '', 90)) + '</span>';
         row.append(rs, askCard(w));
         det.append(row);
       });

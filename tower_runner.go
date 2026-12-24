@@ -290,6 +290,7 @@ type runnerStartReq struct {
 	Ask       string          `json:"ask"`
 	Rev       string          `json:"rev"`
 	Assertion json.RawMessage `json:"assertion"`
+	HoldOK    string          `json:"hold_ok"`
 }
 
 // POST /api/rc/tower/runner/start — see the file comment. Gated by authAct.
@@ -329,6 +330,10 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if bad != nil {
 		refuse(bad.code, bad.reason, bad.extra)
+		return
+	}
+	if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+		refuse(code, why, extra)
 		return
 	}
 	aEntry := map[string]any{"action": "runner/assert", "allowed": false, "device": dt.Name, "login": tsLogin(r), "ask": req.Ask, "rev": req.Rev}
@@ -433,6 +438,7 @@ type runnerGateReq struct {
 	Nonce     string `json:"nonce"`
 	Decision  string `json:"decision"`
 	Word      string `json:"word,omitempty"`
+	HoldOK    string `json:"hold_ok,omitempty"`
 }
 
 // POST /api/rc/tower/runner/gate — one decision for the pending gate. Gated by authAct.
@@ -463,6 +469,13 @@ func (s *server) handleRunnerGate(w http.ResponseWriter, r *http.Request) {
 	case why != "":
 		refuse(http.StatusForbidden, why, nil)
 		return
+	}
+	if req.Decision == "run" || req.Decision == "retry" { // these start a line; skip and quit never wait
+		ofRunner := func(id string) bool { return elevationAsk(req.Elevation, id) }
+		if code, why, extra := s.holdRefusal(ofRunner, req.HoldOK); code != 0 {
+			refuse(code, why, extra)
+			return
+		}
 	}
 	dupKey := "gate\x00" + req.Nonce
 	if s.towerDup(req.Elevation, dupKey) {
