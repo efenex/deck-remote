@@ -234,3 +234,19 @@ test('at 64 kB the view says that it stops there, and names no button', async (t
   await settle();
   assert.strictEqual(rm('out').textContent, '[this view shows at most 64 kB of output]\n');
 });
+
+test('a runner file with a file that is not text has no Start', async (t) => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => Object.defineProperty(globalThis, 'navigator', nav));
+  global.document = { body: new Node('body'), createElement: (x) => new Node(x), createTextNode: (x) => new Node('#text', x), addEventListener() {}, removeEventListener() {} };
+  const two = () => { const v = fileTop({ state: 'none' }); v.runner.source.files.push({ name: 'blob.bin', sha256: 'b'.repeat(64), size: 4 }); return v; };
+  for (const [refused, words] of [['runner-file-not-text', /^blob\.bin is not text/], ['runner-file-changed', /^Could not read blob\.bin/], [null, /Face ID opens this file/]]) {
+    document.body.replaceChildren();
+    const ui = M.mount({ R, el, toast() {}, authHeaders: () => ({}),
+      api: async (m, u) => { if (u.includes('verify')) return two(); if (refused && u.includes('name=blob.bin')) throw err(415, refused); return {}; } });
+    await ui.open('ask1');
+    await settle();
+    assert.match(rm('note').textContent, words);
+    assert.strictEqual(!!rm('start'), !refused, String(refused));
+  }
+});

@@ -174,3 +174,28 @@ test('a skipped file, opened again, reads skipped', () => {
   assert.strictEqual(m('skipped').why, M.fileWords('skipped'));
   assert.strictEqual(m('done').why, M.fileWords('complete'));
 });
+
+test('runner file: a field this phone does not know is named, and there is no Start', () => {
+  for (const [patch, name] of [
+    [(r) => { r.source.cwd = '/'; }, 'cwd'], [(r) => { r.source.about.note = 'x'; }, 'about.note'], [(r) => { r.source.files[1].mode = 493; }, 'files.mode'],
+    [(r) => { r.source['a\u202eb'] = 1; }, 'a⟨U+202E⟩b'],
+  ]) {
+    const m = model(patch);
+    assert.strictEqual(m.startable, false, name);
+    assert.strictEqual(m.why, 'You cannot run this: tower sent a field this phone does not know (' + name + '). Use the laptop.');
+  }
+});
+
+test('a tap on an old screen is answered in ordinary words', () => {
+  for (const code of ['ended', 'stale-nonce', 'no-elevation', 'idle', 'no-loop', 'wrong-device', 'word-mismatch']) {
+    assert.doesNotMatch(M.fileWords(code), /Tower refused this/, code);
+  }
+});
+
+test('hiddenParts: look-alike letters and stacked accents are marked, ordinary accents are not', () => {
+  const marked = (s) => M.hiddenParts(s).filter((p) => p.esc).map((p) => p.s);
+  assert.deepStrictEqual(marked('p\u0430ypal \u03bfk'), ['\u0430⟨U+0430⟩', '\u03bf⟨U+03BF⟩']); // Cyrillic a, Greek o
+  assert.deepStrictEqual(marked('r\u0131m \uff52m'), ['\u0131⟨U+0131⟩', '\uff52⟨U+FF52⟩']); // dotless i, fullwidth r
+  assert.deepStrictEqual(marked('e\u0301\u0301 \u00e9\u0302'), ['⟨U+0301⟩', '⟨U+0302⟩']); // accent on accent
+  assert.deepStrictEqual(marked('café e\u0301 Zürich — 5 € … x² 漢'), ['²⟨U+00B2⟩']);
+});

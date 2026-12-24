@@ -47,6 +47,14 @@
     'runner-file-incomplete': 'Tower did not say everything about this file, so nothing runs.',
     'cap-run-prog': 'This needs a Vault login, and this phone may not use one here. Use the laptop.',
     'runner-kind': 'This phone does not know this kind of runner. Use the laptop.',
+    // a tap on a screen that was already old; the next poll draws the present state
+    ended: 'This had already ended when you tapped: the screen was old. It catches up in a moment.',
+    'stale-nonce': 'This question was already answered or replaced when you tapped: the screen was old. Look again, then tap.',
+    'no-elevation': 'This approval is gone: the screen was old. Open the ask again to see where it stands.',
+    'wrong-device': 'This approval belongs to another device.',
+    idle: 'Nothing was tapped for 15 minutes, so the approval ended. Open the ask again and approve it again.',
+    'no-loop': 'Tower is no longer running this file here. Open the ask again to see where it stands.',
+    'word-mismatch': 'The word does not match. Nothing was done: type it again.',
     'runner-file-no-skip': 'A runner file is one step: there is nothing to skip. Run it or quit.',
     'look-first': 'The last start did not end well, and nobody confirmed that a second run is safe. Look first: tower finds out what happened and makes a new ask.',
     complete: 'This ask is finished: the file ran, or you skipped it. Another start needs a new ask.',
@@ -80,11 +88,28 @@
   // hiddenParts(line) -> [{esc, s}] as runbang.js visibleParts, with all that cannot be seen: every
   // control, format, private or unassigned character, every space but the ordinary one, fillers.
   const HIDDEN = /(?![ \t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  // Letters that pass for other ones: scripts that share shapes with Latin, the Latin extras that
+  // pass for plain letters, and compatibility forms (fullwidth, mathematical) of letters and digits.
+  const LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Coptic}\p{Script=Lisu}\u0131\u017F\u0250-\u02AF\u1D00-\u1D7F]/u;
+  function lookalike(ch) {
+    if (ch < '\u0080') return false;
+    if (LOOKALIKE.test(ch)) return true;
+    const plain = ch.normalize('NFKC');
+    return plain !== ch && (/[A-Za-z0-9]/.test(plain) || (ch >= '\uFF01' && ch <= '\uFF5E'));
+  }
+  // an accent on top of an accent: a combining mark after another one, or after an accented letter
+  const stacked = (ch, before) => /\p{M}/u.test(ch) && /\p{M}/u.test(before.normalize('NFD'));
   function hiddenParts(line) {
     const out = [];
+    let before = '';
     for (const ch of line) {
-      const esc = HIDDEN.test(ch);
-      const s = esc ? '⟨U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟩' : ch;
+      const hidden = HIDDEN.test(ch);
+      const mark = !hidden && stacked(ch, before);
+      const esc = hidden || mark || lookalike(ch);
+      const code = '⟨U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟩';
+      // a look-alike stays readable with its code behind it; the others show as their code only
+      const s = !esc ? ch : hidden || mark ? code : ch + code;
+      before = ch;
       if (out.length && !esc && !out[out.length - 1].esc) out[out.length - 1].s += s;
       else out.push({ esc, s });
     }
@@ -99,6 +124,21 @@
     const src = rn.source;
     if (!own(src, 'kind') && !rn.kind) return Object.keys(src).every((k) => k === 'path' || k === 'sha256') ? 'old' : 'unknown';
     return rn.kind === 'file' && src.kind === 'file' && src.v === 1 ? 'file' : 'unknown';
+  }
+
+  // the keys of a signed file source (tower_runner_file.go runnerFileSource refuses any other)
+  const KNOWN = { source: ['kind', 'v', 'host', 'path', 'sha256', 'interpreter', 'args', 'files', 'about', 'rerun'],
+    about: ['goal', 'eta', 'asks', 'reader', 'report', 'undo'], report: ['path', 'sha256'], file: ['name', 'sha256', 'size'] };
+  function unknownFields(src) {
+    const out = [];
+    const look = (o, known, at) => {
+      if (o && typeof o === 'object') Object.keys(o).forEach((k) => { if (!known.includes(k)) out.push(at + hiddenParts(k.slice(0, 40)).map((p) => p.s).join('')); });
+    };
+    look(src, KNOWN.source, '');
+    look(src.about, KNOWN.about, 'about.');
+    look(src.about && src.about.report, KNOWN.report, 'about.report.');
+    (Array.isArray(src.files) ? src.files : []).forEach((x) => look(x, KNOWN.file, 'files.'));
+    return [...new Set(out)];
   }
 
   function sizeText(n) { return n < 1024 ? n + ' bytes' : (n / 1024).toFixed(1) + ' KB (' + n + ' bytes)'; }
@@ -133,6 +173,8 @@
       f.files = files.map((x) => ({ name: x.name, sha256: x.sha256, size: sizeText(x.size) }));
       if (f.path && !f.path.endsWith('/' + files[0].name)) missing.push('path');
     }
+    const unknown = unknownFields(src);
+    if (unknown.length) f.unknown = unknown;
     f.refused = policy.ok !== true ? String(policy.code || 'runner-files-policy') : rn.file !== 'ok' ? String(rn.file || 'runner-file-changed')
       : rn.look_first === true ? 'look-first' : '';
     if (!f.refused && !missing.length) {
@@ -182,6 +224,10 @@
       const f = out.file = fileModel(rn);
       if (mine) return out;
       if (seq.sig !== 'ok') { out.why = fileWords('sig-' + (seq.sig || 'missing')); return out; }
+      if (f.unknown) {
+        out.why = 'You cannot run this: tower sent a field this phone does not know (' + f.unknown.slice(0, 3).join(', ') + (f.unknown.length > 3 ? ', …' : '') + '). Use the laptop.';
+        return out;
+      }
       if (f.refused) { out.why = fileWords(f.refused); return out; }
       if (f.missing.length) { out.why = 'You cannot run this: tower did not say everything. Missing: ' + f.missing.join(', ') + '.'; return out; }
     }
@@ -469,6 +515,21 @@
     }
 
     // fileFacts: the sheet of a runner file. Only what verify gave; a missing part says so.
+    function fileText(askId, m, name) {
+      const q = '?ask=' + encodeURIComponent(askId) + '&rev=' + encodeURIComponent(m.rev) + '&name=' + encodeURIComponent(name);
+      return api('GET', '/api/rc/tower/runner/text' + q);
+    }
+    // unreadable(askId, m) -> why there is no Start: a file this phone cannot show is not started from it.
+    async function unreadable(askId, m) {
+      for (const x of m.file.files) {
+        try { await fileText(askId, m, x.name); } catch (e) {
+          if (e.data && e.data.refused === 'runner-file-not-text') return x.name + ' is not text, so this phone cannot show it. Nothing starts from here: use the laptop.';
+          return 'Could not read ' + x.name + ' (' + (e.data && e.data.refused ? fileWords(e.data.refused) : e.message || e) + '). Close this and open it again.';
+        }
+      }
+      return '';
+    }
+
     function fileFacts(askId, m, facts) {
       const f = m.file;
       const row = (k, v) => {
@@ -516,8 +577,7 @@
           msg.textContent = '';
           pre.replaceChildren();
           try {
-            const q = '?ask=' + encodeURIComponent(askId) + '&rev=' + encodeURIComponent(m.rev) + '&name=' + encodeURIComponent(x.name);
-            const res = await api('GET', '/api/rc/tower/runner/text' + q);
+            const res = await fileText(askId, m, x.name);
             if (res.name !== x.name || res.sha256 !== x.sha256 || typeof res.text !== 'string') throw new Error('the answer is about another file');
             drawLines(pre, res.text);
             pre.hidden = false;
@@ -585,7 +645,9 @@
       facts.textContent = '';
       if (!m.ok) { note.textContent = m.why; return; }
       if (m.file) {
-        sh.querySelector('.rbtitle').textContent = m.title;
+        const title = sh.querySelector('.rbtitle');
+        title.textContent = '';
+        draw(title, m.title);
         if (m.resume) { close(); enter(askId, m.elevation.id, m); return; }
         fileFacts(askId, m, facts);
       } else {
@@ -608,6 +670,17 @@
         note.textContent = m.why;
         if (m.file) { note.className = 'rbwarn rmtop'; sh.insertBefore(note, facts); } // before the long list, not after it
         return;
+      }
+      if (m.file) {
+        note.textContent = 'checking that this phone can show every file…';
+        const why = await unreadable(askId, m);
+        if (!back.isConnected) return;
+        if (why) {
+          note.textContent = why;
+          note.className = 'rbwarn rmtop';
+          sh.insertBefore(note, facts);
+          return;
+        }
       }
       note.textContent = m.file ? 'Face ID opens this file for this phone. It starts only when you tap Run after that.'
         : 'One Face ID starts runner mode for this revision (idle 15 min, at most 2 h). Each step still waits for your tap; laptop steps stay at the laptop.';
