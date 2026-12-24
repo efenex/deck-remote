@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,22 @@ func (s *server) runBangArgv(args ...string) []string {
 	return append([]string{"python3", "-I", filepath.Join(s.cfg.towerRootDir(), "scripts", "run_bang.py")}, args...)
 }
 
+const systemdRun = "/usr/bin/systemd-run"
+
+// outlivesRestart puts `run_bang.py run` into a systemd scope of its own when this server is a
+// systemd service on Linux. The runner's supervisor detaches with setsid but stays in the
+// service's cgroup, and KillMode=control-group kills it, step and journal write with it, on a
+// stop or restart. There is no fallback: if the scope cannot be made the line does not start.
+// The Mac keeps the plain start (setsid is enough under launchd). Runner mode's tmux start is
+// tower's own to scope (runbang/runloop.py).
+func outlivesRestart(goos, invocation string, argv, env []string) ([]string, []string, bool) {
+	if goos != "linux" || invocation == "" || len(argv) < 4 || argv[3] != "run" {
+		return argv, env, false
+	}
+	wrapped := append([]string{systemdRun, "--user", "--scope", "--quiet", "--collect", "--"}, argv...)
+	return wrapped, append(env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Getuid())), true
+}
+
 // runBang execs run_bang.py with the minimal env and returns (exit code, stdout). Not bound to
 // the request: `run` detaches its supervisor and returns at once, and a phone that drops the
 // connection mid-call must not kill the runner between its checks and its journal write.
@@ -83,13 +100,17 @@ func (s *server) runBang(argv []string) (int, string) {
 	if s.towerExec != nil {
 		return s.towerExec(ctx, argv)
 	}
+	argv, env, scoped := outlivesRestart(runtime.GOOS, os.Getenv("INVOCATION_ID"), argv, runBangEnv())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = s.cfg.towerRootDir()
-	cmd.Env = runBangEnv()
+	cmd.Env = env
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
+			if scoped && len(out) == 0 {
+				out = ee.Stderr // systemd-run says there why there is no scope
+			}
 			return ee.ExitCode(), string(out)
 		}
 		return -1, err.Error()
