@@ -188,3 +188,18 @@ test('held: a cancelled tap leaves the button free', () => {
   assert.strictEqual(store.view('a', 'r1').locked, false);
   assert.strictEqual(store.tap('a', 'r1', choice, 9000), 'send');
 });
+
+test('heldApi: runner start and gate ask on HOLD, every other call goes through as it is', async () => {
+  const calls = [], asked = [];
+  const api = require('./choices.js').heldApi(async (...a) => {
+    calls.push(a);
+    if (a[1].includes('/runner/') && a[2] && !a[2].hold_ok) throw HELD();
+    return {};
+  }, (q) => { asked.push(q); return true; });
+  for (const p of ['start', 'gate']) await api('POST', '/api/rc/tower/runner/' + p, { ask: 'a' });
+  assert.strictEqual(asked.length, 2);
+  assert.deepStrictEqual(calls.map((c) => c[2].hold_ok), [undefined, 'key not back', undefined, 'key not back']);
+  calls.length = 0;
+  await api('GET', '/api/rc/tower/runner/gate?elevation=e', undefined, true);
+  assert.deepStrictEqual(calls, [['GET', '/api/rc/tower/runner/gate?elevation=e', undefined, true]]);
+});

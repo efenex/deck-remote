@@ -173,7 +173,11 @@
     }
   }
 
-  const api = { read, createStore, box, held, ARM_MIN_MS, ARM_MAX_MS };
+  // The page's api() for runner mode: its two starting posts go through held().
+  const heldApi = (api, confirmFn) => (method, path, body, ...rest) => (method === 'POST' && /\/tower\/runner\/(start|gate)$/.test(path)
+    ? held(api, confirmFn, path, body, 'Run it anyway?') : api(method, path, body, ...rest));
+
+  const api = { read, createStore, box, held, heldApi, ARM_MIN_MS, ARM_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DeckChoices = api;
 }(typeof window !== 'undefined' ? window : globalThis));

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +184,33 @@ func TestHoldOf(t *testing.T) {
 		if h := holdOf(map[string]any{"hold": v}); h.why == "" {
 			t.Errorf("hold %#v reads as free", v)
 		}
+	}
+}
+
+// The real tower_model.py hands on why an ask stands where it stands; an older tower_tui has
+// none of it, and the model then carries empty values.
+func TestTowerModelPassesReasonAndHold(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	item := func(id string, extra map[string]any) map[string]any {
+		m := map[string]any{"kind": "ask", "id": id, "key": "ask:" + id, "head": id, "attr": "", "folded": nil, "fold_ok": true,
+			"confirm_ok": true, "status": "", "copy_text": "", "bangs": []string{}, "detail": "d", "items": []string{}, "tag": "", "meta": ""}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	fixture := jsonStr(map[string]any{"model_sections": []any{[]any{"waiting", "WAITING", []any{
+		item("new", map[string]any{"reason": "HOLD", "hold": "why (until 13:25)", "waits": []string{"a title"}}),
+		item("old", nil),
+	}, false}}})
+	items := runTowerModelPy(t, fixture)["sections"].([]any)[0].(map[string]any)["items"].([]any)
+	got, old := items[0].(map[string]any), items[1].(map[string]any)
+	if got["reason"] != "HOLD" || got["hold"] != "why (until 13:25)" || len(got["waits"].([]any)) != 1 {
+		t.Fatalf("fields lost: %v", got)
+	}
+	if old["reason"] != "" || old["hold"] != "" || len(old["waits"].([]any)) != 0 {
+		t.Fatalf("an older tower reads as: %v", old)
 	}
 }

@@ -1136,8 +1136,7 @@
   // Runner mode v1 (runner.js): the sheet, gates and banner; the server re-checks everything.
   const runnerUI = window.DeckRunner ? DeckRunner.mount({
     // runner start and a step's run/retry ask once more on HOLD
-    api: (method, path, body, ...rest) => (method === 'POST' && /\/runner\/(start|gate)$/.test(path)
-      ? postHeld(path, body, 'Run it anyway?') : api(method, path, body, ...rest)),
+    api: window.DeckChoices ? window.DeckChoices.heldApi(api, (q) => window.confirm(q)) : api,
     el, toast, authHeaders, openArmSheet, loadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
   }) : null;
 
