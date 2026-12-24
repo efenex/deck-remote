@@ -257,6 +257,8 @@ type towerReplyReq struct {
 	Text string `json:"text"`
 	// Set by a choice button only: the ask revision it was drawn from (tower_choices.go).
 	ChoiceRev string `json:"choice_rev,omitempty"`
+	// On a button for an ask on HOLD: the hold text the operator confirmed (tower_hold.go).
+	HoldOK string `json:"hold_ok,omitempty"`
 }
 
 // POST /api/rc/tower/reply {ask, text[, choice_rev]} — the operator's answer to an open ask,
@@ -294,6 +296,12 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
 			return
 		}
+		// before the reservation: an unconfirmed tap leaves the buttons as they were
+		if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
+			extra["error"] = why
+			writeJSON(w, code, extra)
+			return
+		}
 		if prior, free := s.reserveChoice(req.Ask, rev, req.Text); !free {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "already_sent", "error": "already answered: " + prior.Reply, "choice": prior})
 			return
@@ -317,7 +325,13 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	target := s.cfg.towerSession
-	s.towerLog(map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)})
+	logged := map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)}
+	if rev != "" && req.HoldOK != "" { // a button on HOLD: the confirmed text, from the feed
+		if h := holdOf(ask); h.why == req.HoldOK {
+			logged["hold_confirmed"] = h.why
+		}
+	}
+	s.towerLog(logged)
 	queued := s.queue.submit("tower:"+target, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 		defer cancel()

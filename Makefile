@@ -10,6 +10,7 @@ build:
 	go build -ldflags "$(LDFLAGS)" -o deck-remote .
 
 test:
+	@command -v sqlite3 >/dev/null || echo 'WARNING: no sqlite3 program, the Go tests that run it are skipped (go test -v shows them)'
 	go test ./... && node --test web/
 
 # Browser end-to-end: system Chrome (full suite), WebKit (mock fixtures).

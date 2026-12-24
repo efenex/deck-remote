@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=76"></script>
+<script src="/theme.js?v=77"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -748,7 +748,9 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tower .tfolded{margin:6px 10px}.tower .tfolded>summary,.tower .tfrow>summary{cursor:pointer;font-size:13px;padding:6px 2px}.tower .tfrow{margin-left:6px}
 .tower .tsechead{display:flex;align-items:baseline;margin:16px 12px 6px;font-size:13px;letter-spacing:.05em;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
 .tower .tsechead .tnum{color:#565f89;min-width:22px}.tower .tsechead .tsectitle{text-transform:uppercase;font-weight:600}.tower .tsechead .tcount{color:var(--muted,#737aa2)}
+.tchoice-age{font-size:12.5px;color:#e0af68}
 .tower .thead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px}.tower .tfoldhead{cursor:pointer}
+.tower .treason{font-size:12px;font-weight:600;color:#e0af68;white-space:pre}.tower .thold{color:#bb9af7}.tower .tholdline{font-size:13px;margin:4px 0;overflow-wrap:anywhere}.tower .tholdhead .thold{overflow-wrap:anywhere;min-width:0;flex:1}.tower .twaits{font-size:12.5px;color:#e0af68;margin:4px 0;overflow-wrap:anywhere}
 .tower .tcard.done{opacity:.8}.tower .tglyph{font-size:14px}
 .tower .tblocks{margin:6px 0}.tower .tpara{font-size:14px;line-height:1.4;margin:3px 0;overflow-wrap:anywhere}.tower .tk-item,.tower .tk-bullet{padding-left:14px;text-indent:-14px}
 .tower .tgap{height:6px}.tower .tmark{color:#7aa2f7}.tower .tlink{color:#7dcfff;text-decoration:underline;overflow-wrap:anywhere}
@@ -1081,25 +1083,25 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=76"></script>
-<script src="/viewport.js?v=76"></script>
-<script src="/pulse.js?v=76"></script>
-<script src="/runbang.js?v=76"></script>
-<script src="/runner.js?v=76"></script>
-<script src="/armdiag.js?v=76"></script>
-<script src="/pair.js?v=76"></script>
-<script src="/thread.js?v=76"></script>
-<script src="/subagents.js?v=76"></script>
-<script src="/markdown.js?v=76"></script>
-<script src="/gestures.js?v=76"></script>
-<script src="/photos.js?v=76"></script>
-<script src="/sentfile.js?v=76"></script>
-<script src="/network.js?v=76"></script>
-<script src="/backlog.js?v=76"></script>
-<script src="/gatodo.js?v=76"></script>
-<script src="/recovery.js?v=76"></script>
-<script src="/choices.js?v=76"></script>
-<script src="/towerdraft.js?v=76"></script>
-<script src="/app.js?v=76"></script>
+<script src="/version.js?v=77"></script>
+<script src="/viewport.js?v=77"></script>
+<script src="/pulse.js?v=77"></script>
+<script src="/runbang.js?v=77"></script>
+<script src="/runner.js?v=77"></script>
+<script src="/armdiag.js?v=77"></script>
+<script src="/pair.js?v=77"></script>
+<script src="/thread.js?v=77"></script>
+<script src="/subagents.js?v=77"></script>
+<script src="/markdown.js?v=77"></script>
+<script src="/gestures.js?v=77"></script>
+<script src="/photos.js?v=77"></script>
+<script src="/sentfile.js?v=77"></script>
+<script src="/network.js?v=77"></script>
+<script src="/backlog.js?v=77"></script>
+<script src="/gatodo.js?v=77"></script>
+<script src="/recovery.js?v=77"></script>
+<script src="/choices.js?v=77"></script>
+<script src="/towerdraft.js?v=77"></script>
+<script src="/app.js?v=77"></script>
 </body>
 </html>

@@ -71,6 +71,11 @@
         r.error = err && err.status && err.status < 500 ? 'Not sent: ' + msg
           : 'Not confirmed: ' + msg + '. Tap again: a reply that did arrive is not sent twice.';
       },
+      // The operator said no to the HOLD question: nothing was sent.
+      cancel(id, rev, reply) {
+        const r = sends.get(id);
+        if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) sends.delete(id);
+      },
       // The delivery verdict (SSE).
       verdict(id, c) { const next = fromServer(c); if (next) sends.set(id, Object.assign(next, { final: true })); },
       // The server's records as of an overview read. A POST of our own in flight stays.
@@ -148,7 +153,31 @@
     return wrap;
   }
 
-  const api = { read, createStore, box, ARM_MIN_MS, ARM_MAX_MS };
+  // A button reply or a start for an ask on HOLD is refused once (code ask_held, tower_hold.go).
+  // This shows the hold and, on a yes only, repeats the request with that very text as hold_ok.
+  // A hold that changed meanwhile asks again. A no throws an error with .cancelled.
+  async function held(api, confirmFn, path, body, question) {
+    let send = body;
+    for (;;) {
+      try { return await api('POST', path, send); } catch (e) {
+        const d = e && e.data;
+        if (!d || d.code !== 'ask_held' || !d.hold || send.hold_ok === d.hold) throw e;
+        if (!confirmFn('HOLD' + (d.hold_label ? ' (' + d.hold_label + ')' : '') + ': ' + d.hold + '\n\n' + question)) {
+          const no = new Error('not started: on HOLD');
+          no.status = 409;
+          no.cancelled = true;
+          throw no;
+        }
+        send = Object.assign({}, body, { hold_ok: d.hold });
+      }
+    }
+  }
+
+  // The page's api() for runner mode: its two starting posts go through held().
+  const heldApi = (api, confirmFn) => (method, path, body, ...rest) => (method === 'POST' && /\/tower\/runner\/(start|gate)$/.test(path)
+    ? held(api, confirmFn, path, body, 'Run it anyway?') : api(method, path, body, ...rest));
+
+  const api = { read, createStore, box, held, heldApi, ARM_MIN_MS, ARM_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DeckChoices = api;
 }(typeof window !== 'undefined' ? window : globalThis));

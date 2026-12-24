@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -72,7 +73,7 @@ func (st *stubRunner) count(cmd string) int {
 // runServer: a tower-enabled server with a stub runner and tokens with the given cap sets.
 func runServer(t *testing.T) (*server, *stubRunner) {
 	t.Helper()
-	s, _ := towerTestServer(t, "ruben@example.com", towerFixture)
+	s, _ := towerTestServer(t, "ruben@example.com", madeNow(towerFixture))
 	s.cfg.towerRoot = t.TempDir()
 	st := &stubRunner{runOut: `{"id":"ask1:0:aaaaaaaa","class":"ro","log":"state/runs/x.log","pid":42,"timeout":120}` + "\n"}
 	s.towerExec = st.exec
@@ -487,5 +488,30 @@ func TestRunVerifyClosedAndMissingAsk(t *testing.T) {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body.String(), tc.want)
 			}
 		})
+	}
+}
+
+// A line started from the phone must outlive a restart of the service (KillMode=control-group):
+// only `run`, only under systemd on Linux; everything else starts as before.
+func TestOutlivesRestart(t *testing.T) {
+	s := &server{cfg: config{towerRoot: "/t"}}
+	run, env := s.runBangArgv("run", "--ask", "a"), []string{"PATH=/usr/bin"}
+	got, gotEnv, scoped := outlivesRestart("linux", "abc", run, env)
+	want := append([]string{systemdRun, "--user", "--scope", "--quiet", "--collect", "--"}, run...)
+	if !scoped || !reflect.DeepEqual(got, want) || len(gotEnv) != 2 || !strings.HasPrefix(gotEnv[1], "XDG_RUNTIME_DIR=/run/user/") {
+		t.Fatalf("scoped=%v argv=%q env=%q", scoped, got, gotEnv)
+	}
+	for name, c := range map[string]struct {
+		goos, inv string
+		argv      []string
+	}{
+		"mac":         {"darwin", "abc", run},
+		"not systemd": {"linux", "", run},
+		"verify":      {"linux", "abc", s.runBangArgv("verify", "--ask", "a")},
+		"log":         {"linux", "abc", s.runBangArgv("log", "run")},
+	} {
+		if got, gotEnv, scoped := outlivesRestart(c.goos, c.inv, c.argv, env); scoped || !reflect.DeepEqual(got, c.argv) || len(gotEnv) != 1 {
+			t.Errorf("%s: scoped=%v argv=%q env=%q", name, scoped, got, gotEnv)
+		}
 	}
 }

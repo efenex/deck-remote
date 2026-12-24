@@ -152,3 +152,54 @@ test('choices.js is loaded before app.js and cached by the service worker', () =
   assert.match(html, /<script src="\/choices\.js\?v=\d+"><\/script>[\s\S]*<script src="\/app\.js/);
   assert.match(sw, /'\/choices\.js\?v=\d+'/);
 });
+
+// A held ask (tower_hold.go): the server refuses once; only a yes repeats it with the hold's text.
+const HELD = () => Object.assign(new Error('on HOLD'), { status: 409, data: { code: 'ask_held', hold: 'key not back', hold_label: 'until 13:25' } });
+const holdServer = (calls) => async (method, path, body) => {
+  calls.push(body);
+  if (body.hold_ok !== 'key not back') throw HELD();
+  return { ok: true };
+};
+
+test('held: a yes repeats the request with the hold it showed', async () => {
+  const calls = [], asked = [];
+  await require('./choices.js').held(holdServer(calls), (q) => { asked.push(q); return true; }, '/x', { ask: 'a' }, 'Go anyway?');
+  assert.deepStrictEqual(calls, [{ ask: 'a' }, { ask: 'a', hold_ok: 'key not back' }]);
+  assert.deepStrictEqual(asked, ['HOLD (until 13:25): key not back\n\nGo anyway?']);
+});
+
+test('held: a no sends nothing more', async () => {
+  const calls = [];
+  await assert.rejects(require('./choices.js').held(holdServer(calls), () => false, '/x', { ask: 'a' }, 'Go?'), (e) => e.cancelled === true);
+  assert.strictEqual(calls.length, 1);
+});
+
+test('held: an ordinary request goes once and asks nothing', async () => {
+  let calls = 0;
+  await require('./choices.js').held(async () => { calls++; return {}; }, () => assert.fail('asked'), '/x', {}, 'Go?');
+  assert.strictEqual(calls, 1);
+});
+
+test('held: a cancelled tap leaves the button free', () => {
+  const store = require('./choices.js').createStore();
+  const choice = { reply: 'yes', confirm: false };
+  assert.strictEqual(store.tap('a', 'r1', choice, 1000), 'send');
+  store.cancel('a', 'r1', 'yes');
+  assert.strictEqual(store.view('a', 'r1').locked, false);
+  assert.strictEqual(store.tap('a', 'r1', choice, 9000), 'send');
+});
+
+test('heldApi: runner start and gate ask on HOLD, every other call goes through as it is', async () => {
+  const calls = [], asked = [];
+  const api = require('./choices.js').heldApi(async (...a) => {
+    calls.push(a);
+    if (a[1].includes('/runner/') && a[2] && !a[2].hold_ok) throw HELD();
+    return {};
+  }, (q) => { asked.push(q); return true; });
+  for (const p of ['start', 'gate']) await api('POST', '/api/rc/tower/runner/' + p, { ask: 'a' });
+  assert.strictEqual(asked.length, 2);
+  assert.deepStrictEqual(calls.map((c) => c[2].hold_ok), [undefined, 'key not back', undefined, 'key not back']);
+  calls.length = 0;
+  await api('GET', '/api/rc/tower/runner/gate?elevation=e', undefined, true);
+  assert.deepStrictEqual(calls, [['GET', '/api/rc/tower/runner/gate?elevation=e', undefined, true]]);
+});

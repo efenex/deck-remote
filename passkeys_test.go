@@ -315,7 +315,7 @@ type pkEnv struct {
 
 func pkServer(t *testing.T) *pkEnv {
 	t.Helper()
-	s, _ := towerTestServer(t, pkOperator, towerFixture)
+	s, _ := towerTestServer(t, pkOperator, madeNow(towerFixture))
 	s.cfg.publicURL = pkOrigin + "/"
 	s.cfg.towerRoot = t.TempDir()
 	run := &pkRunner{exp: 1_900_000_000, sigTS: "2026-10-21T20:00:00Z"}
