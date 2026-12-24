@@ -17,7 +17,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// storeRootRetry is how long a root picked while a store could not be read
+// stands before the rows are counted again.
+const storeRootRetry = time.Minute
+
+// rootPick is the root the row counts picked. A zero retryAt is final.
+type rootPick struct {
+	root    string
+	retryAt time.Time
+}
 
 func agentDeckRoots(home string) (xdg, legacy string) {
 	legacy = filepath.Join(home, ".agent-deck")
@@ -57,7 +68,9 @@ func agentDeckHooksDir(home string) (string, error) {
 //	        settle it
 //
 // Folders and marker are looked at on every read. The row counts are taken once
-// per process, as agent-deck does.
+// per process, as agent-deck does. Except when a root counts as unknown (no rows
+// seen and a store unreadable, e.g. locked by a writer for longer than our
+// timeout): then the pick only stands for storeRootRetry.
 func (st *statuslineStore) storeRoot(ctx context.Context) (string, error) {
 	xdg, legacy := agentDeckRoots(st.home)
 	holds := func(root string) (bool, error) {
@@ -84,8 +97,8 @@ func (st *statuslineStore) storeRoot(ctx context.Context) (string, error) {
 		return xdg, err
 	}
 	key := xdg + "\x00" + legacy
-	if root, ok := st.roots[key]; ok {
-		return root, nil
+	if p, ok := st.roots[key]; ok && (p.retryAt.IsZero() || time.Now().Before(p.retryAt)) {
+		return p.root, nil
 	}
 	x, err := st.countSessions(ctx, xdg)
 	if err != nil {
@@ -107,7 +120,11 @@ func (st *statuslineStore) storeRoot(ctx context.Context) (string, error) {
 	case l.unknown() && !x.unknown():
 		root = xdg
 	}
-	st.roots[key] = root
+	pick := rootPick{root: root}
+	if x.unknown() || l.unknown() {
+		pick.retryAt = time.Now().Add(storeRootRetry)
+	}
+	st.roots[key] = pick
 	return root, nil
 }
 
@@ -130,7 +147,7 @@ func (st *statuslineStore) countSessions(ctx context.Context, root string) (stor
 		}
 		db := filepath.Join(profiles, e.Name(), "state.db")
 		if _, err := os.Stat(db); err == nil {
-			out, err := st.sqlite(ctx, db, "select count(*) from instances")
+			out, err := st.sqlite(ctx, "-list", "-noheader", db, "select count(*) from instances") // a sqliterc may set headers or a mode
 			n, convErr := strconv.Atoi(strings.TrimSpace(string(out)))
 			if err != nil || convErr != nil {
 				rows.unreadable++

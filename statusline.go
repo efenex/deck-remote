@@ -108,12 +108,13 @@ type statuslineSnap struct {
 }
 
 type statuslineStore struct {
-	mu     sync.Mutex // also single-flights the read
-	m      map[string]statuslineCacheEntry
-	run    func(ctx context.Context, db string) ([]byte, error) // test seam
-	home   string
-	roots  map[string]string // both data folders populated: the one the row counts picked
-	warned time.Time
+	mu        sync.Mutex // also single-flights the read
+	m         map[string]statuslineCacheEntry
+	run       func(ctx context.Context, db string) ([]byte, error)     // test seam: the table read
+	runSqlite func(ctx context.Context, args []string) ([]byte, error) // test seam: the program
+	home      string
+	roots     map[string]rootPick // both data folders populated: what the row counts picked
+	warned    time.Time
 
 	execSqlite atomic.Int64
 }
@@ -124,7 +125,7 @@ type statuslineCacheEntry struct {
 }
 
 func newStatuslineStore(home string) *statuslineStore {
-	return &statuslineStore{m: map[string]statuslineCacheEntry{}, roots: map[string]string{}, home: home}
+	return &statuslineStore{m: map[string]statuslineCacheEntry{}, roots: map[string]rootPick{}, home: home}
 }
 
 func (st *statuslineStore) dbPath(ctx context.Context, profile string) (string, error) {
@@ -157,6 +158,9 @@ func (st *statuslineStore) sqlite(ctx context.Context, args ...string) ([]byte, 
 		bin = "/usr/bin/sqlite3" // launchd's PATH may not carry it; stock on macOS
 	}
 	st.execSqlite.Add(1)
+	if st.runSqlite != nil {
+		return st.runSqlite(ctx, args)
+	}
 	return exec.CommandContext(ctx, bin, append([]string{"-readonly", "-cmd", ".timeout 1500"}, args...)...).Output()
 }
 
