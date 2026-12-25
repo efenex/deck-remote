@@ -24,7 +24,8 @@ import (
 const defaultPushSubject = "https://github.com/efenex/deck-remote"
 
 // pushPrefs are the server-honored per-event + quiet-hours preferences. They are
-// global (single-user tailnet daemon) and pushed from the PWA via /push/prefs.
+// global (single-user tailnet daemon): the PWA shows them (GET /push/prefs) and changes one when
+// its switch is tapped (POST /push/prefs with that switch only).
 //
 // Kind/pref mapping (the watcher's server vocabulary differs from the client's):
 //   - server Kind "approval"/"question" <- client pref Approve (needs attention)
@@ -109,7 +110,8 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		retryPath: filepath.Join(dir, "deck-remote-push-retry.json"),
 	}
 	if b, err := os.ReadFile(pm.prefsPath); err == nil {
-		var p pushPrefs
+		// A setting that is newer than the file keeps its default instead of reading as off.
+		p := defaultPushPrefs()
 		if json.Unmarshal(b, &p) == nil {
 			pm.prefs = p
 		}
@@ -231,6 +233,19 @@ func (pm *pushManager) setPrefs(p pushPrefs) {
 	defer pm.mu.Unlock()
 	pm.prefs = p
 	pm.savePrefsLocked()
+}
+
+// changePrefs lays the fields of a JSON object over the current settings.
+func (pm *pushManager) changePrefs(body []byte) error {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	p := pm.prefs
+	if err := json.Unmarshal(body, &p); err != nil {
+		return err
+	}
+	pm.prefs = p
+	pm.savePrefsLocked()
+	return nil
 }
 
 // inQuiet reports whether the minute-of-day `cur` falls inside the configured
@@ -498,16 +513,32 @@ func (s *server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handlePushPrefs stores the server-honored per-event + quiet-hours prefs (global,
-// single-user). Times are minutes-from-midnight in the daemon's local TZ.
+// handlePushPrefs changes the server-honored per-event + quiet-hours prefs that the body names;
+// the others stay. They hold for every device, so this needs the act right, like an approval.
+// Times are minutes-from-midnight in the daemon's local TZ.
 func (s *server) handlePushPrefs(w http.ResponseWriter, r *http.Request) {
-	var p pushPrefs
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	if device, reason := s.towerActionOK(r); reason != "" {
+		s.towerLog(map[string]any{"action": r.URL.Path, "allowed": false, "device": device, "login": tsLogin(r), "reason": reason})
+		httpError(w, http.StatusForbidden, "changing notification settings needs an act-capable device token and the operator's identity: "+reason)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err == nil {
+		err = s.push.changePrefs(body)
+	}
+	if err != nil {
 		httpError(w, http.StatusBadRequest, "invalid prefs")
 		return
 	}
-	s.push.setPrefs(p)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.handlePushPrefsGet(w, r)
+}
+
+// GET /api/rc/push/prefs — the settings in force, for display.
+func (s *server) handlePushPrefsGet(w http.ResponseWriter, r *http.Request) {
+	s.push.mu.Lock()
+	p := s.push.prefs
+	s.push.mu.Unlock()
+	writeJSON(w, http.StatusOK, p)
 }
 
 func (s *server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {

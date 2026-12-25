@@ -375,6 +375,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/rc/push/presence", s.auth(http.HandlerFunc(s.handlePushPresence)))
 	mux.Handle("POST /api/rc/push/test", s.auth(http.HandlerFunc(s.handlePushTest)))
 	mux.Handle("POST /api/rc/push/notify", s.auth(http.HandlerFunc(s.handlePushNotify)))
+	mux.Handle("GET /api/rc/push/prefs", s.auth(http.HandlerFunc(s.handlePushPrefsGet)))
 	mux.Handle("POST /api/rc/push/prefs", s.auth(http.HandlerFunc(s.handlePushPrefs)))
 	mux.Handle("GET /api/rc/notifications", s.auth(http.HandlerFunc(s.handleNotifications)))
 	// tower overview tab (tower.go): reads on any token, actions on act-cap device token + tailscale identity

@@ -4535,12 +4535,7 @@
       }
     }
 
-    // Quiet-hours row visibility + values follow the prefs.
-    const qr = $('#quietRow');
-    if (qr) qr.hidden = !prefs.quietOn;
-    const qs = $('#quietStart'), qe = $('#quietEnd');
-    if (qs && prefs.quietStart) qs.value = prefs.quietStart;
-    if (qe && prefs.quietEnd) qe.value = prefs.quietEnd;
+    loadServerPrefs();
 
     // fetch config (graceful enabled:false)
     if (!state.pushConfig) {
@@ -4567,12 +4562,6 @@
       try { await api('POST', '/api/rc/push/subscribe', existing.toJSON()); held = true; }
       catch (e) { heldErr = e.message; }
     }
-
-    // Re-sync client prefs to the server whenever we're already subscribed. The
-    // persisted server prefs file predates any newly-added pref (e.g. `stall`),
-    // which JSON-decodes to false; pushing the current client prefs on load makes
-    // new defaults take effect without requiring a manual toggle.
-    if (existing) pushPrefsToServer();
 
     // iOS exposes PushManager ONLY in an installed (home-screen) PWA, so on iOS
     // a Safari/Brave TAB always fails pushSupported(). Check install state FIRST
@@ -4609,22 +4598,51 @@
     subText.innerHTML = html;
   }
 
-  // Push the server-honored prefs (per-event approve/finished + quiet-hours) to
-  // the daemon. Times are sent as minutes-from-midnight (local). Best-effort.
-  async function pushPrefsToServer() {
-    const [sh, sm] = (prefs.quietStart || '22:00').split(':').map(Number);
-    const [eh, em] = (prefs.quietEnd || '07:00').split(':').map(Number);
-    try {
-      await api('POST', '/api/rc/push/prefs', {
-        approve: !!prefs.approve,
-        finished: !!prefs.finished,
-        stall: !!prefs.stall,
-        quietOn: !!prefs.quietOn,
-        quietStart: sh * 60 + sm,
-        quietEnd: eh * 60 + em,
-      });
-    } catch (_) {}
+  // These settings live on the server, one set for all devices. This page shows them and changes
+  // one when its switch is tapped; it never writes its own copy over them.
+  const SERVER_PREFS = ['approve', 'finished', 'stall', 'quietOn'];
+  const minutes = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  const clock = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+
+  function showServerPrefs(p) {
+    if (!p) return;
+    SERVER_PREFS.forEach((k) => { if (typeof p[k] === 'boolean') prefs[k] = p[k]; });
+    ['quietStart', 'quietEnd'].forEach((k) => { if (p[k] >= 0 && p[k] < 1440) prefs[k] = clock(p[k]); });
+    savePrefs(prefs);
+    paintPrefs();
   }
+  function paintPrefs() {
+    $$('.toggle[data-pref]').forEach((tg) => tg.classList.toggle('on', !!prefs[tg.dataset.pref]));
+    const qr = $('#quietRow');
+    if (qr) qr.hidden = !prefs.quietOn;
+    const qs = $('#quietStart'), qe = $('#quietEnd');
+    if (qs && prefs.quietStart) qs.value = prefs.quietStart;
+    if (qe && prefs.quietEnd) qe.value = prefs.quietEnd;
+  }
+  let prefsRead = 0; // a read that was under way when a switch was tapped is old news
+  async function loadServerPrefs() {
+    paintPrefs();
+    const mine = ++prefsRead;
+    try {
+      const p = await api('GET', '/api/rc/push/prefs');
+      if (mine === prefsRead) showServerPrefs(p);
+    } catch (_) { /* the last known settings stay on screen */ }
+  }
+  // change: only what was tapped. Quiet hours go with their times, which the server may not have yet.
+  async function changeServerPrefs(change, before) {
+    const mine = ++prefsRead;
+    try {
+      const p = await api('POST', '/api/rc/push/prefs', change);
+      if (mine === prefsRead) showServerPrefs(p);
+    } catch (e) {
+      toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
+      if (mine !== prefsRead) return;
+      Object.assign(prefs, before);
+      savePrefs(prefs);
+      loadServerPrefs();
+    }
+  }
+  const quietTimes = () => ({ quietStart: minutes(prefs.quietStart || '22:00'), quietEnd: minutes(prefs.quietEnd || '07:00') });
 
   async function enablePush() {
     if (!pushSupported()) return;
@@ -4648,7 +4666,6 @@
         applicationServerKey: urlBase64ToUint8Array((cfg.vapidPublicKey || cfg.publicKey)),
       });
       await api('POST', '/api/rc/push/subscribe', sub.toJSON());
-      await pushPrefsToServer();
       toast('Notifications on', 'You\'ll get pushed when a session needs you.');
     } catch (e) {
       toast('Could not enable push', e.message);
@@ -4668,13 +4685,13 @@
     }
     tg.addEventListener('click', () => {
       const key = tg.dataset.pref;
+      const before = { [key]: !!prefs[key] };
       prefs[key] = !prefs[key];
       tg.classList.toggle('on', prefs[key]);
       savePrefs(prefs);
       if (key === 'quietOn') { const qr = $('#quietRow'); if (qr) qr.hidden = !prefs.quietOn; }
       if (key === 'debugLayout') layoutDebug(prefs.debugLayout);
-      // Sync the server-honored prefs (cheap; harmless before any subscription).
-      if (key === 'approve' || key === 'finished' || key === 'stall' || key === 'quietOn') pushPrefsToServer();
+      if (SERVER_PREFS.includes(key)) changeServerPrefs(Object.assign({ [key]: prefs[key] }, key === 'quietOn' ? quietTimes() : {}), before);
     });
   });
   // Quiet-hours time inputs.
@@ -4682,10 +4699,12 @@
     const el = $(sel);
     if (!el) return;
     el.addEventListener('change', () => {
+      if (!el.value) { paintPrefs(); return; }
+      const before = { quietStart: prefs.quietStart, quietEnd: prefs.quietEnd };
       if (sel === '#quietStart') prefs.quietStart = el.value;
       else prefs.quietEnd = el.value;
       savePrefs(prefs);
-      pushPrefsToServer();
+      changeServerPrefs(quietTimes(), before);
     });
   });
   $('#btnEnablePush').addEventListener('click', enablePush);
@@ -5214,7 +5233,6 @@
       openSession(params.get('session'));
     }
     refreshPushUI();
-    pushPrefsToServer(); // sync server-honored prefs once on launch
   }
 
   // Entry point. A #pair= link (the QR opened outside the app) pairs right away in the home-screen
