@@ -18,7 +18,7 @@ test('Tower reply leaves tab navigation reachable with stale keyboard metrics', 
     const p = new URL(r.request().url()).pathname;
     if (p.endsWith('/reply')) {
       replies.push(r.request().postDataJSON());
-      return r.fulfill({ status: replyStatus, json: replyStatus === 202 ? { requestId: 'fixture' } : { error: 'fixture refusal' } });
+      return r.fulfill({ status: replyStatus, json: replyStatus === 202 ? { requestId: 'fixture', state: 'sent' } : { error: 'fixture refusal' } });
     }
     if (p.endsWith('/whoami')) return r.fulfill({ json: { actions_enabled: true, act: true } });
     if (p.endsWith('/model')) return r.fulfill({ json: { model: {
