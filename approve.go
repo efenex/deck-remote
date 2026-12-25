@@ -123,6 +123,9 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// approveWait is the pause between two looks at the screen after a key (a test seam).
+var approveWait = 400 * time.Millisecond
+
 // pollDialogCleared re-reads the pane a few times to confirm the permission
 // dialog disappeared after the approve keystroke.
 func (s *server) pollDialogCleared(ctx context.Context, id string) bool {
@@ -130,7 +133,7 @@ func (s *server) pollDialogCleared(ctx context.Context, id string) bool {
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(400 * time.Millisecond):
+		case <-time.After(approveWait):
 		}
 		pane, err := s.sessionPane(ctx, id)
 		if err == nil && !isClaudePermissionPrompt(pane) {

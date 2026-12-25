@@ -4079,7 +4079,7 @@
           await checkAttention(s, false, true);
         }
         const secs = ((Date.now() - attnSend.t0) / 1000).toFixed(1);
-        const label = !r.cleared ? 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
+        const label = !r.cleared ? r.reason || 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
           ['answer', 'submit'].includes(action) ? '✓ answers submitted' : '✓ response sent';
         ensureConvo(s.id).push({ role: 'note', content: label + ' · ' + secs + ' s', ts: Date.now() / 1000 });
         renderConvo(s.id); renderDeck();

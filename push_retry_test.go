@@ -402,7 +402,7 @@ func TestTransportErrorHidesEndpoint(t *testing.T) {
 func (r *retryRig) keys() string {
 	r.t.Helper()
 	r.write("answered", composer(r.t))
-	bin, calls := fakeTmux(r.t, `case "$*" in *--enter*) cp "$PROMPT_DIR/answered" "$PROMPT_DIR/pane";; esac
+	bin, calls := fakeTmux(r.t, `case "$*" in *--text*) cp "$PROMPT_DIR/answered" "$PROMPT_DIR/pane";; esac
 exit 0`)
 	r.s.cfg.bin = bin
 	return calls
@@ -429,8 +429,8 @@ func TestApproveAfterSecondTry(t *testing.T) {
 	if code := r.respond(card.AttentionID, "approve-once"); code != 200 {
 		t.Fatalf("approve: HTTP %d", code)
 	}
-	if got := mustLines(t, calls); len(got) != 2 || !strings.Contains(got[0], "--text 1") || !strings.Contains(got[1], "--enter") {
-		t.Fatalf("want 1 then Enter, got %q", got)
+	if got := mustLines(t, calls); len(got) != 1 || !strings.Contains(got[0], "--text 1") {
+		t.Fatalf("want 1 and no blind Enter, got %q", got)
 	}
 	r.wantCard(0, "closed", closedByPhone, "approved")
 	r.later(time.Hour)

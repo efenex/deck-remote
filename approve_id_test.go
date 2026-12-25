@@ -113,8 +113,8 @@ esac`)
 				}
 			}
 			keys := mustLines(t, log)
-			if len(keys) != 2 || !strings.Contains(keys[0], "--text 1 --primary") || !strings.Contains(keys[1], "--enter") {
-				t.Fatalf("want 1 then Enter, got %q", keys)
+			if len(keys) != 1 || !strings.Contains(keys[0], "--text 1 --primary") {
+				t.Fatalf("want 1 and no blind Enter, got %q", keys)
 			}
 		})
 	}

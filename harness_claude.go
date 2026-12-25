@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -153,14 +154,69 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 	if cur, _ := a.Attention(ctx, se, pane, true); cur.ID != req.AttentionID {
 		return attentionResponseResult{}, fmt.Errorf("approval dialog changed")
 	}
+	if _, busy := askRunning.LoadOrStore(se.ID, true); busy {
+		return attentionResponseResult{}, errAskBusy // the first tap's key may be answering it now
+	}
+	defer askRunning.Delete(se.ID)
+	mark := a.transcriptMark(se)
 	if err := a.s.sendKeyText(ctx, se.ID, "1"); err != nil {
 		return attentionResponseResult{}, err
 	}
-	if err := a.s.sendKeyEnter(ctx, se.ID); err != nil {
-		return attentionResponseResult{}, err
+	// Nothing blind after the first key: if "1" already answered, an Enter would approve
+	// the next prompt unseen. By default there is no second key at all.
+	if a.s.cfg.approveEnter && a.stillSameDialog(ctx, se, &req, pane, mark) {
+		if err := a.s.sendKeyEnter(ctx, se.ID); err != nil {
+			return attentionResponseResult{}, err
+		}
 	}
-	cleared := a.s.pollDialogCleared(ctx, se.ID)
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared}, nil
+	res := attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true}
+	if res.Cleared = a.s.pollDialogCleared(ctx, se.ID); !res.Cleared {
+		res.Reason = "The key was sent, but a request is still on the screen. Look at it before you approve again."
+	}
+	return res, nil
+}
+
+// transcriptMark changes with every record Claude writes for this session, "" when no
+// transcript is known. A waiting prompt writes nothing; an answered one does before the
+// next prompt can come up.
+func (a claudeAdapter) transcriptMark(se sessionInfo) string {
+	if a.s.replies == nil {
+		return ""
+	}
+	e, mark := a.s.replies.confirmed(se.ID), ""
+	for _, id := range []string{e.envID, e.claudeID, se.ClaudeSessionID} {
+		if path := findTranscript(id, se.Path); path != "" {
+			if fi, err := os.Stat(path); err == nil {
+				mark += fmt.Sprintf("%s:%d:%d;", path, fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+	}
+	return mark
+}
+
+// stillSameDialog looks at the screen for a second after the first key. Only when every look
+// shows the same dialog under the same rows, and Claude recorded nothing since, is it the
+// request that was approved and not an identical one after it. Any doubt is a no.
+func (a claudeAdapter) stillSameDialog(ctx context.Context, se sessionInfo, req *attentionResponseRequest, before, mark string) bool {
+	want, ok := screenToDialogEnd(before)
+	if !ok || mark == "" {
+		return false
+	}
+	for range 3 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(approveWait):
+		}
+		pane, err := a.s.guardedPane(ctx, se, req)
+		if err != nil || !isClaudePermissionPrompt(pane) {
+			return false
+		}
+		if now, ok := screenToDialogEnd(pane); !ok || now != want {
+			return false
+		}
+	}
+	return a.transcriptMark(se) == mark
 }
 
 // pendingAsk finds the session's unanswered AskUserQuestion in its transcript. The candidate

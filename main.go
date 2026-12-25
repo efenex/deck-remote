@@ -60,6 +60,10 @@ type config struct {
 	towerRoot        string // tower checkout (journal.py, tower_tui.py); default derived from towerOverview
 	towerModelScript string // scripts/tower_model.py; default next to the binary
 
+	// approveEnter sends Enter after "1" when the same Claude dialog is still waiting. Off
+	// until a live check shows that "1" alone does not answer it (harness_claude.go).
+	approveEnter bool
+
 	stallPolls int // consecutive unchanged polls before a working session is flagged stalled
 
 	docExts  string // comma-separated extensions the doc viewer may read; empty = defaultDocExts
@@ -99,6 +103,7 @@ func loadConfig() config {
 	flag.StringVar(&c.towerSession, "tower-session", def("DECK_REMOTE_TOWER_SESSION", "tower"), "agent-deck session that receives tower replies")
 	flag.StringVar(&c.towerRoot, "tower-root", def("DECK_REMOTE_TOWER_ROOT", ""), "tower checkout holding scripts/journal.py + tower_tui.py (default: derived from --tower-overview)")
 	flag.StringVar(&c.towerModelScript, "tower-model-script", def("DECK_REMOTE_TOWER_MODEL_SCRIPT", ""), "path to scripts/tower_model.py (default: next to the binary)")
+	flag.BoolVar(&c.approveEnter, "approve-enter", def("DECK_REMOTE_APPROVE_ENTER", "") == "1", "after the key 1, press Enter too if the same Claude permission dialog is still waiting; only for a Claude version where 1 alone does not answer it")
 	flag.StringVar(&c.docRoots, "doc-roots", def("DECK_REMOTE_DOC_ROOTS", ""), "comma-separated directories the doc viewer (GET /api/rc/doc) may read; ~/ expands; default "+defaultDocRoots)
 	flag.StringVar(&c.docExts, "doc-exts", def("DECK_REMOTE_DOC_EXTS", ""), "comma-separated file extensions the doc viewer may read; default "+defaultDocExts+" (add .log knowingly: logs carry tokens and env dumps)")
 	flag.StringVar(&c.sentFileRoots, "sent-file-roots", def("DECK_REMOTE_SENT_FILE_ROOTS", ""), "comma-separated directories, besides the doc roots, that files a session sent with SendUserFile may be opened from (e.g. /tmp); default none")

@@ -109,8 +109,8 @@ esac`)
 		t.Fatalf("approve against a ticking dialog refused: %+v %v", res, err)
 	}
 	log, _ := os.ReadFile(adLog)
-	if !strings.Contains(string(log), "--text 1") || !strings.Contains(string(log), "--enter") {
-		t.Errorf("keystrokes not sent:\n%s", log)
+	if !strings.Contains(string(log), "--text 1") || strings.Contains(string(log), "--enter") {
+		t.Errorf("want the key 1 and no blind Enter:\n%s", log)
 	}
 }
 

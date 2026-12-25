@@ -132,6 +132,19 @@ func claudeDialogEnd(lines []string, selected int) int {
 	return -1
 }
 
+// screenToDialogEnd is everything from the top of the capture to the live dialog's footer,
+// without the ticking countdown. Rows below it (background tasks) move on their own.
+func screenToDialogEnd(pane string) (string, bool) {
+	stable, _ := stripClaudeCountdown(pane)
+	lines := cleanPaneLines(stable)
+	selected := claudeSelectedRow(lines)
+	if selected < 0 {
+		return "", false
+	}
+	end := claudeDialogEnd(lines, selected)
+	return strings.Join(lines[:end+1], "\n"), end >= 0
+}
+
 type claudeDialogText struct {
 	text  string // what the card shows
 	uncut string // what its ID is made from
