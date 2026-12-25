@@ -33,11 +33,11 @@ test('one send: a second tap while the first is under way, or after it, does not
   assert.strictEqual(s.tap('sync', 'r1', TWO, 5), 'ignore');
   assert.strictEqual(s.tap('sync', 'r1', DEL, 2000), 'ignore');
   assert.strictEqual(s.tap('sync', 'r2', TWO, 3000), 'ignore', 'in flight: not even on a newer revision');
-  assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'sent', text: 'sent: git sync two' });
+  assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'warn', text: 'sending: git sync two' });
   s.accepted('sync', 'r1', 'git sync two');
   assert.strictEqual(s.tap('sync', 'r1', TWO, 60000), 'ignore');
   assert.strictEqual(s.view('sync', 'r2').locked, false);
-  assert.match(s.view('sync', 'r2').text, /sent earlier: git sync two\. The ask has changed/);
+  assert.match(s.view('sync', 'r2').text, /waiting for tower: git sync two\. The ask has changed/);
 });
 
 test('confirm needs a second tap, and a double tap is not one', () => {
@@ -113,6 +113,22 @@ test("the server's records survive a reload and never undo a POST in flight", ()
   assert.strictEqual(s.view('other', 'r1').locked, true);
 });
 
+// What the server knows is what the phone says: "sent" only once tower has it.
+test('waiting, delivered, failed and unknown read differently', () => {
+  const s = C.createStore();
+  const at = (state, error) => { s.sync({ sync: { rev: 'r1', reply: 'go left', state, error } }); return s.view('sync', 'r1'); };
+  assert.deepStrictEqual(at('sending'), { locked: true, kind: 'warn', text: 'waiting for tower: go left' });
+  assert.deepStrictEqual(at('sent'), { locked: true, kind: 'sent', text: 'sent: go left' });
+  assert.match(at('unknown').text, /^not confirmed: go left/);
+  assert.strictEqual(at('failed', 'target busy').text, 'Not sent: target busy');
+  s.tap('sync', 'r1', TWO, 0);
+  s.accepted('sync', 'r1', TWO.reply);
+  assert.strictEqual(s.view('sync', 'r1').text, 'waiting for tower: ' + TWO.reply);
+  s.verdict('sync', { rev: 'r1', reply: TWO.reply, state: 'sent' });
+  at('sent');
+  assert.strictEqual(s.view('sync', 'r1').text, 'sent: go left');
+});
+
 // --- the DOM box, on a minimal element stub ---------------------------------
 function stubDoc() {
   const mk = (tag) => {
@@ -128,7 +144,7 @@ function stubDoc() {
 }
 const click = (b) => { if (!b.disabled) b.listeners.click({ stopPropagation() {} }); };
 
-test('box: labels as text, one send, buttons off and "sent: <reply>" at once', () => {
+test('box: labels as text, one send, buttons off and "sending: <reply>" at once', () => {
   const store = C.createStore(), sent = [];
   const ask = { choices_rev: 'r1', choices: [{ reply: 'a', label: '<img src=x>' }, { reply: 'b', advice: true }] };
   const box = C.box(stubDoc(), 'sync', ask, store, (id, rev, c) => sent.push([id, rev, c.reply]), () => box.paint());
@@ -142,7 +158,7 @@ test('box: labels as text, one send, buttons off and "sent: <reply>" at once', (
   assert.deepStrictEqual(sent, [['sync', 'r1', 'a']]);
   assert.strictEqual(a.disabled, true);
   assert.strictEqual(b.disabled, true);
-  assert.strictEqual(status.textContent, 'sent: a');
+  assert.strictEqual(status.textContent, 'sending: a');
   assert.strictEqual(C.box(stubDoc(), 'sync', { text: 'no choices' }, store, () => {}, () => {}), null);
 });
 

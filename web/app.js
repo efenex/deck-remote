@@ -560,6 +560,7 @@
     // towerdraft.js): per ask id, persisted. renderPending: a refresh deferred while the operator
     // is typing / mid-tap / sending; replyInFlight: a reply is being confirmed or posted.
     backlogDeferDate: '', drafts: window.DeckDrafts.createStore((() => { try { return localStorage; } catch (_) { return null; } })()),
+    sends: window.DeckDrafts.createSends((() => { try { return localStorage; } catch (_) { return null; } })()),
     renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0 };
 
   async function initTower() {
@@ -645,28 +646,40 @@
     tower.replyInFlight = true; // no rebuild between the confirm and the answer: ta / btn stay live
     try {
       if (!confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
-      btn.disabled = true;
+      const client = tower.sends.begin(askId, text);
+      paintTyped();
       try {
-        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text });
-        toast('Reply sent', 'tower will journal ask ' + askId + ' as answered (' + ((r && r.requestId) || '') + ')');
-        // the draft goes only now, and only if it is still what was sent (more typed meanwhile stays)
-        // (the store, not ta, is the truth: the operator's own fold tap during the POST may have replaced the box)
-        if (tower.drafts.get(askId).trim() === text) tower.drafts.clear(askId);
-        if ((ta.value || '').trim() === text) ta.value = '';
-        $$('#towerList textarea').forEach((t) => { if (t.dataset.ask === askId && (t.value || '').trim() === text) t.value = ''; });
+        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client });
+        tower.sends.accepted(askId, client, r); // the draft stays until tower has it
       } catch (e) {
-        toast('Reply refused', e.message || String(e)); // the draft stays
-      } finally { btn.disabled = false; }
+        const sure = !!e.status && e.status < 500;
+        tower.sends.refused(askId, client, sure, e.message || String(e));
+        toast(sure ? 'Reply refused' : 'No answer', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
+      }
+      paintTyped();
     } finally {
       tower.replyInFlight = false;
       towerFlush();
     }
   }
 
+  // Shows what became of typed answers, and drops a draft only once tower has that very text
+  // (more typed meanwhile stays).
+  function paintTyped() {
+    tower.sends.asks().forEach((askId) => {
+      const text = tower.sends.takeDelivered(askId);
+      if (text == null) return;
+      if (tower.drafts.get(askId).trim() === text) tower.drafts.clear(askId);
+      $$('#towerList textarea').forEach((t) => { if (t.dataset.ask === askId && (t.value || '').trim() === text) t.value = ''; });
+    });
+    $$('.treplywrap').forEach((b) => { if (b.paint) b.paint(); });
+  }
+
   // One-tap answers (choices.js): the same road as a typed reply, plus the ask revision tapped.
   const choiceStore = window.DeckChoices ? window.DeckChoices.createStore() : null;
   // Every tower read carries the server's send records; an older server has none and gets no buttons.
   function takeChoiceSends(r) {
+    if (r && r.typed_sends) { tower.sends.sync(r.typed_sends); paintTyped(); }
     if (!choiceStore || !r || !r.overview) return;
     choiceStore.supported = !!r.choice_sends;
     choiceStore.sync(r.choice_sends);
@@ -715,13 +728,32 @@
     const ta = document.createElement('textarea'); ta.placeholder = 'Answer this ask… (goes to tower)';
     ta.dataset.ask = askId;
     ta.value = tower.drafts.get(askId);
-    ta.addEventListener('input', () => tower.drafts.set(askId, ta.value));
+    ta.addEventListener('input', () => { tower.drafts.set(askId, ta.value); wrap.paint(); });
     const rb = el('button', '', 'Reply');
     // a tap on Reply must not blur the box first (the blur would let a pending refresh rebuild it)
     rb.addEventListener('mousedown', (e) => e.preventDefault());
     rb.addEventListener('click', () => towerReply(askId, ta, rb));
     rr.append(ta, rb);
-    return rr;
+    const wrap = el('div', 'treplywrap');
+    const line = el('div', 'tchoice-status');
+    line.setAttribute('role', 'status');
+    const back = towerBtn('Use this text again', '', () => {
+      const v = tower.sends.view(askId);
+      ta.value = (v && v.restore) || '';
+      tower.drafts.set(askId, ta.value);
+      wrap.paint();
+    });
+    wrap.paint = () => {
+      const v = tower.sends.view(askId), text = (ta.value || '').trim();
+      line.hidden = !v;
+      line.textContent = v ? v.text : '';
+      line.className = 'tchoice-status' + (v ? ' ' + v.kind : '');
+      back.hidden = !(v && v.restore && !text);
+      rb.disabled = tower.sends.busy(askId, text);
+    };
+    wrap.append(rr, line, back);
+    wrap.paint();
+    return wrap;
   }
 
   // A draft whose ask is gone (closed, or answered elsewhere) is never dropped silently: it shows
@@ -1747,7 +1779,7 @@
   const INBOX_KIND = {
     approval: ['Approval', 'k-needs'], question: ['Question', 'k-needs'], stall: ['Stalled', 'k-stall'],
     reply: ['Reply', 'k-reply'], error: ['Error', 'k-err'], test: ['Test', ''],
-    file: ['File', 'k-reply'],
+    file: ['File', 'k-reply'], tower: ['Tower', 'k-err'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
   const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
@@ -4228,7 +4260,11 @@
     }
     if (ev.type === 'tower-reply-result') {
       if (ev.choice && choiceStore) { choiceStore.verdict(ev.ask, ev.choice); paintChoices(); }
-      if (ev.error) toast('Tower reply failed', ev.error); else toast('Delivered to tower', 'ask ' + (ev.ask || '') + ' answered');
+      const st = ev.state || (ev.error ? 'unknown' : 'sent');
+      if (!ev.choice) { tower.sends.verdict(ev.ask, ev.requestId, st, ev.error); paintTyped(); }
+      if (st === 'sent') toast('Delivered to tower', 'ask ' + (ev.ask || '') + ' answered');
+      else if (st === 'unknown') toast('Not confirmed', 'Tower may or may not have your answer to ' + (ev.ask || '') + ': ' + (ev.error || ''));
+      else toast('Not delivered to tower', ev.error || '');
       return;
     }
     const id = ev.sessionId;

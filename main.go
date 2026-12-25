@@ -175,6 +175,7 @@ func main() {
 	go srv.runWatcher(watchCtx)
 	go srv.runPushRetries(watchCtx)
 	srv.resumeSends()
+	go srv.resumeTowerSends() // may wait for a push service
 	go srv.runTowerWatch(watchCtx)
 	go srv.warmSessions()
 	go srv.warmTower()
@@ -250,6 +251,8 @@ type server struct {
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
 	towerExec  func(ctx context.Context, argv []string) (int, string)      // test seam; nil = exec
 	towerLast  map[string]time.Time                                        // reply dedup (tower.go)
+	typed      []typedReply                                                // typed answers until tower has them (tower_typed.go)
+	lostSends  []lostSend                                                  // answers a restart left without a verdict
 	choices    map[string]choiceSend                                       // one tap per ask revision (tower_choices.go)
 	sessBuild  func(ctx context.Context, all bool) ([]byte, string, error) // test seam; nil = buildSessions
 	sess       *sessionsCache                                              // stale-while-revalidate session-list bodies (sessions.go)

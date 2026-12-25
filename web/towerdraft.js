@@ -62,6 +62,112 @@
     };
   }
 
+  // createSends(storage[, {key, now, newId}]): what became of the last typed answer per ask. The
+  // server keeps the records (tower_typed.go); this phone remembers, also over a reload, which one
+  // is its own: only then does "sent" clear the draft here. phase: posting | noanswer (the request
+  // got no answer: it may be there) | waiting | sent | failed | unknown.
+  function createSends(storage, opts) {
+    const o = opts || {};
+    const key = o.key || 'dr-tower-sends';
+    const now = o.now || Date.now;
+    const newId = o.newId || (() => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join(''));
+    const mine = new Map();  // ask -> {client, text, phase, id, error, at}
+    const other = new Map(); // ask -> the server's record of an answer from elsewhere
+    const early = new Map(); // request id -> a verdict that came before the response
+    const open = (r) => !!r && ['posting', 'noanswer', 'waiting'].includes(r.phase);
+
+    try {
+      const raw = storage ? JSON.parse(storage.getItem(key) || '{}') : {};
+      Object.keys(raw || {}).forEach((ask) => {
+        const r = raw[ask];
+        if (r && typeof r.client === 'string' && typeof r.text === 'string' && r.at > now() - TTL_MS) {
+          mine.set(ask, Object.assign({}, r, { phase: r.phase === 'posting' ? 'noanswer' : r.phase }));
+        }
+      });
+    } catch (_) { /* corrupt entry: start empty */ }
+    function save() {
+      if (!storage) return;
+      const keep = {};
+      mine.forEach((r, ask) => { if (open(r)) keep[ask] = r; });
+      try { storage.setItem(key, JSON.stringify(keep)); } catch (_) { /* memory copy still holds */ }
+    }
+    function settle(r, phase, error) { r.phase = phase; r.error = error || ''; }
+    const latest = (ask) => {
+      const a = mine.get(ask), b = other.get(ask);
+      return a && b ? (open(a) || a.at >= b.at ? a : b) : a || b;
+    };
+
+    return {
+      // The answer to post. The same text again, while nobody knows about the first, is the same answer.
+      begin(ask, text) {
+        const r = mine.get(ask);
+        if (open(r) && r.text === text) { settle(r, 'posting'); save(); return r.client; }
+        const client = newId();
+        mine.set(ask, { client, text, phase: 'posting', id: '', error: '', at: now() });
+        save();
+        return client;
+      },
+      accepted(ask, client, res) {
+        const r = mine.get(ask);
+        if (!r || r.client !== client || r.phase !== 'posting') return;
+        r.id = (res && res.requestId) || '';
+        const v = early.get(r.id) || { state: (res && res.state) || 'waiting', error: res && res.error };
+        settle(r, v.state, v.error);
+        save();
+      },
+      // sure: the server said no. Otherwise the answer may be there.
+      refused(ask, client, sure, message) {
+        const r = mine.get(ask);
+        if (!r || r.client !== client || r.phase !== 'posting') return;
+        settle(r, sure ? 'failed' : 'noanswer', message);
+        save();
+      },
+      verdict(ask, id, state, error) {
+        early.set(id, { state, error });
+        const r = mine.get(ask);
+        if (r && r.id === id) { settle(r, state, error); save(); }
+      },
+      // The records of an overview read, oldest first.
+      sync(list) {
+        if (!Array.isArray(list)) return;
+        other.clear();
+        list.forEach((x) => {
+          const r = mine.get(x.ask);
+          if (r && ((x.client && x.client === r.client) || x.id === r.id)) {
+            // a read from before the verdict or the response changes nothing
+            if (r.phase === 'posting' || (x.state === 'waiting' && !open(r))) return;
+            r.id = x.id;
+            settle(r, x.state, x.error);
+          } else other.set(x.ask, { text: x.text || '', phase: x.state, error: x.error || '', at: x.at });
+        });
+        save();
+      },
+      // The text of an own answer that tower has now, once: the draft may go.
+      takeDelivered(ask) {
+        const r = mine.get(ask);
+        if (!r || r.phase !== 'sent' || r.taken) return null;
+        r.taken = true;
+        return r.text;
+      },
+      asks: () => [...new Set([...mine.keys(), ...other.keys()])],
+      busy(ask, text) { const r = latest(ask); return !!r && (r.phase === 'posting' || r.phase === 'waiting') && r.text === text; },
+      // The line under the reply box. restore: a text that did not arrive.
+      view(ask) {
+        const r = latest(ask);
+        if (!r) return null;
+        const q = r.text ? ': “' + r.text + '”' : '';
+        switch (r.phase) {
+          case 'posting': return { kind: 'warn', text: 'Sending…' };
+          case 'waiting': return { kind: 'warn', text: 'Waiting for tower' + q };
+          case 'sent': return { kind: 'sent', text: 'Delivered to tower' + q };
+          case 'failed': return { kind: 'err', text: 'Not delivered (' + (r.error || 'no reason given') + ')' + q, restore: r.text };
+          case 'unknown': return { kind: 'warn', text: 'Not confirmed: tower may or may not have this answer. Check before you send it again' + q, restore: r.text };
+          default: return { kind: 'warn', text: 'No answer from the server: it may have been sent. Reply again: the same text is not sent twice.', restore: r.text };
+        }
+      },
+    };
+  }
+
   // Ask ids the data still lists, folded ones included (a folded ask renders no reply box but is
   // not closed). model: every kind==='ask' item of every section; legacy overview: waiting plus
   // waiting_folded. Both are read when both are given, so a source switch never looks like a close.
@@ -99,7 +205,7 @@
     return true;
   }
 
-  const api = { KEY, TTL_MS, MAX, createStore, presentAskIds, orphans, shouldDefer, capture, restore };
+  const api = { KEY, TTL_MS, MAX, createStore, createSends, presentAskIds, orphans, shouldDefer, capture, restore };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckDrafts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

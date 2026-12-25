@@ -30,11 +30,11 @@
   // What was tapped, per ask id. It lives here, not in the DOM: a refresh, or the same ask in the
   // Tower tab and the Inbox, must show the same state.
   function createStore() {
-    const sends = new Map(); // ask id -> {rev, reply, phase: sending|sent|unknown|failed|stale, error}
+    const sends = new Map(); // ask id -> {rev, reply, phase: sending|waiting|sent|unknown|failed|stale, error}
     let armed = null;        // {id, rev, reply, at}: a confirm choice after its first tap
     const fromServer = (c) => c && typeof c.rev === 'string' && typeof c.reply === 'string' && {
       rev: c.rev, reply: c.reply, error: c.error || '',
-      phase: c.state === 'failed' ? 'failed' : c.state === 'unknown' ? 'unknown' : 'sent',
+      phase: ['failed', 'unknown', 'sent'].includes(c.state) ? c.state : 'waiting', // accepted, not delivered yet
     };
     const store = {
       supported: false, // true once the server has shown it checks taps
@@ -57,7 +57,7 @@
       // The POST was accepted. A verdict that arrived before the response stays.
       accepted(id, rev, reply) {
         const r = sends.get(id);
-        if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.phase = 'sent';
+        if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.phase = 'waiting';
       },
       // The POST was not accepted.
       refused(id, rev, reply, err) {
@@ -84,7 +84,7 @@
           const r = sends.get(id), next = fromServer(map[id]);
           if (!next || (r && r.phase === 'sending')) return;
           // a read that left before the verdict arrived after it
-          if (r && r.final && r.phase === 'failed' && map[id].state === 'sending' && r.rev === next.rev && r.reply === next.reply) return;
+          if (r && r.final && next.phase === 'waiting' && r.rev === next.rev && r.reply === next.reply) return;
           sends.set(id, next);
         });
       },
@@ -94,14 +94,16 @@
         const none = { locked: false, kind: '', text: '' };
         if (!r) return none;
         const sent = 'sent: ' + r.reply;
-        if (r.phase === 'sending') return { locked: true, kind: 'sent', text: sent };
+        if (r.phase === 'sending') return { locked: true, kind: 'warn', text: 'sending: ' + r.reply };
         if (r.phase === 'stale') return { locked: r.rev === rev, kind: 'err', text: r.error };
         if (r.rev !== rev) {
+          if (r.phase === 'waiting') return { locked: false, kind: 'warn', text: 'waiting for tower: ' + r.reply + '. The ask has changed since.' };
           return r.phase === 'failed' ? none : { locked: false, kind: 'warn', text: 'sent earlier: ' + r.reply + '. The ask has changed since.' };
         }
+        if (r.phase === 'waiting') return { locked: true, kind: 'warn', text: 'waiting for tower: ' + r.reply };
         if (r.phase === 'sent') return { locked: true, kind: 'sent', text: sent };
         if (r.phase === 'unknown') {
-          return { locked: true, kind: 'warn', text: sent + ' (not confirmed: tower may or may not have it. To send again, type it in the Tower tab.)' };
+          return { locked: true, kind: 'warn', text: 'not confirmed: ' + r.reply + ' (tower may or may not have it. To send again, type it in the Tower tab.)' };
         }
         return { locked: false, kind: 'err', text: r.error.startsWith('Not ') ? r.error : 'Not sent: ' + r.error };
       },

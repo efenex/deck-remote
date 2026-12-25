@@ -446,8 +446,8 @@ test('Tower tab suggestions: folded ones hide behind "N folded"; Fold posts the 
 
 // --- Tower reply drafts (G15, towerdraft.js): the real app.js render path ----------------
 
-test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask closed" when the ask is removed, and is cleared by a successful send', async () => {
-  let asks = ['ask-a', 'ask-b'];
+test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask closed" when the ask is removed, and is cleared only when tower has it', async () => {
+  let asks = ['ask-a', 'ask-b'], state = 'waiting';
   const replies = [];
   const model = () => ({ header: 'TOWER', generated_at: new Date().toISOString(), palette: {}, legend: [], sections: [{ id: 'waiting', title: 'WAITING', count: String(asks.length), urgent: 0, folded: null,
     items: asks.map((id) => ({ kind: 'ask', id, key: 'ask:' + id, status: 'waiting', blocks: [{ k: 'p', t: 'Q ' + id }], bangs: [] })) }] });
@@ -455,7 +455,8 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
     if (u.startsWith('/api/rc/tower/whoami')) return { actions_enabled: true, act: true };
     if (u.startsWith('/api/rc/tower/model')) return { enabled: true, actions: true, model: model() };
     if (u.startsWith('/api/rc/tower/reply')) { replies.push(JSON.parse(opts.body)); return { requestId: 'r1' }; }
-    if (u.startsWith('/api/rc/tower')) return { enabled: true, mtime: 'x', overview: { generated_at: new Date().toISOString(), counts: { waiting: asks.length } } };
+    const sends = replies.map((r) => ({ id: 'r1', client: r.client_id, ask: r.ask, text: r.text, state, error: state === 'failed' ? 'target busy' : '', at: 1 }));
+    if (u.startsWith('/api/rc/tower')) return { enabled: true, mtime: 'x', typed_sends: sends, overview: { generated_at: new Date().toISOString(), counts: { waiting: asks.length } } };
     return undefined;
   });
   vm.createContext(env.ctx);
@@ -483,16 +484,29 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
   assert.strictEqual(closed.length, 1);
   assert.match(text(closed[0]), /Ask closed.*ask-a.*half-typed reply/);
   assert.ok(find((n) => /\btbtn\b/.test(n.className || '') && n.textContent === 'Copy').length >= 1);
-  // back again: restored into the box; a successful send clears the draft for good
+  // back again: restored into the box; it stays there until tower has the answer
   asks = ['ask-a', 'ask-b'];
   await refresh();
   const a3 = boxes().find((b) => b.dataset.ask === 'ask-a');
   assert.strictEqual(a3.value, 'half-typed reply');
   const rb = find((n) => n.textContent === 'Reply')[0];
   await rb._ls.click(); await wait();
-  assert.deepStrictEqual(replies, [{ ask: 'ask-a', text: 'half-typed reply' }]);
-  assert.strictEqual(a3.value, '');
+  assert.strictEqual(replies.length, 1);
+  assert.deepStrictEqual([replies[0].ask, replies[0].text, typeof replies[0].client_id], ['ask-a', 'half-typed reply', 'string']);
+  const line = () => find((n) => /\btchoice-status\b/.test(n.className || '') && n.textContent).map((n) => n.textContent).join();
+  assert.strictEqual(a3.value, 'half-typed reply');
   await refresh();
+  assert.match(line(), /^Waiting for tower/);
+  state = 'failed';
+  await refresh();
+  assert.match(line(), /^Not delivered \(target busy\)/);
+  assert.strictEqual(boxes().find((b) => b.dataset.ask === 'ask-a').value, 'half-typed reply');
+  await find((n) => n.textContent === 'Reply')[0]._ls.click(); await wait();
+  assert.notStrictEqual(replies[1].client_id, replies[0].client_id, 'a new try after a failure is a new answer');
+  replies.shift();
+  state = 'sent';
+  await refresh();
+  assert.match(line(), /^Delivered to tower/);
   assert.strictEqual(boxes().find((b) => b.dataset.ask === 'ask-a').value, '');
   assert.strictEqual(env.store.get('dr-tower-drafts'), undefined);
 });

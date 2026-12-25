@@ -13,7 +13,7 @@ test('Tower reply drafts survive refreshes, ask closes and reloads', { timeout: 
   const replies = [];
   await page.route('**/api/rc/tower**', async r => {
     const p = new URL(r.request().url()).pathname;
-    if (p.endsWith('/reply')) { replies.push(r.request().postDataJSON()); return r.fulfill({ status: 202, json: { requestId: 'fixture' } }); }
+    if (p.endsWith('/reply')) { replies.push(r.request().postDataJSON()); return r.fulfill({ status: 202, json: { requestId: 'fixture', state: 'sent' } }); }
     if (p.endsWith('/whoami')) return r.fulfill({ json: { actions_enabled: true, act: true } });
     if (p.endsWith('/model')) return r.fulfill({ json: { model: {
       header: 'Fixture tower', sections: [{ id: 'waiting', title: 'WAITING ON YOU', count: asks.length, items: asks.map(id =>
@@ -63,7 +63,7 @@ test('Tower reply drafts survive refreshes, ask closes and reloads', { timeout: 
   page.once('dialog', d => d.accept());
   await Promise.all([page.waitForResponse('**/api/rc/tower/reply*'), page.locator('.treply').first().locator('button').click()]);
   await page.waitForFunction(() => document.querySelector('.treply textarea').value === '');
-  assert.deepEqual(replies, [{ ask: 'ask-a', text: 'half-typed reply' }]);
+  assert.deepEqual(replies.map(({ ask, text }) => ({ ask, text })), [{ ask: 'ask-a', text: 'half-typed reply' }]);
   await page.reload();
   await page.locator('#tabTower').click();
   await boxA.waitFor();
