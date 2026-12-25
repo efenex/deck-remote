@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
 func TestNotificationsRecordFullBodyAndPersist(t *testing.T) {
@@ -16,7 +18,8 @@ func TestNotificationsRecordFullBodyAndPersist(t *testing.T) {
 	pm.prefs = pushPrefs{QuietStart: -1, QuietEnd: -1, Approve: true}
 	var live []notification
 	pm.onNotify = func(n notification) { live = append(live, n) }
-	pm.setFocus(true) // foreground: the OS push is suppressed, the record is not
+	pm.subs["ep"] = &webpush.Subscription{Endpoint: "ep"}
+	pm.setFocus("ep", true) // foreground: the OS push is suppressed, the record is not
 
 	long := strings.Repeat("word ", 100) // 500 runes, far past the 140-rune wire preview
 	pm.send(pushPayload{Title: "t", Body: long, SessionID: "s1", Kind: "approval"})

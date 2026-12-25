@@ -4468,7 +4468,7 @@
       await fetch('/api/rc/push/presence', {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ focused }),
+        body: JSON.stringify({ focused, endpoint: state.pushEndpoint || '' }), // only this device is held back
         keepalive: true, // allow delivery during page-hide
       });
     } catch (_) { /* best-effort */ }
@@ -4561,6 +4561,11 @@
     if (existing && cfg && cfg.enabled) {
       try { await api('POST', '/api/rc/push/subscribe', existing.toJSON()); held = true; }
       catch (e) { heldErr = e.message; }
+    }
+    const endpoint = held ? existing.toJSON().endpoint : '';
+    if (endpoint !== (state.pushEndpoint || '')) { // the first presence went out before this was known
+      state.pushEndpoint = endpoint;
+      postPresence(document.visibilityState === 'visible');
     }
 
     // iOS exposes PushManager ONLY in an installed (home-screen) PWA, so on iOS

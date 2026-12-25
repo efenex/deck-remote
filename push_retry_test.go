@@ -359,7 +359,7 @@ func TestRetryRespectsPhone(t *testing.T) {
 			case "off":
 				r.s.push.setPrefs(pushPrefs{})
 			case "focused":
-				r.s.push.setFocus(true)
+				r.s.push.setFocus(r.apple.URL+"/a", true)
 			}
 			r.later(10 * time.Second)
 			r.want(1, mode)

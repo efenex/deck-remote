@@ -65,7 +65,7 @@ type pushManager struct {
 	subsPath  string
 	prefs     pushPrefs
 	prefsPath string
-	lastFocus time.Time // last time any client reported foreground (suppress window)
+	focus     map[string]time.Time // subKey -> the app is in front there until then
 	// Inbox (notifications.go).
 	notifPath string
 	notifs    []notification
@@ -198,22 +198,29 @@ func (pm *pushManager) expireSubsLocked() {
 	}
 }
 
-func (pm *pushManager) setFocus(focused bool) {
+// focusWindow is how long after its last sign of life a device counts as looked at.
+const focusWindow = 30 * time.Second
+
+// setFocus notes that the app came to the front, or left it, on the device with this subscription.
+func (pm *pushManager) setFocus(endpoint string, focused bool) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	if focused {
-		pm.lastFocus = time.Now()
+	if focused && pm.subs[endpoint] != nil {
+		if pm.focus == nil {
+			pm.focus = map[string]time.Time{}
+		}
+		pm.focus[subKey(endpoint)] = time.Now().Add(focusWindow)
 	} else {
-		pm.lastFocus = time.Time{}
+		delete(pm.focus, subKey(endpoint))
 	}
 }
 
-// suppressed reports whether a client is currently foreground, in which case we
-// skip the push (the user is already looking).
-func (pm *pushManager) suppressed() bool {
+// focusedUntil: until then the operator is looking at that very device (subKey), so it gets no
+// notice; the others do. Zero when it is not in front.
+func (pm *pushManager) focusedUntil(key string) time.Time {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	return !pm.lastFocus.IsZero() && time.Since(pm.lastFocus) < 30*time.Second
+	return pm.focus[key]
 }
 
 func (pm *pushManager) hasSubs() bool {
@@ -322,7 +329,7 @@ type sendResult struct {
 	Err      string `json:"error,omitempty"`
 }
 
-// send delivers a payload to every subscription, applying foreground
+// send delivers a payload to every subscription, applying per-device foreground
 // suppression and the per-event/quiet-hours filter (allow). The actual delivery
 // and per-sub logging/pruning live in sendTo, which the test endpoint calls
 // directly to BYPASS both gates (so the user can test while foregrounded).
@@ -330,8 +337,8 @@ func (pm *pushManager) send(p pushPayload) {
 	if !pm.allow(p.Kind) {
 		return
 	}
-	// Into the inbox first, full body intact: foreground suppression only
-	// skips the OS notification, not the record.
+	// Into the inbox first, full body intact: a device in the foreground only
+	// misses the OS notification, not the record.
 	pm.deliver(p, pm.record(p))
 }
 
@@ -340,15 +347,20 @@ func (pm *pushManager) deliver(p pushPayload, n notification) {
 	if pm.onNotify != nil {
 		pm.onNotify(n)
 	}
-	if pm.suppressed() {
-		return
-	}
 	if n.PromptID != "" && n.openPrompt() {
 		pm.sendPrompt(n) // tried again while the prompt is open (push_retry.go)
 		return
 	}
 	p.ID, p.URL = n.ID, "/?notif="+n.ID
-	_ = pm.sendTo(p)
+	pm.mu.Lock()
+	var subs []*webpush.Subscription
+	for ep, s := range pm.subs {
+		if !time.Now().Before(pm.focus[subKey(ep)]) {
+			subs = append(subs, s)
+		}
+	}
+	pm.mu.Unlock()
+	_ = pm.sendEach(p, subs)
 }
 
 // pushHTTPClient bounds each push request. Delivery runs inside the watcher
@@ -361,14 +373,17 @@ var pushHTTPClient = &http.Client{Timeout: 10 * time.Second}
 // status + body and every transport error via the std logger. It returns the
 // per-subscription results.
 func (pm *pushManager) sendTo(p pushPayload) []sendResult {
-	body := p.wireBody()
 	pm.mu.Lock()
 	subs := make([]*webpush.Subscription, 0, len(pm.subs))
 	for _, s := range pm.subs {
 		subs = append(subs, s)
 	}
 	pm.mu.Unlock()
+	return pm.sendEach(p, subs)
+}
 
+func (pm *pushManager) sendEach(p pushPayload, subs []*webpush.Subscription) []sendResult {
+	body := p.wireBody()
 	results := make([]sendResult, 0, len(subs))
 	var dead []string
 	for _, s := range subs {
@@ -573,9 +588,10 @@ func (s *server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handlePushPresence(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Focused bool `json:"focused"`
+		Focused  bool   `json:"focused"`
+		Endpoint string `json:"endpoint"` // this device's own subscription; without one there is nothing to hold back
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
-	s.push.setFocus(b.Focused)
+	s.push.setFocus(b.Endpoint, b.Focused)
 	w.WriteHeader(http.StatusNoContent)
 }
