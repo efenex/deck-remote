@@ -224,6 +224,7 @@
     if (ev.landedRowId) e.landedRowId = ev.landedRowId;
     if (ev.images) e.images = ev.images;
     e.status = ev.state;
+    e.handover = !!ev.handover;
     if (ev.state === 'delivered') e.redeliveryReason = '';
     e.position = ev.position || 0;
     e.error = ev.error || '';
@@ -314,9 +315,14 @@
       case 'unconfirmed': return 'unconfirmed — check the terminal before resending';
       case 'failed': return 'failed' + (e.error ? ': ' + e.error : '');
       case 'refused': return 're-delivery unavailable';
-      case 'sent': return 'sent';
+      case 'sent': return e.handover && !e.sendId ? 'handing over…' : 'sent';
       default: return e.queued ? 'sent' : '';
     }
+  }
+
+  // Accepted by the server, or sent without an answer, and nothing heard since: ask by request id.
+  function awaitsOutcome(e) {
+    return e.role === 'me' && !!e.requestId && !e.sendId && !e.sending && (!!e.handover || !!e.unanswered);
   }
 
   // This action checks/releases the ORIGINAL durable ID, never copies the
@@ -464,7 +470,7 @@
     return Math.max(0, Math.min(before.top, scrollHeight));
   }
 
-  const api = { nearBottom, scrollAfterRender, NEAR_BOTTOM_PX, beginRedelivery, finishRedelivery, pendingRedeliveries, retryLabel, attentionChipLabel, answerProgressLabel, answerFailureLabel, mergeSessionRow, firstLine, foldSummary, newTailTurns, turnKey, photoCount, imagesLabel, bashBlockHTML, mergeFreshHistory, trimOverlap, applyAskState, promoteDelivered, sendStatusLabel, canRetry };
+  const api = { nearBottom, scrollAfterRender, NEAR_BOTTOM_PX, beginRedelivery, finishRedelivery, pendingRedeliveries, retryLabel, attentionChipLabel, answerProgressLabel, answerFailureLabel, mergeSessionRow, firstLine, foldSummary, newTailTurns, turnKey, photoCount, imagesLabel, bashBlockHTML, mergeFreshHistory, trimOverlap, applyAskState, promoteDelivered, sendStatusLabel, canRetry, awaitsOutcome };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckThread = api;
 })(typeof window !== 'undefined' ? window : globalThis);

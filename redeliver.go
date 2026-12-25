@@ -101,6 +101,20 @@ func unknownRedeliver(message string) bool {
 // Status recovery is read-capable: --no-resume never starts a queue worker.
 func (s *server) handleSendStatus(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if q.Get("sendId") == "" && q.Get("requestId") != "" && q.Get("sessionId") != "" {
+		// The phone never heard of a send id: say what became of the request itself.
+		ev := s.phones.outcome(q.Get("requestId"), q.Get("sessionId"))
+		if ev == nil {
+			httpError(w, http.StatusNotFound, "no such request for this session")
+			return
+		}
+		id, _ := ev["sendId"].(string)
+		if id == "" {
+			writeJSON(w, http.StatusOK, ev)
+			return
+		}
+		q.Set("sendId", id)
+	}
 	if !sendIDRE.MatchString(q.Get("sendId")) || q.Get("requestId") == "" || q.Get("sessionId") == "" {
 		httpError(w, http.StatusBadRequest, "requestId, sendId and sessionId required")
 		return

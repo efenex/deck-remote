@@ -54,7 +54,7 @@ type phoneAsk struct {
 const phoneAskKeep = 512
 
 // phoneAskFields is what a repeated request gets back of the latest ask-state event.
-var phoneAskFields = []string{"sessionId", "sendId", "state", "error", "retryable", "reason", "statusTs", "landedRowId"}
+var phoneAskFields = []string{"sessionId", "sendId", "state", "error", "retryable", "reason", "statusTs", "landedRowId", "handover"}
 
 type phoneSent struct {
 	session, text string
@@ -81,6 +81,16 @@ func newPhoneLog(home string) *phoneLog {
 // that belong to a phone request.
 func (p *phoneLog) tap(ev any) {
 	m, ok := ev.(map[string]any)
+	if ok && m["type"] == "slash-result" { // the only news of how a slash command ended
+		res := map[string]any{"type": "ask-state", "state": "sent", "slash": true}
+		for _, k := range []string{"requestId", "sessionId", "error", "retryable"} {
+			res[k] = m[k]
+		}
+		if e, _ := m["error"].(string); e != "" {
+			res["state"] = "failed"
+		}
+		m = res
+	}
 	if !ok || m["type"] != "ask-state" {
 		return
 	}
@@ -141,14 +151,33 @@ func (p *phoneLog) claim(req, session, text string) (prior map[string]any, known
 		if a.session != session || a.text != phoneText(text) {
 			return nil, true
 		}
-		prior = map[string]any{"requestId": req, "sessionId": session, "state": "sent"}
-		for k, v := range a.state {
-			prior[k] = v
-		}
-		return prior, true
+		return a.event(req), true
 	}
 	p.askLocked(req).session, p.asks[req].text = session, phoneText(text)
 	return nil, false
+}
+
+// outcome is the latest known state of a phone request, or nil when this session has no such one.
+func (p *phoneLog) outcome(req, session string) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loadLocked()
+	a := p.asks[req]
+	if a == nil || a.session != session {
+		return nil
+	}
+	return a.event(req)
+}
+
+func (a *phoneAsk) event(req string) map[string]any {
+	ev := map[string]any{"type": "ask-state", "requestId": req, "sessionId": a.session, "state": "sent", "handover": true}
+	if a.state != nil {
+		delete(ev, "handover")
+	}
+	for k, v := range a.state {
+		ev[k] = v
+	}
+	return ev
 }
 
 // forget drops a claim whose message certainly went nowhere.

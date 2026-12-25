@@ -3699,6 +3699,8 @@
       conv.push(bubble);
     }
     bubble.unanswered = false;
+    bubble.handover = true; // until the server says more than "accepted"
+    bubble.sending = true;
     const requestId = bubble.requestId;
     // Non-blocking pending state shown immediately.
     const pending = { ctx: slash ? text : 'thinking', requestId };
@@ -3709,6 +3711,7 @@
     try {
       const path = slash ? '/api/rc/slash' : '/api/rc/ask';
       const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto', requestId });
+      bubble.sending = false;
       if (r && r.repeat) {
         state.pending.delete(id);
         DeckThread.applyAskState(conv, r);
@@ -3719,6 +3722,7 @@
       return true;
     } catch (e) {
       state.pending.delete(id);
+      bubble.sending = bubble.handover = false;
       if (e.unsure) {
         // An event may have settled this bubble while the request hung.
         if (bubble.status && bubble.status !== 'sent') { renderConvo(id); renderDeck(); return bubble.status !== 'failed' && bubble.status !== 'unconfirmed'; }
@@ -3806,16 +3810,28 @@
   function refreshDeliveryStates(id) {
     ensureConvo(id).forEach(async entry => {
       // Read-only recovery, including failed sends reopened by another client.
-      if (!DeckThread.canRetry(entry) || entry.checkingDelivery ||
+      const noReceipt = DeckThread.awaitsOutcome(entry);
+      if (!(noReceipt || DeckThread.canRetry(entry)) || entry.checkingDelivery ||
           (entry.checkedAt && Date.now() - entry.checkedAt < 30000)) return;
       entry.checkingDelivery = true;
       entry.checkedAt = Date.now();
       try {
-        const query = new URLSearchParams({ sessionId: id, requestId: entry.requestId, sendId: entry.sendId });
+        const query = new URLSearchParams(noReceipt ? { sessionId: id, requestId: entry.requestId } : { sessionId: id, requestId: entry.requestId, sendId: entry.sendId });
         const event = await api('GET', '/api/rc/ask/status?' + query);
+        settleUnanswered(id, event);
         DeckThread.applyAskState(ensureConvo(id), event);
+        const pend = state.pending.get(id);
+        if (pend && pend.requestId === entry.requestId && event.state !== 'sent') { state.pending.delete(id); renderDeck(); }
+        if (event.handover) setTimeout(() => refreshDeliveryStates(id), 31000);
       } catch (err) {
-        entry.redeliveryReason = 'Delivery status unavailable: ' + err.message;
+        if (noReceipt && err.status === 404) {
+          // Its request is long over (12 s): the server never took this message.
+          entry.unanswered = entry.handover = entry.queued = false;
+          entry.status = 'failed';
+          entry.error = 'the server has no record of it. Send it again.';
+          const pend = state.pending.get(id);
+          if (pend && pend.requestId === entry.requestId) { state.pending.delete(id); renderDeck(); }
+        } else if (!noReceipt) entry.redeliveryReason = 'Delivery status unavailable: ' + err.message;
       } finally {
         entry.checkingDelivery = false;
         renderConvo(id);
@@ -4298,6 +4314,9 @@
       const open = state.sessions.get(state.openSheetId);
       if (open) checkAttention(open, false);
     }
+    state.convos.forEach((conv, id) => {
+      if (id !== state.openSheetId && conv.some(DeckThread.awaitsOutcome)) refreshDeliveryStates(id);
+    });
     return list;
   }
 
@@ -4379,7 +4398,7 @@
       // Slash commands produce no reply — show a subtle confirmation, not a bubble.
       const conv = ensureConvo(id);
       state.pending.delete(id);
-      conv.forEach((e) => { if (e.role === 'me') e.queued = false; });
+      conv.forEach((e) => { if (e.role === 'me') { e.queued = false; if (e.requestId === ev.requestId) e.handover = e.unanswered = false; } });
       if (ev.error) {
         conv.push({ role: 'error', content: (ev.command || 'command') + ' failed: ' + ev.error, ts: ev.ts });
       } else if (ev.output) {

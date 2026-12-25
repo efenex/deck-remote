@@ -118,3 +118,33 @@ test('chat: a certain refusal is failed; one the server is unsure of is not, and
   await c.send('two');
   assert.notEqual(c.posts[2].requestId, c.posts[1].requestId);
 });
+
+// The live event was missed (phone asleep): on return the page asks by request id.
+async function missed(status) {
+  const asked = [];
+  const env = await boot((u, o) => {
+    if (u.startsWith('/api/rc/ask/status')) { asked.push(u); return status(u); }
+    if (u.startsWith('/api/rc/ask') && o.method === 'POST') return { requestId: JSON.parse(o.body).requestId, status: 'sent' };
+  }, null, ['doSend', 'state', 'ensureConvo', 'resyncAll']);
+  await env.app.doSend('s1', 'ship it', false, 'auto');
+  const bubble = env.app.ensureConvo('s1')[0];
+  const before = require('./thread.js').sendStatusLabel(bubble);
+  const spinner = env.app.state.pending.has('s1');
+  env.app.resyncAll();
+  await sleep(30);
+  return { env, bubble, before, spinner, asked };
+}
+
+test('a failure the phone slept through shows on return, and "is working…" goes; so does a message the server never got', async () => {
+  const r = await missed((u) => ({ type: 'ask-state', state: 'failed', requestId: new URL(u, 'http://x').searchParams.get('requestId'), sessionId: 's1', error: 'Not sent: session not running' }));
+  assert.equal(r.before, 'handing over…');
+  assert.equal(r.spinner, true);
+  assert.equal(r.bubble.status, 'failed');
+  assert.match(r.bubble.error, /session not running/);
+  assert.equal(r.env.app.state.pending.has('s1'), false);
+  const f = await missed(() => ({ $status: 404, error: 'no such request for this session' }));
+  assert.equal(f.bubble.status, 'failed');
+  assert.equal(f.env.app.state.pending.has('s1'), false);
+  assert.match(f.asked[0], /requestId=req-/);
+  assert.doesNotMatch(f.asked[0], /sendId/);
+});
