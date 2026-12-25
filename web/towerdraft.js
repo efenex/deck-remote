@@ -62,6 +62,9 @@
     };
   }
 
+  // randomUUID needs https; the page also runs on plain http in the tailnet.
+  const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+
   // createSends(storage[, {key, now, newId}]): what became of the last typed answer per ask. The
   // server keeps the records (tower_typed.go); this phone remembers, also over a reload, which one
   // is its own: only then does "sent" clear the draft here. phase: posting | noanswer (the request
@@ -70,7 +73,7 @@
     const o = opts || {};
     const key = o.key || 'dr-tower-sends';
     const now = o.now || Date.now;
-    const newId = o.newId || (() => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join(''));
+    const newId = o.newId || randomId;
     const mine = new Map();  // ask -> {client, text, phase, id, error, at}
     const other = new Map(); // ask -> the server's record of an answer from elsewhere
     const early = new Map(); // request id -> a verdict that came before the response
@@ -205,7 +208,7 @@
     return true;
   }
 
-  const api = { KEY, TTL_MS, MAX, createStore, createSends, presentAskIds, orphans, shouldDefer, capture, restore };
+  const api = { KEY, TTL_MS, MAX, createStore, createSends, randomId, presentAskIds, orphans, shouldDefer, capture, restore };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckDrafts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

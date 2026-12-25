@@ -372,7 +372,8 @@ func (s *server) handleTowerRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.towerUndup(req.Ask, dupKey)
 		entry["rc"] = rc
-		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py run rc=%d: %s", rc, oneLineGo(res.Error+" "+out, 160)), nil)
+		// 2 = the runner did not understand the call; anything else may have come after the start.
+		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py run rc=%d: %s", rc, oneLineGo(res.Error+" "+out, 160)), map[string]any{"unknown": rc != 2})
 	}
 }
 

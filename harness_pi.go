@@ -177,19 +177,19 @@ func (a piAdapter) Deliver(ctx context.Context, se sessionInfo, text, delivery, 
 		return deliveryResult{}, fmt.Errorf("delivery must be auto, queue, or steer")
 	}
 	if err := a.typeText(ctx, se, text); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if mode == "queue" {
 		// Alt+Enter: follow-up, delivered after pi finishes all current work.
 		if err := a.s.sendNamedKey(ctx, se.ID, "M-Enter"); err != nil {
-			return deliveryResult{}, err
+			return deliveryResult{}, &maybeTypedError{err}
 		}
 		return deliveryResult{State: "queued"}, nil
 	}
 	// Enter: a new turn when idle; a steering message (delivered after the
 	// current tool calls) when busy.
 	if err := a.s.sendKeyEnter(ctx, se.ID); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if busy {
 		return deliveryResult{State: "steered"}, nil

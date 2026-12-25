@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -962,6 +963,11 @@ func (a opencodeAdapter) Deliver(ctx context.Context, se sessionInfo, text, deli
 		delete(body, "delivery") // idle: the service starts a turn at once
 	}
 	if err := a.s.oc.do(ctx, http.MethodPost, "/api/session/"+url.PathEscape(sid)+"/prompt", body, nil); err != nil {
+		var ue *url.Error
+		var dial *net.OpError
+		if errors.As(err, &ue) && !(errors.As(err, &dial) && dial.Op == "dial") {
+			return deliveryResult{}, &maybeTypedError{err} // the request was out, the answer is missing
+		}
 		return deliveryResult{}, err
 	}
 	switch {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,7 +66,12 @@ type askRequest struct {
 	// Delivery controls Codex while it is busy: auto (default) queues with Tab,
 	// queue explicitly queues, and steer injects into the current turn with Enter.
 	Delivery string `json:"delivery"`
+	// RequestID is made by the phone, one per message: when the answer to a send is lost, the same
+	// id asks again without sending twice (phonelog.go claim).
+	RequestID string `json:"requestId"`
 }
+
+var askRequestIDRE = regexp.MustCompile(`^req-[A-Za-z0-9-]{8,64}$`)
 
 // POST /api/rc/ask {sessionId, text} — inject a prompt and deliver the reply
 // asynchronously over SSE. Returns immediately with a requestId; a "reply"
@@ -121,16 +127,31 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request, slash bool) {
 		httpError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if snapshotHarness(se.Tool) {
-		s.handleCodexAsk(w, r, se, req, slash)
-		return
-	}
-	if req.Delivery == "steer" {
+	if req.Delivery == "steer" && !snapshotHarness(se.Tool) {
 		httpError(w, http.StatusBadRequest, "steer delivery is unsupported for this harness")
 		return
 	}
+	reqID := req.RequestID
+	if reqID == "" {
+		reqID = newRequestID()
+	} else if !askRequestIDRE.MatchString(reqID) {
+		httpError(w, http.StatusBadRequest, "invalid requestId")
+		return
+	}
+	if prior, known := s.phones.claim(reqID, se.ID, req.Text); known {
+		if prior == nil {
+			httpError(w, http.StatusConflict, "this requestId belongs to another message")
+			return
+		}
+		prior["status"], prior["repeat"] = prior["state"], true
+		writeJSON(w, http.StatusAccepted, prior)
+		return
+	}
+	if snapshotHarness(se.Tool) {
+		s.handleCodexAsk(w, r, se, req, reqID, slash)
+		return
+	}
 
-	reqID := newRequestID()
 	run := s.runTurn
 	if slash {
 		run = s.runSlash
@@ -141,6 +162,7 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request, slash bool) {
 	prof := req.Profile
 	queued := s.queue.submit(se.ID, func() { run(se, req.Text, reqID, prof) })
 	if !queued {
+		s.phones.forget(reqID)
 		httpError(w, http.StatusTooManyRequests, "session busy: queue full")
 		return
 	}
@@ -148,7 +170,7 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request, slash bool) {
 	s.hub.publish(map[string]any{
 		"type": "ask-state", "state": "sent",
 		"requestId": reqID, "sessionId": se.ID, "text": req.Text, "slash": slash,
-		"ts": time.Now().Unix(),
+		"handover": true, "ts": time.Now().Unix(), // accepted here, not yet with agent-deck
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"requestId": reqID, "sessionId": se.ID, "status": "sent"})
 }
@@ -159,13 +181,12 @@ type codexDeliveryOutcome struct {
 	err    error
 }
 
-func (s *server) handleCodexAsk(w http.ResponseWriter, r *http.Request, se sessionInfo, req askRequest, slash bool) {
-	reqID := newRequestID()
+func (s *server) handleCodexAsk(w http.ResponseWriter, r *http.Request, se sessionInfo, req askRequest, reqID string, slash bool) {
 	done := make(chan codexDeliveryOutcome, 1)
 	prof := req.Profile
 	deliveryCtx, deliveryCancel := context.WithTimeout(withProfile(context.Background(), prof), 20*time.Second)
-	defer deliveryCancel()
 	queued := s.queue.submit(se.ID, func() {
+		defer deliveryCancel()
 		adapter := s.adapterFor(se)
 		snap, err := s.snapshot(deliveryCtx, se, "", false)
 		if err != nil || snap.DegradedReason != "" {
@@ -184,20 +205,46 @@ func (s *server) handleCodexAsk(w http.ResponseWriter, r *http.Request, se sessi
 		done <- codexDeliveryOutcome{result: result, snap: snap, err: err}
 	})
 	if !queued {
+		deliveryCancel()
+		s.phones.forget(reqID)
 		httpError(w, http.StatusTooManyRequests, "session busy: queue full")
 		return
 	}
-	var outcome codexDeliveryOutcome
+	failed := func(err error) map[string]any {
+		state := "failed"
+		if sendUnknown(err) {
+			state = "unconfirmed"
+		}
+		return map[string]any{
+			"type": "ask-state", "state": state, "requestId": reqID, "sessionId": se.ID,
+			"error": err.Error(), "retryable": true, "ts": time.Now().Unix(),
+		}
+	}
 	select {
 	case <-r.Context().Done():
-		httpError(w, http.StatusRequestTimeout, "delivery timed out")
-		return
-	case outcome = <-done:
+		// The phone stopped waiting; the delivery goes on and says by event how it ended.
+		go func() {
+			if outcome := <-done; outcome.err != nil {
+				s.hub.publish(failed(outcome.err))
+			} else {
+				s.codexDelivered(se, req, reqID, slash, outcome)
+			}
+		}()
+		httpUnknown(w, http.StatusRequestTimeout, "delivery timed out")
+	case outcome := <-done:
+		if outcome.err != nil {
+			s.phones.tap(failed(outcome.err)) // this answer tells the phone; keep it for a repeat
+			writeJSON(w, http.StatusConflict, map[string]any{"error": outcome.err.Error(), "unknown": sendUnknown(outcome.err)})
+			return
+		}
+		s.codexDelivered(se, req, reqID, slash, outcome)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"requestId": reqID, "sessionId": se.ID, "status": outcome.result.State,
+		})
 	}
-	if outcome.err != nil {
-		httpError(w, http.StatusConflict, outcome.err.Error())
-		return
-	}
+}
+
+func (s *server) codexDelivered(se sessionInfo, req askRequest, reqID string, slash bool, outcome codexDeliveryOutcome) {
 	state := outcome.result.State
 	s.hub.publish(map[string]any{
 		"type": "ask-state", "state": state, "requestId": reqID,
@@ -213,9 +260,6 @@ func (s *server) handleCodexAsk(w http.ResponseWriter, r *http.Request, se sessi
 			RequestID: reqID, Text: req.Text, Baseline: outcome.snap.Sequence,
 		})
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"requestId": reqID, "sessionId": se.ID, "status": state,
-	})
 }
 
 // runTurn hands the prompt to agent-deck's durable send queue and returns at

@@ -185,11 +185,12 @@ test('a refused send refreshes the kept card snapshot and the next Submit sends 
 test('a fast follow-up delivery is not put back in progress by its HTTP receipt', async () => {
   const pending = new Map(), conv = [];
   const ctx = { state: { pending }, CURRENT_PROFILE: 'default', ensureConvo: () => conv, renderConvo() {}, renderDeck() {},
-    api: async () => { pending.delete('s1'); return { requestId: 'follow' }; } };
+    DeckDrafts: { randomId: () => 'follow' },
+    api: async (m, p, body) => { pending.delete('s1'); return { requestId: body.requestId }; } };
   vm.runInNewContext(between('  async function doSend(', '  async function sendPhotos(') + '\nthis.send = doSend;', ctx);
   await ctx.send('s1', 'after the menu', false);
   assert.equal(pending.has('s1'), false);
-  assert.equal(conv[0].requestId, 'follow');
+  assert.equal(conv[0].requestId, 'req-follow');
 });
 
 test('a passive re-check keeps the snapshot; the check button refreshes it', async () => {

@@ -40,7 +40,21 @@ type phoneLog struct {
 	// tap), so history can tell a phone send from another session's message.
 	sent   []phoneSent
 	loaded bool
+
+	// What became of each phone request, by requestId (claim); order is oldest first.
+	asks  map[string]*phoneAsk
+	order []string
 }
+
+type phoneAsk struct {
+	session, text string
+	state         map[string]any // the latest ask-state fields; nil until the first one
+}
+
+const phoneAskKeep = 512
+
+// phoneAskFields is what a repeated request gets back of the latest ask-state event.
+var phoneAskFields = []string{"sessionId", "sendId", "state", "error", "retryable", "reason", "statusTs", "landedRowId"}
 
 type phoneSent struct {
 	session, text string
@@ -67,15 +81,22 @@ func newPhoneLog(home string) *phoneLog {
 // that belong to a phone request.
 func (p *phoneLog) tap(ev any) {
 	m, ok := ev.(map[string]any)
-	if !ok || m["type"] != "ask-state" || p.path == "" {
+	if !ok || m["type"] != "ask-state" {
 		return
 	}
 	req, _ := m["requestId"].(string)
 	if req == "" {
 		return // e.g. the interrupt's "stopping" has no request
 	}
+	p.mu.Lock()
+	p.loadLocked()
+	p.noteLocked(req, m)
+	p.mu.Unlock()
+	if p.path == "" {
+		return
+	}
 	rec := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "requestId": req}
-	for _, k := range []string{"sessionId", "sendId", "state", "position", "error", "retryable", "slash", "reason", "statusTs", "targetStatus", "attempts", "landedRowId", "redeliveryReason", "redeliveryOutcome", "operationId"} {
+	for _, k := range []string{"sessionId", "sendId", "state", "position", "error", "retryable", "slash", "reason", "statusTs", "targetStatus", "attempts", "landedRowId", "redeliveryReason", "redeliveryOutcome", "operationId", "handover"} {
 		if v, ok := m[k]; ok && v != nil && v != "" && v != false {
 			rec[k] = v
 		}
@@ -109,6 +130,76 @@ func (p *phoneLog) tap(ev any) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+// claim registers a phone request before its message goes anywhere. known: this id was here
+// before, so nothing may be sent for it again; prior is then what became of it, or nil when the id
+// came with another session or text.
+func (p *phoneLog) claim(req, session, text string) (prior map[string]any, known bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loadLocked()
+	if a := p.asks[req]; a != nil {
+		if a.session != session || a.text != phoneText(text) {
+			return nil, true
+		}
+		prior = map[string]any{"requestId": req, "sessionId": session, "state": "sent"}
+		for k, v := range a.state {
+			prior[k] = v
+		}
+		return prior, true
+	}
+	p.askLocked(req).session, p.asks[req].text = session, phoneText(text)
+	return nil, false
+}
+
+// forget drops a claim whose message certainly went nowhere.
+func (p *phoneLog) forget(req string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.asks, req)
+}
+
+func (p *phoneLog) askLocked(req string) *phoneAsk {
+	if a := p.asks[req]; a != nil {
+		return a
+	}
+	if p.asks == nil {
+		p.asks = map[string]*phoneAsk{}
+	}
+	p.asks[req] = &phoneAsk{}
+	p.order = append(p.order, req)
+	if n := len(p.order) - phoneAskKeep; n > 0 {
+		for _, old := range p.order[:n] {
+			delete(p.asks, old)
+		}
+		p.order = append([]string(nil), p.order[n:]...)
+	}
+	return p.asks[req]
+}
+
+func (p *phoneLog) noteLocked(req string, m map[string]any) {
+	a := p.askLocked(req)
+	if v, _ := m["sessionId"].(string); v != "" {
+		a.session = v
+	}
+	if v, _ := m["text"].(string); v != "" {
+		a.text = phoneText(v)
+	}
+	st := map[string]any{}
+	for _, k := range phoneAskFields {
+		if v, ok := m[k]; ok && v != nil && v != "" {
+			st[k] = v
+		}
+	}
+	a.state = st
+}
+
+func phoneText(text string) string {
+	if len(text) > phoneLogTextMax {
+		return strings.ToValidUTF8(text[:phoneLogTextMax], "")
+	}
+	return text
+}
+
 func (p *phoneLog) remember(session, text string, at int64) {
 	p.sent = append(p.sent, phoneSent{session: session, text: normText(text), at: at})
 	if n := len(p.sent) - phoneSentKeep; n > 0 {
@@ -133,7 +224,19 @@ func (p *phoneLog) loadLocked() {
 				SessionID string `json:"sessionId"`
 				Text      string `json:"text"`
 			}
-			if json.Unmarshal([]byte(line), &rec) != nil || rec.SessionID == "" || rec.Text == "" {
+			if json.Unmarshal([]byte(line), &rec) != nil {
+				continue
+			}
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil {
+				if req, _ := m["requestId"].(string); req != "" {
+					if m["handover"] == true { // that deck-remote stopped with the message in its hands
+						m["state"], m["error"] = "unconfirmed", "deck-remote restarted while handing this over"
+					}
+					p.noteLocked(req, m)
+				}
+			}
+			if rec.SessionID == "" || rec.Text == "" {
 				continue
 			}
 			t, err := time.Parse(time.RFC3339, rec.Ts)

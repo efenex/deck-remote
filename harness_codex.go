@@ -157,16 +157,16 @@ func (a codexAdapter) Deliver(ctx context.Context, se sessionInfo, text, deliver
 		return deliveryResult{}, fmt.Errorf("delivery must be auto, queue, or steer")
 	}
 	if err := a.s.sendKeyText(ctx, se.ID, text); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if mode == "queue" {
 		if err := a.s.sendNamedKey(ctx, se.ID, "Tab"); err != nil {
-			return deliveryResult{}, err
+			return deliveryResult{}, &maybeTypedError{err}
 		}
 		return deliveryResult{State: "queued"}, nil
 	}
 	if err := a.s.sendKeyEnter(ctx, se.ID); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if busy {
 		return deliveryResult{State: "steered"}, nil

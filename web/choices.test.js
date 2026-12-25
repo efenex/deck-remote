@@ -72,7 +72,7 @@ test('the confirm step shows the exact reply when the label says something else'
 test('a failed send gives the buttons back; an unconfirmed delivery does not', () => {
   const s = C.createStore();
   s.tap('sync', 'r1', TWO, 0);
-  s.refused('sync', 'r1', TWO.reply, Object.assign(new Error('tower reply queue is full'), { status: 503 }));
+  s.refused('sync', 'r1', TWO.reply, Object.assign(new Error('Host did not respond within 12 s'), { unsure: true }));
   assert.strictEqual(s.view('sync', 'r1').locked, false);
   assert.match(s.view('sync', 'r1').text, /^Not confirmed/);
   s.tap('sync', 'r1', TWO, 1000);

@@ -290,7 +290,7 @@ func (s *server) handleTowerRunArm(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "run_bang.py seq arm: "+oneLineGo(res.Error, 160), nil)
 	default:
 		entry["rc"] = rc
-		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py seq arm rc=%d: %s", rc, oneLineGo(res.Error+" "+out, 160)), nil)
+		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py seq arm rc=%d: %s", rc, oneLineGo(res.Error+" "+out, 160)), map[string]any{"unknown": true})
 	}
 }
 

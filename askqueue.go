@@ -77,13 +77,29 @@ func (s *server) enqueueSend(ctx context.Context, id, text string, images ...str
 		if msg == "" {
 			msg = execErr.Error()
 		}
-		return rec, &sendError{Delivery: p.Delivery, Retryable: true, msg: msg}
+		return rec, &sendError{Delivery: p.Delivery, Retryable: true, Reported: p.Error != "", msg: msg}
 	}
 	if decErr != nil || rec.SendID == "" {
 		return rec, &sendError{msg: "agent-deck did not return a send id (needs `session send --queue`, v1.16.17+)"}
 	}
 	return rec, nil
 }
+
+// sendUnknown reports whether a failed send may have gone out all the same: agent-deck was killed
+// or gave no readable answer. An error it reported itself, or one from before the call, is certain.
+func sendUnknown(err error) bool {
+	var se *sendError
+	if errors.As(err, &se) {
+		return !se.Reported
+	}
+	var typed *maybeTypedError
+	return errors.As(err, &typed)
+}
+
+// maybeTypedError: the failure came after the keys of a message started to go to the session.
+type maybeTypedError struct{ error }
+
+func (e *maybeTypedError) Unwrap() error { return e.error }
 
 // typedSendFlags returns the flags that make a phone send reach the target as
 // the operator's typed input. With send_transport = "auto" in agent-deck's
@@ -524,13 +540,16 @@ func (s *server) resumeSends() {
 
 // publishAskFailed reports a send agent-deck rejected before queueing it.
 func (s *server) publishAskFailed(se sessionInfo, reqID string, err error) {
-	msg := "Not sent: " + err.Error()
+	state, msg := "failed", "Not sent: "+err.Error()
+	if sendUnknown(err) {
+		state, msg = "unconfirmed", "Not confirmed: "+err.Error()
+	}
 	var sErr *sendError
 	if errors.As(err, &sErr) && (sErr.Delivery == "menu_open" || sErr.Delivery == "composer_blocked") {
 		msg = "Not sent: a menu or permission prompt is open in the session. Answer it first, then resend."
 	}
 	ev := map[string]any{
-		"type": "ask-state", "state": "failed", "requestId": reqID,
+		"type": "ask-state", "state": state, "requestId": reqID,
 		"sessionId": se.ID, "error": msg, "retryable": true, "ts": time.Now().Unix(),
 	}
 	s.hub.publish(ev)

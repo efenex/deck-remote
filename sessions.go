@@ -31,6 +31,12 @@ func httpError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": msg})
 }
 
+// httpUnknown is httpError for a request that may have done its work all the same. Every other
+// error of this server means: nothing was started or sent (web/network.js unsure).
+func httpUnknown(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg, "unknown": true})
+}
+
 // GET /api/rc/sessions — sessions + best-effort harness snapshots. The PWA is
 // detail-first: agent-deck's status is unreliable in
 // some setups (stale registry / churn), so we surface the real last reply

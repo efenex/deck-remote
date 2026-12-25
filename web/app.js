@@ -116,6 +116,7 @@
         return data;
       }, timeoutMs || (multipart ? 60000 : 12000));
     } catch (e) {
+      e.unsure = DeckNetwork.unsure(method, path, e.status, e.data);
       if (!e.status && e.message !== 'unauthorized') {
         connection.error = e.message || 'Network request failed';
         connection.offline = true;
@@ -652,7 +653,7 @@
         const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client });
         tower.sends.accepted(askId, client, r); // the draft stays until tower has it
       } catch (e) {
-        const sure = !!e.status && e.status < 500;
+        const sure = !e.unsure;
         tower.sends.refused(askId, client, sure, e.message || String(e));
         toast(sure ? 'Reply refused' : 'No answer', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
       }
@@ -715,7 +716,7 @@
       choiceStore.refused(askId, rev, choice.reply, e);
       paintChoices();
       const code = e.data && e.data.code;
-      toast(code === 'already_sent' ? 'Already answered' : 'Reply refused', e.message || String(e));
+      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : 'Reply refused', e.message || String(e));
       if (code === 'ask_closed' || code === 'ask_changed') {
         if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
       }
@@ -952,7 +953,41 @@
     run.disabled = false;
     if (m.passkey) run.textContent = 'Run with Face ID';
     const label = run.textContent;
+    const started = (id, what) => {
+      run.hidden = true;
+      cancel.textContent = 'Close';
+      note.textContent = what;
+      out.hidden = false;
+      status.textContent = '⏳ running…';
+      btns.append(runLogButton(id));
+      streamRun(sh, askId, rb, id, out, status, () => {
+        // rc=0: nothing more to do with this line here: drop Copy now, close the sheet once the ✓ was seen
+        copy.hidden = true;
+        setTimeout(close, RUN_OK_CLOSE_MS);
+      });
+    };
+    // The start may have happened without an answer: ask the runner before offering Run again.
+    let unsure = '';
+    const recheck = async () => {
+      run.disabled = true;
+      run.textContent = 'Checking…';
+      note.textContent = 'Not confirmed: ' + unsure + '\nThe line may have started. Checking…';
+      try {
+        const t = await api('GET', '/api/rc/tower/run/verify?ask=' + encodeURIComponent(askId));
+        const now = (t.items || []).find((x) => x.index === rb.index);
+        if (!now) throw new Error('the line is no longer in the open ask');
+        if (now.run && now.run.id && now.run.id !== (v.run && v.run.id)) { started(now.run.id, 'It did start: ' + now.run.id); return; }
+        note.textContent = 'Not confirmed: ' + unsure + '\nNo new run of this line is listed.';
+        unsure = '';
+        run.textContent = label;
+      } catch (e) {
+        note.textContent = 'Not confirmed: ' + unsure + '\nThe line may have started, and the check failed: ' + (e.message || e);
+        run.textContent = 'Check again';
+      }
+      run.disabled = false;
+    };
     run.addEventListener('click', async () => {
+      if (unsure) { recheck(); return; }
       run.disabled = true;
       run.textContent = '…';
       const body = { ask: askId, item: rb.index, sha256: sha };
@@ -961,23 +996,14 @@
         if (m.passkey) body.assertion = await passkeyAssert(askId, rb.index, sha);
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
       } catch (e) {
+        if (e.unsure) { unsure = e.message || String(e); await recheck(); return; }
         const resigned = e.status === 409 && /re-signed/.test(e.message || '');
         note.textContent = e.cancelled ? 'Not started: on HOLD.' : resigned ? 'Re-signed since this sheet opened: close it and try again.' : 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
         run.textContent = label;
         run.disabled = resigned;
         return;
       }
-      run.hidden = true;
-      cancel.textContent = 'Close';
-      note.textContent = 'started ' + res.id + ' (timeout ' + res.timeout + ' s)';
-      out.hidden = false;
-      status.textContent = '⏳ running…';
-      btns.append(runLogButton(res.id));
-      streamRun(sh, askId, rb, res.id, out, status, () => {
-        // rc=0: nothing more to do with this line here: drop Copy now, close the sheet once the ✓ was seen
-        copy.hidden = true;
-        setTimeout(close, RUN_OK_CLOSE_MS);
-      });
+      started(res.id, 'started ' + res.id + ' (timeout ' + res.timeout + ' s)');
     });
   }
 
@@ -1161,8 +1187,10 @@
         loadTower();
       } catch (e) {
         try { sessionStorage.removeItem(ARM_PENDING); } catch (_) { /* gone */ }
-        note.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') + (resume ? '\nThe sign-in is spent: close and arm again.' : '');
-        go.textContent = 'Failed';
+        note.textContent = (e.unsure ? 'Not confirmed: ' : 'Refused: ') + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') +
+          (e.unsure ? '\nIt may be armed: close this and look at the ask before arming again.' : resume ? '\nThe sign-in is spent: close and arm again.' : '');
+        go.textContent = e.unsure ? 'Not confirmed' : 'Failed';
+        if (e.unsure) loadTower();
         if (e && e.network) runDiag('fail:' + (e.phase || 'vault'), cfg); // phase name only: the error text stays out of the report
       }
     });
@@ -1301,7 +1329,8 @@
       tower.localFold.clear();
       await loadTower();
     } catch (e) {
-      toast('Refused', e.message || String(e));
+      toast(e.unsure ? 'Not confirmed' : 'Refused', (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : ''));
+      if (e.unsure) await loadTower();
       if (btn) { btn.disabled = false; btn.textContent = label; }
     } finally { tower.busy = false; }
   }
@@ -3660,26 +3689,46 @@
   // ----- ask / slash -----
   async function doSend(id, text, slash, delivery) {
     const conv = ensureConvo(id);
-    const bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent' };
-    conv.push(bubble);
+    // The same text again after a send without an answer keeps its bubble and request id: the
+    // server then says what became of it and sends nothing twice.
+    let bubble = conv.filter((e) => e.role === 'me').pop();
+    const again = !!bubble && !!bubble.unanswered && bubble.content === text;
+    if (again) Object.assign(bubble, { queued: true, status: 'sent', error: '' });
+    else {
+      bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent', requestId: 'req-' + DeckDrafts.randomId() };
+      conv.push(bubble);
+    }
+    bubble.unanswered = false;
+    const requestId = bubble.requestId;
     // Non-blocking pending state shown immediately.
-    const pending = { ctx: slash ? text : 'thinking' };
+    const pending = { ctx: slash ? text : 'thinking', requestId };
     state.pending.set(id, pending);
     renderConvo(id, { stick: true }); // own send: show it
     renderDeck();
 
     try {
       const path = slash ? '/api/rc/slash' : '/api/rc/ask';
-      const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto' });
-      if (r && r.requestId) {
-        // SSE can settle a fast follow-up before its HTTP receipt. Tag only
-        // this send; never recreate a finished spinner or tag a newer turn.
-        pending.requestId = r.requestId;
-        if (!bubble.requestId) bubble.requestId = r.requestId;
+      const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto', requestId });
+      if (r && r.repeat) {
+        state.pending.delete(id);
+        DeckThread.applyAskState(conv, r);
+        renderConvo(id);
+        renderDeck();
+        return r.state !== 'failed' && r.state !== 'unconfirmed';
       }
       return true;
     } catch (e) {
       state.pending.delete(id);
+      if (e.unsure) {
+        // An event may have settled this bubble while the request hung.
+        if (bubble.status && bubble.status !== 'sent') { renderConvo(id); renderDeck(); return bubble.status !== 'failed' && bubble.status !== 'unconfirmed'; }
+        bubble.queued = false; bubble.status = 'unconfirmed'; bubble.error = '';
+        bubble.unanswered = !(e.data && e.data.unknown); // nobody told us yet: the same text asks again
+        toast('Not confirmed', bubble.unanswered ? 'It may have arrived. Send the same text again to check: it is not sent twice.' : e.message + ' — look at the session before sending again.');
+        renderConvo(id);
+        renderDeck();
+        return false;
+      }
       // 403 = the typed-input gate (typed.go): this token cannot type into sessions.
       if (e.status === 403) toast('Not sent', e.message);
       bubble.queued = false; bubble.status = 'failed'; bubble.error = 'Send failed: ' + e.message; bubble.retryable = e.status !== 403;
@@ -3687,6 +3736,19 @@
       renderDeck();
       return false;
     }
+  }
+
+  // The first news of a send that got no answer. When it arrived after all, its text leaves the
+  // message box, or the next tap would send it a second time.
+  function settleUnanswered(id, ev) {
+    const bubble = ensureConvo(id).find((e) => e.unanswered && e.requestId === ev.requestId);
+    if (!bubble) return;
+    bubble.unanswered = false;
+    const ta = $('#composerInput');
+    if (ev.state === 'failed' || ev.state === 'unconfirmed' || state.openSheetId !== id || !ta || ta.value.trim() !== bubble.content) return;
+    ta.value = '';
+    ta.style.height = '';
+    ta.dispatchEvent(new Event('input'));
   }
 
   async function sendPhotos(id, caption, photos) {
@@ -3704,7 +3766,7 @@
       toast('Photos queued', 'Delivery status appears below the message.');
       renderConvo(id); return true;
     } catch (e) {
-      const uncertain = !e.status || e.status >= 500;
+      const uncertain = e.unsure || !e.status; // no status here also means: no queue receipt
       bubble.queued = false; bubble.status = uncertain ? 'unconfirmed' : 'failed';
       bubble.error = uncertain ? 'Delivery unconfirmed. Check the session before sending again.' : e.message;
       toast(uncertain ? 'Photo delivery unconfirmed' : 'Photos not sent', bubble.error);
@@ -4271,6 +4333,7 @@
     if (ev.operationId && ev.profile !== undefined && ev.profile !== CURRENT_PROFILE) return;
     if (ev.type === 'ask-state' && ((ev.state === 'sent' && !ev.sendId) || ev.state === 'steered')) {
       // already reflected locally on send; ensure pending exists
+      settleUnanswered(id, ev);
       if (ev.state === 'sent') DeckThread.applyAskState(ensureConvo(id), ev);
       if (id && !state.pending.has(id)) state.pending.set(id, { ctx: 'thinking', requestId: ev.requestId });
       renderConvo(id);
@@ -4281,6 +4344,7 @@
       // a per-request "reply" event, so drop the per-message "thinking"
       // spinner; the bubble itself carries the status (queued (n) / delivered
       // / failed + Retry).
+      settleUnanswered(id, ev);
       const bubble = DeckThread.applyAskState(ensureConvo(id), ev);
       if (bubble && ev.operationId && ev.redeliveryOutcome && ev.profile === CURRENT_PROFILE) {
         try {

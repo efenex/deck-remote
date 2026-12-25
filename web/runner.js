@@ -13,6 +13,9 @@
 (function (root) {
   'use strict';
 
+  // A request without a clear answer may have worked (e.unsure, app.js api).
+  const refusal = (e) => (e && e.unsure ? 'Not confirmed, it may have worked: ' : 'Refused: ');
+
   const POLL_MS = 2000;
   const POLL_MAX_MS = 30000;
   // the runner's own "this elevation is over" answers: a result, unlike a dropped connection
@@ -345,7 +348,7 @@
         } catch (e) {
           const resume = e.data && e.data.elevation;
           if (resume) { close(); enter(askId, resume, m); return; }
-          note.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
+          note.textContent = refusal(e) + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
           if (e.data && ARM_FIX(e.data.refused)) { go.remove(); offerArm(askId, note, btns, close); return; }
           go.textContent = 'Start with Face ID';
           go.disabled = false;
@@ -476,7 +479,7 @@
             if (input) input.value = '';
             msg.textContent = '✓ ' + b.label.toLowerCase() + ' sent';
           } catch (e) {
-            msg.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
+            msg.textContent = refusal(e) + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
             row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
           }
         });
@@ -538,7 +541,7 @@
         finish(v, 'ended (operator)');
       } catch (e) {
         v.endBtn.disabled = false;
-        toast('End runner mode', 'Refused: ' + (e.message || e));
+        toast('End runner mode', refusal(e) + (e.message || e));
       }
     }
 

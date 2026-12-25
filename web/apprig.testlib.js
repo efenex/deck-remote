@@ -17,7 +17,7 @@ function makeEnv(notifs, seenAt, routes) {
       classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
       addEventListener(ev, fn) { this._ls[ev] = fn; if (!listeners.has(sel)) listeners.set(sel, {}); listeners.get(sel)[ev] = fn; },
       removeEventListener() {}, append(...c) { this.children.push(...c); }, appendChild(c) { this.children.push(c); return c; },
-      querySelector: s => s === '#sheetCheckPerm' || s === '#approvalActions' ? get(s) : mkEl('q'), querySelectorAll: () => [], remove() {}, focus() {}, scrollIntoView() {},
+      querySelector: s => s === '#sheetCheckPerm' || s === '#approvalActions' ? get(s) : mkEl('q'), querySelectorAll: () => [], remove() {}, focus() {}, blur() {}, dispatchEvent() {}, scrollIntoView() {},
       closest: () => null, setAttribute() {}, getAttribute: () => null,
     };
     return e;
@@ -33,7 +33,9 @@ function makeEnv(notifs, seenAt, routes) {
     let body = u.includes('/api/rc/notifications') ? { notifications: notifs } :
       u.includes('/api/rc/sessions') ? { sessions: [] } : {};
     if (routes) { const r = await routes(u, opts || {}); if (r !== undefined) body = r; }
-    return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body, body: null };
+    const status = (body && body.$status) || 200; // a route answers with an error: { $status: 502, error: '…' }
+    if (body && body.$status) { body = Object.assign({}, body); delete body.$status; }
+    return { ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body, body: null };
   };
   const ctx = {
     document, window: win, localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
@@ -42,7 +44,7 @@ function makeEnv(notifs, seenAt, routes) {
     history: { replaceState() {} }, fetch, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     URL, URLSearchParams, EventSource: function () { this.readyState = 1; this.close = () => { this.readyState = 2; }; Promise.resolve().then(() => { if (this.readyState === 1 && this.onopen) this.onopen(); }); }, WebSocket: function () { this.close = () => {}; },
     DeckRecovery: require('./recovery.js'), DeckNetwork: require('./network.js'), DeckGestures: { wireSwipeDismiss: () => () => {} }, DeckMarkdown: Object.assign({}, require('./markdown.js'), { render: (s) => String(s) }), DeckThread: {}, DeckPulse: require('./pulse.js'), DeckPair: require('./pair.js'), DeckVersion: require('./version.js'), DeckDrafts: require('./towerdraft.js'), Notification: { permission: 'default' },
-    confirm: () => true, requestAnimationFrame: (f) => f(), AbortController, Date, Promise, JSON, Math, Set, Map, Array, Object, String, Number, Error,
+    confirm: () => true, requestAnimationFrame: (f) => f(), AbortController, Event, Date, Promise, JSON, Math, Set, Map, Array, Object, String, Number, Error,
   };
   ctx.window = Object.assign(win, ctx);
   ctx.self = ctx.globalThis = ctx.window;
@@ -53,7 +55,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function walk(n, fn) { fn(n); (n.children || []).forEach((c) => c && typeof c === 'object' && walk(c, fn)); }
 const find = (root, f) => { const o = []; walk(root, (n) => { if (f(n)) o.push(n); }); return o; };
 const strip = (h) => String(h).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-async function boot(routes, setup) {
+// expose: names from inside app.js that the test wants in env.app.
+async function boot(routes, setup, expose = []) {
   const env = makeEnv([], null, routes);
   let es;
   env.ctx.window.EventSource = env.ctx.EventSource = function () { this.readyState = 1; this.close = () => {}; es = this; Promise.resolve().then(() => this.onopen && this.onopen()); };
@@ -63,7 +66,9 @@ async function boot(routes, setup) {
   env.ctx.crypto = env.ctx.window.crypto = globalThis.crypto; env.ctx.TextEncoder = TextEncoder; env.ctx.TextDecoder = TextDecoder; env.ctx.Uint8Array = Uint8Array;
   if (setup) setup(env);
   vm.createContext(env.ctx);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx, { filename: 'app.js' });
+  const src = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\}\)\(\);\s*$/, 'window.testApp = { ' + expose.join(', ') + ' };\n})();\n');
+  vm.runInContext(src, env.ctx, { filename: 'app.js' });
+  env.app = env.ctx.window.testApp;
   await sleep(120);
   const body = env.ctx.document.body;
   env.toasts = () => body.children.filter((c) => c.className === 'toast').map((c) => strip(c.innerHTML));

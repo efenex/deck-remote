@@ -118,7 +118,11 @@ func (s *server) askPhotos(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.enqueueSend(ctx, se.ID, text, paths...)
 	if err != nil {
-		httpError(w, http.StatusBadGateway, fmt.Sprintf("photo send was not confirmed: %v; check the session before retrying", err))
+		if !sendUnknown(err) {
+			httpError(w, http.StatusBadGateway, "photos not sent: "+err.Error())
+			return
+		}
+		httpUnknown(w, http.StatusBadGateway, fmt.Sprintf("photo send was not confirmed: %v; check the session before retrying", err))
 		return
 	}
 	reqID := newRequestID()

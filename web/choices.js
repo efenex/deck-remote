@@ -68,7 +68,7 @@
         const msg = (err && err.message) || 'request failed';
         if (data.code === 'ask_closed' || data.code === 'ask_changed') { r.phase = 'stale'; r.error = msg; return; }
         r.phase = 'failed';
-        r.error = err && err.status && err.status < 500 ? 'Not sent: ' + msg
+        r.error = err && !err.unsure ? 'Not sent: ' + msg
           : 'Not confirmed: ' + msg + '. Tap again: a reply that did arrive is not sent twice.';
       },
       // The operator said no to the HOLD question: nothing was sent.
