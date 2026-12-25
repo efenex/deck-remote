@@ -162,7 +162,7 @@
     // permission prompt) + stall (a frozen/hung spinner) + error ON; finished
     // (every completed turn) and idle OFF — turn-completion pings are opt-in.
     // sortGroupsByActivity ON by default (most-recent/working groups float up).
-    return Object.assign({ approve: true, finished: false, stall: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
+    return Object.assign({ approve: true, finished: false, stall: true, files: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
   }
   // The app's own storage writes (token, prefs): a sent file's stores share the
   // origin quota, so a full quota drops those first (sentfile.js safeSet).
@@ -4605,7 +4605,7 @@
 
   // These settings live on the server, one set for all devices. This page shows them and changes
   // one when its switch is tapped; it never writes its own copy over them.
-  const SERVER_PREFS = ['approve', 'finished', 'stall', 'quietOn'];
+  const SERVER_PREFS = ['approve', 'finished', 'stall', 'files', 'quietOn'];
   const minutes = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
   const clock = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
 

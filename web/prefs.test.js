@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { boot, sleep } = require('./apprig.testlib.js');
 
-const SERVER = { approve: true, finished: true, stall: false, quietOn: true, quietStart: 1380, quietEnd: 390 };
+const SERVER = { approve: true, finished: true, stall: false, files: false, quietOn: true, quietStart: 1380, quietEnd: 390 };
 async function start(post) {
   const posts = [], on = {}, toggles = {};
   const env = await boot((u, o) => {
@@ -14,7 +14,7 @@ async function start(post) {
     posts.push(JSON.parse(o.body));
     return post(posts[posts.length - 1]);
   }, (e) => {
-    for (const k of ['approve', 'finished', 'stall', 'quietOn']) {
+    for (const k of ['approve', 'finished', 'stall', 'files', 'quietOn']) {
       toggles[k] = Object.assign(e.mkEl(k), { dataset: { pref: k }, classList: { toggle(c, v) { on[k] = v; } } });
     }
     e.ctx.document.querySelectorAll = (sel) => (sel === '.toggle[data-pref]' ? Object.values(toggles) : []);
@@ -26,7 +26,7 @@ async function start(post) {
 test('opening the app writes nothing and shows what is in force', async () => {
   const r = await start(() => ({}));
   assert.deepEqual(r.posts, []);
-  assert.deepEqual(r.on, { approve: true, finished: true, stall: false, quietOn: true });
+  assert.deepEqual(r.on, { approve: true, finished: true, stall: false, files: false, quietOn: true });
   assert.equal(r.env.els.get('#quietStart').value, '23:00');
   assert.equal(r.env.els.get('#quietEnd').value, '06:30');
 });

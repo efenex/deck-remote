@@ -31,13 +31,15 @@ const defaultPushSubject = "https://github.com/efenex/deck-remote"
 //   - server Kind "approval"/"question" <- client pref Approve (needs attention)
 //   - server Kind "reply"    <- client pref Finished  (a settled reply)
 //   - server Kind "stall"    <- client pref Stall      (a frozen/hung spinner)
+//   - server Kind "file"     <- client pref Files      (a file the agent sent)
 //
 // The client's error/idle toggles stay client-only; the server honors
-// approve + finished + stall + quiet-hours.
+// approve + finished + stall + files + quiet-hours.
 type pushPrefs struct {
 	Approve    bool `json:"approve"`    // false suppresses Kind=="approval"
 	Finished   bool `json:"finished"`   // false suppresses Kind=="reply"
 	Stall      bool `json:"stall"`      // false suppresses Kind=="stall"
+	Files      bool `json:"files"`      // false suppresses Kind=="file"
 	QuietOn    bool `json:"quietOn"`    // gate the quiet-hours window
 	QuietStart int  `json:"quietStart"` // minutes-from-midnight, local TZ; -1 = unset
 	QuietEnd   int  `json:"quietEnd"`   // minutes-from-midnight, local TZ; -1 = unset
@@ -47,7 +49,7 @@ func defaultPushPrefs() pushPrefs {
 	// Finished defaults OFF: by default only "needs you" events push — a permission
 	// dialog (Approve) and a frozen/hung spinner (Stall). Per-completed-turn pings
 	// are opt-in via the PWA "Turn completed" toggle.
-	return pushPrefs{Approve: true, Finished: false, Stall: true, QuietOn: false, QuietStart: -1, QuietEnd: -1}
+	return pushPrefs{Approve: true, Finished: false, Stall: true, Files: true, QuietOn: false, QuietStart: -1, QuietEnd: -1}
 }
 
 // pushManager owns deck-remote's OWN Web Push: a VAPID keypair, the set of
@@ -290,6 +292,8 @@ func (pm *pushManager) allow(kind string) bool {
 		return p.Finished
 	case "stall":
 		return p.Stall
+	case "file":
+		return p.Files
 	default:
 		return true
 	}
