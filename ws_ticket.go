@@ -164,6 +164,8 @@ func (s *server) authWS(next http.Handler) http.Handler {
 			refuse("Tailscale identity is not the operator")
 			return
 		}
-		next.ServeHTTP(w, r)
+		if !s.serveDevice(dt.ID, next, w, r) {
+			refuse("the ticket's device token was revoked")
+		}
 	})
 }

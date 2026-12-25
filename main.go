@@ -236,6 +236,7 @@ type server struct {
 	attn       *attentionCache
 	codexReqs  *codexRequestTracker
 	tokens     *tokenStore    // per-device tokens (additive to the shared bearer)
+	live       *liveDevices   // what each device has open, ended by revoke (device_live.go)
 	wsTickets  *wsTicketStore // terminal WebSocket tickets (ws_ticket.go)
 	passkeys   *passkeyHub    // WebAuthn credentials, enrol code, run challenges (passkeys.go)
 	pairs      *pairHub       // phone pairing QR offers (pair.go)
@@ -318,6 +319,7 @@ func newServer(cfg config, upstream *url.URL) *server {
 		attn:      newAttentionCache(),
 		codexReqs: newCodexRequestTracker(),
 		tokens:    newTokenStore(stateDir(home)),
+		live:      newLiveDevices(),
 		wsTickets: newWSTicketStore(),
 		passkeys:  newPasskeyHub(stateDir(home)),
 		pairs:     newPairHub(),
@@ -467,8 +469,11 @@ func bearer(r *http.Request) string {
 func (s *server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := bearer(r)
-		if subtleConstantEq(tok, s.cfg.token) || s.tokens.verify(tok) {
+		if subtleConstantEq(tok, s.cfg.token) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if dt, ok := s.tokens.find(tok); ok && s.serveDevice(dt.ID, next, w, r) {
 			return
 		}
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)

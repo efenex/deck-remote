@@ -4441,6 +4441,14 @@
       } catch (_) {}
     }
 
+    // The server has to hold this device's subscription, under this device: post it again at
+    // every start. Only its yes counts as "enabled".
+    let held = false, heldErr = '';
+    if (existing && cfg && cfg.enabled) {
+      try { await api('POST', '/api/rc/push/subscribe', existing.toJSON()); held = true; }
+      catch (e) { heldErr = e.message; }
+    }
+
     // Re-sync client prefs to the server whenever we're already subscribed. The
     // persisted server prefs file predates any newly-added pref (e.g. `stall`),
     // which JSON-decodes to false; pushing the current client prefs on load makes
@@ -4459,6 +4467,9 @@
     } else if (!cfg || !cfg.enabled) {
       btn.disabled = true; btn.textContent = 'Push disabled on server';
       setSub(sub, subText, 'off', 'The server is running <b>without --push</b>. Restart deck-remote with push to enable.');
+    } else if (existing && !held) {
+      btn.disabled = false; btn.textContent = 'Enable notifications';
+      setSub(sub, subText, 'off', 'The server did <b>not confirm</b> this device: you may get no notifications. ' + esc(heldErr));
     } else if (existing) {
       btn.disabled = false; btn.textContent = 'Notifications enabled ✓';
       setSub(sub, subText, 'ok', 'Push <b>enabled</b> on this device.');

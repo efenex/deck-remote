@@ -60,6 +60,7 @@ type pushManager struct {
 	vapidPriv string
 	subject   string
 	subs      map[string]*webpush.Subscription // endpoint -> subscription
+	owners    map[string]subOwner              // endpoint -> the device that posted it
 	subsPath  string
 	prefs     pushPrefs
 	prefsPath string
@@ -73,6 +74,26 @@ type pushManager struct {
 	retries   []*pushRetry
 }
 
+// subOwner says whose subscription it is, so that a revoke can end it.
+type subOwner struct {
+	Device string `json:"device,omitempty"` // device-token id, or sharedOwner
+	Until  int64  `json:"until,omitempty"`  // no device known: dropped at this time (unix)
+}
+
+const (
+	sharedOwner = "shared" // subscribed with the shared token: no device to revoke
+	// ownerlessFor is how long a subscription from before owners were kept still gets
+	// notices. A phone gives its own a new owner when the app starts; any revoke drops the
+	// rest at once, because one of them can be the revoked device's.
+	ownerlessFor = 72 * time.Hour
+)
+
+// savedSub is a line of deck-remote-subs.json.
+type savedSub struct {
+	webpush.Subscription
+	subOwner
+}
+
 func newPushManager(dir, subject string) (*pushManager, error) {
 	if subject == "" {
 		subject = defaultPushSubject
@@ -80,6 +101,7 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 	pm := &pushManager{
 		subject:   subject,
 		subs:      map[string]*webpush.Subscription{},
+		owners:    map[string]subOwner{},
 		subsPath:  filepath.Join(dir, "deck-remote-subs.json"),
 		prefs:     defaultPushPrefs(),
 		prefsPath: filepath.Join(dir, "deck-remote-push-prefs.json"),
@@ -109,13 +131,18 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		_ = os.WriteFile(vapidPath, b, 0o600)
 	}
 	if b, err := os.ReadFile(pm.subsPath); err == nil {
-		var arr []*webpush.Subscription
+		var arr []*savedSub
 		if json.Unmarshal(b, &arr) == nil {
 			for _, s := range arr {
 				if s != nil && s.Endpoint != "" {
-					pm.subs[s.Endpoint] = s
+					if s.Device == "" && s.Until == 0 {
+						s.Until = time.Now().Add(ownerlessFor).Unix()
+					}
+					pm.subs[s.Endpoint], pm.owners[s.Endpoint] = &s.Subscription, s.subOwner
 				}
 			}
+			pm.expireSubsLocked()
+			pm.saveSubsLocked()
 		}
 	}
 	pm.loadNotifs()
@@ -124,19 +151,49 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 }
 
 func (pm *pushManager) saveSubsLocked() {
-	arr := make([]*webpush.Subscription, 0, len(pm.subs))
-	for _, s := range pm.subs {
-		arr = append(arr, s)
+	arr := make([]savedSub, 0, len(pm.subs))
+	for ep, s := range pm.subs {
+		arr = append(arr, savedSub{*s, pm.owners[ep]})
 	}
 	b, _ := json.Marshal(arr)
 	_ = os.WriteFile(pm.subsPath, b, 0o600)
 }
 
-func (pm *pushManager) addSub(s *webpush.Subscription) {
+func (pm *pushManager) addSub(s *webpush.Subscription) { pm.addSubFor(sharedOwner, s) }
+
+// addSubFor stores a subscription for its device. The same phone paired again takes its
+// subscription along.
+func (pm *pushManager) addSubFor(device string, s *webpush.Subscription) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.subs[s.Endpoint] = s
+	pm.subs[s.Endpoint], pm.owners[s.Endpoint] = s, subOwner{Device: device}
 	pm.saveSubsLocked()
+}
+
+// dropDevice removes a revoked device's subscriptions, and those of which nobody knows the device.
+func (pm *pushManager) dropDevice(device string) int {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	n := 0
+	for ep, o := range pm.owners {
+		if o.Device == device || o.Device == "" {
+			delete(pm.subs, ep)
+			delete(pm.owners, ep)
+			n++
+		}
+	}
+	pm.saveSubsLocked()
+	return n
+}
+
+func (pm *pushManager) expireSubsLocked() {
+	for ep, o := range pm.owners {
+		if o.Until != 0 && time.Now().Unix() >= o.Until {
+			log.Printf("push: dropping a subscription without a device endpoint=%s", shortEndpoint(ep))
+			delete(pm.subs, ep)
+			delete(pm.owners, ep)
+		}
+	}
 }
 
 func (pm *pushManager) setFocus(focused bool) {
@@ -160,6 +217,7 @@ func (pm *pushManager) suppressed() bool {
 func (pm *pushManager) hasSubs() bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	pm.expireSubsLocked() // the watcher asks before every sweep
 	return len(pm.subs) > 0
 }
 
@@ -372,6 +430,7 @@ func (pm *pushManager) dropSubs(endpoints []string) {
 	defer pm.mu.Unlock()
 	for _, e := range endpoints {
 		delete(pm.subs, e)
+		delete(pm.owners, e)
 	}
 	pm.saveSubsLocked()
 }
@@ -463,7 +522,21 @@ func (s *server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "endpoint must be an https URL")
 		return
 	}
-	s.push.addSub(&sub)
+	owner := sharedOwner
+	if tok := bearer(r); !subtleConstantEq(tok, s.cfg.token) {
+		dt, ok := s.tokens.find(tok)
+		if !ok {
+			httpError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		owner = dt.ID
+	}
+	s.push.addSubFor(owner, &sub)
+	if _, ok := s.tokens.byID(owner); !ok && owner != sharedOwner {
+		s.push.dropDevice(owner) // revoked while this request ran
+		httpError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

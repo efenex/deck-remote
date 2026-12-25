@@ -1206,6 +1206,9 @@ const (
 // request must also come through serve as the operator, as for /api/rc/doc.
 func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
+	if ok {
+		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
+	}
 	if !ok {
 		httpError(w, http.StatusGone, "link expired: open the file again from its card")
 		return

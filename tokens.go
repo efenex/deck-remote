@@ -468,8 +468,12 @@ func (s *server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 	dt, removed, err := s.tokens.revokeToken(key)
 	if removed {
 		// Cascade only after the token removal is durable; a failed revoke stays retryable.
+		ended, subs := s.live.end(dt.ID), 0
+		if s.push != nil {
+			subs = s.push.dropDevice(dt.ID)
+		}
 		n, perr := s.passkeys.revokeDevice(dt.ID)
-		s.towerLog(map[string]any{"action": "devices/revoke", "allowed": true, "device": dt.Name, "passkeys": n})
+		s.towerLog(map[string]any{"action": "devices/revoke", "allowed": true, "device": dt.Name, "passkeys": n, "ended": ended, "subscriptions": subs})
 		if perr != nil {
 			err = perr
 		}
