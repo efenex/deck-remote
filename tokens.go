@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -303,6 +304,13 @@ func (ts *tokenStore) mint(name string, caps ...string) (deviceToken, string, er
 	return dt, raw, nil
 }
 
+// sameNameError: the name to revoke belongs to more than one device, so nothing was revoked.
+type sameNameError struct{ IDs []string }
+
+func (e *sameNameError) Error() string {
+	return fmt.Sprintf("%d devices have this name; nothing was revoked: revoke by id", len(e.IDs))
+}
+
 // revoke removes a device token by id OR name (id wins). Returns whether a
 // token was removed.
 func (ts *tokenStore) revoke(idOrName string) (bool, error) {
@@ -325,12 +333,16 @@ func (ts *tokenStore) revokeToken(idOrName string) (deviceToken, bool, error) {
 			break
 		}
 	}
-	if idx < 0 { // fall back to name match
+	if idx < 0 { // fall back to name match, but only when it names one device
+		var ids []string
 		for i := range ts.tokens {
 			if ts.tokens[i].Name == idOrName {
 				idx = i
-				break
+				ids = append(ids, ts.tokens[i].ID)
 			}
+		}
+		if len(ids) > 1 {
+			return deviceToken{}, false, &sameNameError{IDs: ids}
 		}
 	}
 	if idx < 0 {
@@ -466,6 +478,11 @@ func (s *server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 		key = body.Name
 	}
 	dt, removed, err := s.tokens.revokeToken(key)
+	var same *sameNameError
+	if errors.As(err, &same) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": same.Error(), "ids": same.IDs})
+		return
+	}
 	if removed {
 		// Cascade only after the token removal is durable; a failed revoke stays retryable.
 		ended, subs := s.live.end(dt.ID), 0

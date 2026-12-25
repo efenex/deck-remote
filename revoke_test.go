@@ -213,3 +213,27 @@ func TestOldSubscriptionsWithoutADevice(t *testing.T) {
 		t.Fatalf("kept past its time: %s", b)
 	}
 }
+
+// Two phones with the default name: a revoke by name must not end one and say ok.
+func TestRevokeByNameOfTwoDevices(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DECK_REMOTE_STATE_DIR", home)
+	s := testServer(t, config{token: "shared", homeDir: home, bin: "/nonexistent"})
+	a, tokA, _ := s.tokens.mint("iphone", "act")
+	b, tokB, _ := s.tokens.mint("iphone", "act")
+	h := s.routes()
+	works := func(tok string) bool { return deviceReq(h, "GET", "/api/rc/devices/whoami", tok, "").Code == 200 }
+	w := deviceReq(h, "POST", "/api/rc/devices/revoke", "shared", `{"name":"iphone"}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), a.ID) || !strings.Contains(w.Body.String(), b.ID) {
+		t.Fatalf("HTTP %d %s, want 409 with both ids", w.Code, w.Body)
+	}
+	if !works(tokA) || !works(tokB) {
+		t.Fatal("a refused revoke removed a device")
+	}
+	if w := deviceReq(h, "POST", "/api/rc/devices/revoke", "shared", `{"id":"`+a.ID+`"}`); w.Code != 200 || works(tokA) || !works(tokB) {
+		t.Fatalf("revoke by id: HTTP %d", w.Code)
+	}
+	if w := deviceReq(h, "POST", "/api/rc/devices/revoke", "shared", `{"name":"iphone"}`); w.Code != 200 || works(tokB) {
+		t.Fatalf("revoke by a name that is now unique: HTTP %d", w.Code)
+	}
+}
