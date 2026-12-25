@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -105,6 +107,11 @@ func (s *server) handleAttentionRespond(w http.ResponseWriter, r *http.Request) 
 	req.Profile = strings.TrimSpace(req.Profile)
 	req.AttentionID = strings.TrimSpace(req.AttentionID)
 	req.Action = strings.TrimSpace(req.Action)
+	s.respondAttention(w, r, req)
+}
+
+// respondAttention is the one way from a phone to a waiting prompt: both routes end here.
+func (s *server) respondAttention(w http.ResponseWriter, r *http.Request, req attentionResponseRequest) {
 	if req.SessionID == "" || req.AttentionID == "" {
 		httpError(w, http.StatusBadRequest, "sessionId and attentionId required")
 		return
@@ -170,6 +177,7 @@ type codexDialog struct {
 	frame      string
 	Choices    []codexDialogChoice
 	SelectedAt int
+	Partial    bool // not all of it is on the screen, or its start is not certain
 }
 
 func parseCodexChoices(pane string) []codexDialogChoice {
@@ -192,34 +200,53 @@ func parseCodexChoices(pane string) []codexDialogChoice {
 	return choices
 }
 
+var (
+	// codexPhrase is any row that could be a dialog's title, codexTitle one that is.
+	codexPhrase = regexp.MustCompile(`(?i)would you like to run|do you want to approve|needs your approval|approve this command`)
+	codexTitle  = regexp.MustCompile(`(?i)^ {0,2}(?:would you like to run\b|do you want to approve\b|approve this command\b|[^\s:][^:]*\bneeds your approval\.?\s*$)`)
+	// A row of the conversation or the composer. Codex indents everything inside a
+	// dialog, so the live one is always below the last of these.
+	codexOutsideRow = regexp.MustCompile(`^(?:[•›✔✗✘■⚠└╭╰│]|─{3,})`)
+	codexFooter     = regexp.MustCompile(`(?i)^\s*press enter to confirm\b`)
+	// Codex itself leaves rows out of a dialog taller than the screen.
+	codexElided = regexp.MustCompile(`(?i)\[(?:…|\.\.\.)\s*\d+ lines?\]|ctrl ?\+ ?a (?:to )?view all`)
+)
+
+// codexMenu is the numbered menu that ends the capture: its choices and first row.
+func codexMenu(lines []string) (choices []codexDialogChoice, first, last int, ok bool) {
+	last = len(lines) - 1
+	for ; last >= 0 && codexChoiceRE.FindStringSubmatch(lines[last]) == nil; last-- {
+		if codexOutsideRow.MatchString(lines[last]) {
+			return nil, 0, 0, false // answered: the conversation or the composer is below it
+		}
+	}
+	for first = last; first >= 0; first-- {
+		m := codexChoiceRE.FindStringSubmatch(lines[first])
+		if m == nil {
+			if strings.HasPrefix(lines[first], "   ") || strings.TrimSpace(lines[first]) == "" {
+				continue // the rest of a wrapped choice
+			}
+			return nil, 0, 0, false
+		}
+		n, _ := strconv.Atoi(m[2])
+		if len(choices) > 0 && n != choices[0].Index-1 {
+			return nil, 0, 0, false
+		}
+		choices = append([]codexDialogChoice{{Index: n, Label: strings.TrimSpace(m[3]), Selected: m[1] != ""}}, choices...)
+		if n == 1 {
+			return choices, first, last, len(choices) >= 2
+		}
+	}
+	return nil, 0, 0, false
+}
+
+// parseCodexApprovalDialog reads the live approval dialog at the end of the capture. The
+// whole of it is Text. Partial is set when its first row cannot be told for certain, or
+// when Codex left rows out.
 func parseCodexApprovalDialog(pane string) (codexDialog, bool) {
-	clean := stripANSI(pane)
-	lines := strings.Split(clean, "\n")
-	start := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		low := strings.ToLower(lines[i])
-		if strings.Contains(low, "would you like to run") || strings.Contains(low, "do you want to approve") ||
-			strings.Contains(low, "needs your approval") || strings.Contains(low, "approve this command") {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		return codexDialog{}, false
-	}
-	dialogLines := lines[start:]
-	lastChoice := -1
-	for i, line := range dialogLines {
-		if codexChoiceRE.MatchString(line) {
-			lastChoice = i
-		}
-	}
-	if lastChoice < 0 {
-		return codexDialog{}, false
-	}
-	dialogText := strings.Join(dialogLines[:lastChoice+1], "\n")
-	choices := parseCodexChoices(dialogText)
-	if len(choices) < 2 {
+	lines := strings.Split(strings.TrimRight(stripANSI(pane), "\n"), "\n")
+	choices, first, last, ok := codexMenu(lines)
+	if !ok {
 		return codexDialog{}, false
 	}
 	selected := -1
@@ -234,19 +261,41 @@ func parseCodexApprovalDialog(pane string) (codexDialog, bool) {
 	if selected < 0 {
 		return codexDialog{}, false
 	}
-	text := dialogExcerptLines(dialogText, 24)
-	return codexDialog{Text: text, ID: fmt.Sprintf("approval-%x", hashStr(text)), frame: promptFrame(dialogText), Choices: choices, SelectedAt: selected}, true
+	// The uppermost candidate below the conversation is the start: a command can quote
+	// a title, and starting at the quote would hide what is above it.
+	start, titles, partial, region := -1, 0, false, first
+	for ; region > 0 && !codexOutsideRow.MatchString(lines[region-1]); region-- {
+		row := lines[region-1]
+		if codexTitle.MatchString(row) {
+			titles++
+		}
+		if codexPhrase.MatchString(row) {
+			start = region - 1
+		}
+		partial = partial || codexElided.MatchString(row)
+	}
+	if start < 0 {
+		// Only Codex's own refusal text says that this menu is an approval at all.
+		if !strings.Contains(strings.ToLower(choices[len(choices)-1].Label), "tell codex") {
+			return codexDialog{}, false
+		}
+		start, partial = region, true
+	} else if titles != 1 || !codexTitle.MatchString(lines[start]) || slices.ContainsFunc(lines[start:first], codexFooter.MatchString) {
+		start, partial = region, true
+	}
+	dialogText := strings.Join(lines[start:last+1], "\n")
+	uncut := excerptLines(dialogText, 0)
+	d := codexDialog{Text: uncut, ID: fmt.Sprintf("approval-%x", hashStr(uncut)), frame: promptFrame(dialogText), Choices: choices, SelectedAt: selected, Partial: partial}
+	if partial {
+		d.Text = excerptLines(dialogText, 24)
+	}
+	return d, true
 }
 
-func dialogExcerptLines(pane string, maxLines int) string {
-	raw := strings.Split(strings.TrimRight(stripANSI(pane), "\n"), "\n")
-	lines := make([]string, 0, len(raw))
-	for _, line := range raw {
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, strings.TrimRight(line, " "))
-		}
-	}
-	if len(lines) > maxLines {
+// excerptLines drops blank rows and keeps the last maxLines of the others (0 = all).
+func excerptLines(pane string, maxLines int) string {
+	lines := cleanPaneLines(pane)
+	if maxLines > 0 && len(lines) > maxLines {
 		lines = lines[len(lines)-maxLines:]
 	}
 	return strings.Join(lines, "\n")

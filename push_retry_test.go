@@ -336,13 +336,15 @@ func TestUnanchoredReplacementIsAnotherPrompt(t *testing.T) {
 	r.later(10 * time.Second)
 	r.want(1, "A was replaced")
 	r.wantCard(0, "unconfirmed", "", "A was replaced")
-	if code := r.respond(r.probe().ID, "approve-once"); code != 200 {
-		t.Fatalf("approve B: HTTP %d", code)
+	if code := r.respond(r.probe().ID, "approve-once"); code != 409 {
+		t.Fatalf("approve B without its edges: HTTP %d", code)
 	}
-	if len(mustLines(t, calls)) != 2 {
-		t.Fatal("no keys for B")
+	if b, _ := os.ReadFile(calls); len(b) != 0 {
+		t.Fatalf("keys for B: %s", b)
 	}
-	r.wantCard(0, "closed", "", "the phone answered B, not A")
+	r.write("pane", composer(t))
+	r.sweep()
+	r.wantCard(0, "closed", "", "nobody here answered A")
 }
 
 func TestRetryRespectsPhone(t *testing.T) {

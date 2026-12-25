@@ -3829,8 +3829,9 @@
       '</div></div>' +
       '<div class="approve-body"><pre class="perm-text" id="permText"></pre></div>' +
       (info.expiresAt ? '<div class="approve-deadline" id="approveDeadline"></div>' : '') +
+      (info.readOnlyReason ? '<div class="approve-deadline" id="approvePartial">' + esc(info.readOnlyReason) + '</div>' : '') +
       '<div class="approval-actions" id="approvalActions"></div>' +
-      '<div class="approve-foot" id="approveFoot">The live dialog is re-checked before any key is sent.</div>';
+      '<div class="approve-foot" id="approveFoot">' + (info.readOnly ? 'This request cannot be approved from here.' : 'The live dialog is re-checked before any key is sent.') + '</div>';
     mount.innerHTML = '';
     mount.appendChild(wrap);
     // Set the real text as textContent so line breaks/monospace are preserved

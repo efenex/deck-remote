@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-type approveRequest struct {
-	SessionID string `json:"sessionId"`
-	// Profile optionally scopes the approve to a non-default agent-deck profile.
-	Profile string `json:"profile"`
-}
-
 // claudePermissionMarkers are strings that appear in a Claude permission dialog
 // but not at an ordinary idle prompt. We require one of these to be on screen
 // before sending the approve keystroke, so a stray "1"+Enter can never land in a
@@ -114,105 +108,19 @@ func isClaudePermissionPrompt(pane string) bool {
 	return false
 }
 
-// POST /api/rc/approve {sessionId} — guarded one-tap approve of a Claude
-// permission dialog. Confirms a real dialog is on screen first (pane read),
-// sends "1"+Enter, then polls to confirm it cleared. No-op (not an error) if no
-// dialog is present, so it can never misfire.
+// POST /api/rc/approve {sessionId, attentionId}: the older address of approve-once. It needs
+// the ID of the card that was shown and runs the same code as /api/rc/attention/respond, so
+// it can never approve something that was not on a card.
 func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
-	var req approveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req attentionResponseRequest
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
 		httpError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	req.SessionID = strings.TrimSpace(req.SessionID)
-	req.Profile = strings.TrimSpace(req.Profile)
-	if req.SessionID == "" {
-		httpError(w, http.StatusBadRequest, "sessionId required")
-		return
-	}
-
-	ctx, cancel := cliCtx(withProfile(r.Context(), req.Profile), 20*time.Second)
-	defer cancel()
-
-	se, err := s.findSession(ctx, req.SessionID)
-	if err != nil {
-		httpError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if !structuredHarness(se.Tool) {
-		httpError(w, http.StatusBadRequest, "guarded approve is unavailable for this harness")
-		return
-	}
-
-	// The compatibility request has no attentionId. Bind its first read
-	// through the ledger so even a cursor change since the last sweep names
-	// the occurrence we are actually answering.
-	previous, _ := s.attn.get(se.ID)
-	info := s.probeAttention(ctx, se)
-	if info.Unavailable {
-		httpError(w, http.StatusBadGateway, "could not verify pane")
-		return
-	}
-	if !info.Pending || info.Kind != "approval" {
-		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": false, "reason": "no permission dialog on screen"})
-		return
-	}
-	if previous.Pending && previous.ID == info.ID && previous.pane != "" && previous.pane != info.pane {
-		httpError(w, http.StatusConflict, "attention pane changed")
-		return
-	}
-	guard := attentionResponseRequest{SessionID: se.ID, AttentionID: info.ID, Action: "approve-once", pane: info.pane}
-	if se.Tool != "claude" {
-		result, respondErr := s.adapterFor(se).RespondAttention(ctx, se, guard)
-		if respondErr != nil {
-			httpError(w, http.StatusConflict, respondErr.Error())
-			return
-		}
-		s.hub.publish(map[string]any{
-			"type": "approve-result", "sessionId": se.ID,
-			"approved": result.Responded, "cleared": result.Cleared, "ts": time.Now().Unix(),
-		})
-		s.writeApproval(ctx, w, se, info, result)
-		return
-	}
-
-	// Close the read-to-key race for the compatibility endpoint too.
-	pane, err := s.guardedPane(ctx, se, &guard)
-	if err != nil {
-		httpError(w, http.StatusBadGateway, "could not revalidate pane: "+err.Error())
-		return
-	}
-	current, _ := s.adapterFor(se).Attention(ctx, se, pane, true)
-	if !current.Pending || current.ID != info.ID {
-		writeJSON(w, http.StatusOK, map[string]any{"sessionId": se.ID, "approved": false, "reason": "permission dialog changed before approval"})
-		return
-	}
-
-	// Approve: select option 1 (Yes) and confirm.
-	if err := s.sendKeyText(ctx, se.ID, "1"); err != nil {
-		httpError(w, http.StatusBadGateway, "send-keys failed: "+err.Error())
-		return
-	}
-	if err := s.sendKeyEnter(ctx, se.ID); err != nil {
-		httpError(w, http.StatusBadGateway, "send-keys enter failed: "+err.Error())
-		return
-	}
-
-	cleared := s.pollDialogCleared(ctx, se.ID)
-	s.hub.publish(map[string]any{
-		"type": "approve-result", "sessionId": se.ID,
-		"approved": true, "cleared": cleared, "ts": time.Now().Unix(),
+	s.respondAttention(w, r, attentionResponseRequest{
+		SessionID: strings.TrimSpace(req.SessionID), Profile: strings.TrimSpace(req.Profile),
+		AttentionID: strings.TrimSpace(req.AttentionID), Action: "approve-once",
 	})
-	s.writeApproval(ctx, w, se, info, attentionResponseResult{Responded: true, Cleared: cleared})
-}
-
-func (s *server) writeApproval(ctx context.Context, w http.ResponseWriter, se sessionInfo, target attentionInfo, result attentionResponseResult) {
-	writeJSON(w, http.StatusOK, struct {
-		attentionInfo
-		SessionID string `json:"sessionId"`
-		Approved  bool   `json:"approved"`
-		Cleared   bool   `json:"cleared"`
-	}{s.afterResponse(ctx, se, target, result), se.ID, result.Responded, result.Cleared})
 }
 
 // pollDialogCleared re-reads the pane a few times to confirm the permission

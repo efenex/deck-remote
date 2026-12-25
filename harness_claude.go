@@ -99,16 +99,19 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 	// not part of the dialog's identity (the fingerprint must survive the tick) and goes to
 	// the card as a deadline instead of text.
 	stable, remaining := stripClaudeCountdown(pane)
-	text, anchored := dialogExcerptAnchor(stable)
+	dialog := readClaudeDialog(stable)
 	info := attentionInfo{
-		Pending: true, Kind: "approval", ID: fmt.Sprintf("claude-approval-%x", hashStr(text)),
-		Text: text, Actions: []string{"approve-once"},
+		Pending: true, Kind: "approval", ID: fmt.Sprintf("claude-approval-%x", hashStr(dialog.uncut)),
+		Text: dialog.text, Actions: []string{"approve-once"},
 	}
-	info.unanchored = !anchored
-	if anchored {
-		info.what = claudePromptKind(text)
+	info.unanchored = !dialog.anchored
+	if dialog.anchored {
+		info.what = claudePromptKind(dialog.text)
 	}
-	info.frame = approvalFrame(text)
+	info.frame = approvalFrame(dialog.text)
+	if !dialog.whole {
+		info = info.partial()
+	}
 	info.answered = answered
 	if remaining >= 0 {
 		info.ExpiresAt = claudeNow().Add(remaining).Unix()
@@ -138,6 +141,9 @@ func (a claudeAdapter) RespondAttention(ctx context.Context, se sessionInfo, req
 	info, _ := a.Attention(ctx, se, pane, true)
 	if !info.Pending || info.Kind != "approval" || info.ID != req.AttentionID {
 		return attentionResponseResult{}, fmt.Errorf("approval dialog changed or cleared")
+	}
+	if !slices.Contains(info.Actions, req.Action) {
+		return attentionResponseResult{}, errPartialRequest
 	}
 	// Revalidate immediately before the keystrokes.
 	pane, err = a.s.guardedPane(ctx, se, &req)
