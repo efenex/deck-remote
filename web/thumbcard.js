@@ -153,12 +153,15 @@
   // until the operator leaves it, also when it is closed or answered elsewhere.
   function createDeck() {
     let ids = [], cur = null;
-    const later = new Set(), sent = new Set(), trail = [];
+    const later = new Set(), trail = [];
+    const sent = new Map(); // id -> the revisions it was answered as
     const next = () => ids.find((id) => id !== cur && !later.has(id) && !sent.has(id)) || null;
     const go = (id) => { if (cur && cur !== id) trail.push(cur); cur = id; return cur; };
     return {
-      sync(list) {
+      // stands(id, revs): that answer still counts. Without it nothing answered comes back.
+      sync(list, stands) {
         ids = list.slice();
+        if (stands) [...sent].forEach(([id, revs]) => { if (!stands(id, revs)) sent.delete(id); });
         [...later].forEach((id) => { if (!ids.includes(id)) later.delete(id); });
         if (!cur) cur = next();
         return cur;
@@ -166,7 +169,7 @@
       current: () => cur,
       open: () => !!cur && ids.includes(cur),
       later() { if (cur) later.add(cur); return go(next()); },
-      sent() { if (cur) { sent.add(cur); later.delete(cur); } return go(next()); },
+      sent(...revs) { if (cur) { sent.set(cur, revs); later.delete(cur); } return go(next()); },
       skip() { return go(next()); },
       // an answer that did not arrive comes back
       show(id) { sent.delete(id); later.delete(id); return go(id); },
@@ -175,15 +178,21 @@
       again() { later.clear(); cur = null; cur = next(); return cur; },
       left: () => ids.filter((id) => !later.has(id) && !sent.has(id)).length,
       laterCount: () => later.size,
+      isLater: (id) => later.has(id),
     };
   }
 
+  // One by one is the default once tower marks answers that a card may send; until then every button on
+  // it waits, and the list is the better start. asks = the open asks.
+  const defaultView = (asks) => ((asks || []).some((a) => a && Array.isArray(a.choices) && a.choices.some((x) => x && x.heavy === false)) ? 'one' : 'list');
+
   // ---- the screen ----
 
-  // mount(o): o = { doc, host, api, store, choices, openPage, copy, toList, toast, now }
+  // mount(o): o = { doc, host, api, store, choices, openPage, copy, toList, changed, now }
   //   host      the element it fills         store    choices.js createStore(): one record for list and card
   //   openPage  (page) opens a page, only with the checksum on the card
   //   toList    (ask) shows that ask in the list, where everything works as before
+  //   changed   () the store changed here: the buttons in the list and the Inbox are drawn again
   function mount(o) {
     const doc = o.doc, store = o.store, now = o.now || Date.now;
     const deck = createDeck();
@@ -254,16 +263,24 @@
       try {
         await o.api('POST', '/api/rc/tower/reply', { ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev });
         store.accepted(c.ask, c.choices_rev, a.reply);
-      } catch (e) { failed = e; store.refused(c.ask, c.choices_rev, a.reply, e); }
+      } catch (e) {
+        failed = e;
+        // Only this card is out of date (title, page, hold). It is taken out of use below; the revision
+        // is not, or the new card and the list would have dead buttons. A changed revision has its own.
+        if (e && e.data && e.data.code === 'ask_changed') store.cancel(c.ask, c.choices_rev, a.reply);
+        else store.refused(c.ask, c.choices_rev, a.reply, e);
+      }
+      if (o.changed) o.changed();
       if (card !== c) return; // the operator went to the list and back
       busy = false;
       picked = null;
-      if (!failed) {
+      // the verdict can be here before the response: an answer that failed does not leave the screen
+      if (!failed && store.outcome(c.ask, c.choices_rev) === 'answered') {
         last = { id: c.ask, title: read(c).question, rev: c.choices_rev, reply: a.reply };
-        load(deck.sent());
+        load(answeredHere());
         return;
       }
-      const code = failed.data && failed.data.code;
+      const code = failed && failed.data && failed.data.code;
       if (code === 'ask_changed') stale = 'changed';
       else if (code === 'ask_closed') stale = 'closed';
       paint();
@@ -326,11 +343,11 @@
     // What became of the answer before this card. It stays in sight until the next answer.
     function strip() {
       if (!last) return null;
-      const v = store.view(last.id, last.rev);
+      const v = store.view(last.id, last.rev), out = store.outcome(last.id, last.rev);
       const s = el('div', 'thumb-strip ' + (v.kind || ''));
       s.setAttribute('role', 'status');
-      s.append(el('span', '', (v.text || 'sent: ' + last.reply) + ' · ' + last.title));
-      if (!v.locked && deck.current() !== last.id) s.append(button('tbtn', 'Show it again', () => { const id = last.id; last = null; load(deck.show(id)); }));
+      s.append(el('span', '', (said(v, out) || 'sent: ' + last.reply) + ' · ' + last.title));
+      if (out !== 'answered' && deck.current() !== last.id) s.append(button('tbtn', 'Show it again', () => { const id = last.id; last = null; load(deck.show(id)); }));
       return s;
     }
 
@@ -340,7 +357,9 @@
       if (s) m.append(s);
       if (!deck.current()) {
         const bits = [], held = all.filter((a) => a.hold).length, wait = all.filter(answered).length;
-        if (deck.laterCount()) bits.push(deck.laterCount() + ' for later');
+        const unsure = all.filter((a) => outcome(a) === 'unsure'), later = deck.laterCount() - unsure.filter((a) => deck.isLater(a.id)).length;
+        if (unsure.length) bits.push(unsure.length + ' not confirmed');
+        if (later) bits.push(later + ' for later');
         if (wait) bits.push(wait + ' answered, waiting for tower');
         if (held) bits.push(held + ' on hold');
         m.append(el('h2', 'thumb-q', 'Nothing more to answer'), el('p', 'thumb-now', bits.length ? bits.join(' · ') : 'That was all.'));
@@ -408,7 +427,7 @@
         list('Answer in the list');
         return f;
       }
-      const v = store.view(id, card.choices_rev);
+      const v = store.view(id, card.choices_rev), out = store.outcome(id, card.choices_rev);
       if (picked) {
         const box = el('div', 'thumb-confirm');
         box.setAttribute('role', 'group');
@@ -422,8 +441,9 @@
         f.append(box);
         return f;
       }
-      if (v.text) say(v.kind, v.text);
-      if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(deck.sent()))); return f; }
+      if (v.text) say(v.kind, said(v, out));
+      // locked is not answered: an answer that is not confirmed is put with the later ones
+      if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(store.outcome(id, card.choices_rev) === 'answered' ? answeredHere() : deck.later()))); return f; }
       const grid = el('div', 'thumb-answers');
       a.list.forEach((x) => {
         const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); warn(); dead(); }, x.advice ? 'tower’s advice' : '');
@@ -457,21 +477,38 @@
     return {
       // An overview read: asks = the model's waiting asks, in tower's order.
       update: (asks) => quiet(() => take(asks)),
-      refresh: () => quiet(paint),
+      // A send record changed: an answer that failed comes back now, not at the next overview.
+      refresh: () => quiet(() => { if (o.host.hidden || !resync()) paint(); }),
       reload: () => load(deck.current()),
       current: () => deck.current(),
     };
 
-    function answered(a) { return !a.hold && !!a.choices_rev && store.view(a.id, a.choices_rev).locked; }
+    // What became of the answer to an open ask, as tower has it now: 'answered', 'unsure' or ''.
+    function outcome(a) { return !a.hold && a.choices_rev ? store.outcome(a.id, a.choices_rev) : ''; }
+    function answered(a) { return outcome(a) === 'answered'; }
+    // "Not sent" alone could read as "still to be sent".
+    function said(v, out) { return out === 'unsure' && !/^not confirmed/i.test(v.text) ? 'Not confirmed. ' + v.text : v.text; }
+    function revOf(id) { const a = all.find((x) => x.id === id); return (a && a.choices_rev) || ''; }
+    // The overview may lag behind the card: its older revision is not a change after the answer.
+    function answeredHere() { return deck.sent(card.choices_rev, revOf(card.ask)); }
+
+    // Which asks still want an answer. true: another ask came in front, and it is being loaded.
+    function resync() {
+      const before = deck.current(), here = all.some((a) => a.id === before);
+      const free = all.filter((a) => !a.hold && !answered(a)).map((a) => a.id);
+      // the one in front stays in the count while it is open, whatever its state
+      if (here && !free.includes(before)) free.unshift(before);
+      deck.sync(free, (id, revs) => all.some((a) => a.id === id) && revs.includes(revOf(id)) && store.outcome(id, revs[0]) === 'answered');
+      if (deck.current() === before) return false;
+      load(deck.current());
+      return true;
+    }
 
     function take(asks) {
       all = asks;
-      const free = asks.filter((a) => !a.hold && !answered(a)).map((a) => a.id);
       const before = deck.current(), here = asks.find((a) => a.id === before);
-      // the one in front stays in the count while it is open, whatever its state
-      if (here && !free.includes(before)) free.unshift(before);
-      deck.sync(free);
-      if (deck.current() !== before || (deck.current() && !card && !stale && loading !== deck.current())) { load(deck.current()); return; }
+      if (resync()) return;
+      if (before && !card && !stale && loading !== before) { load(before); return; }
       if (before && !busy && !stale && card) {
         if (!here) stale = 'closed';
         else if ((here.choices_rev || '') !== shownRev) stale = 'changed';
@@ -481,7 +518,7 @@
     }
   }
 
-  const api = { DEAD_MS, inline, where, body, sentences, read, answers, createDeck, mount };
+  const api = { DEAD_MS, inline, where, body, sentences, read, answers, createDeck, defaultView, mount };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckThumb = api;
 })(typeof window !== 'undefined' ? window : globalThis);

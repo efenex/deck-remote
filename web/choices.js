@@ -71,7 +71,8 @@
         r.error = err && !err.unsure ? 'Not sent: ' + msg
           : 'Not confirmed: ' + msg + '. Tap again: a reply that did arrive is not sent twice.';
       },
-      // The operator said no to the HOLD question: nothing was sent.
+      // The operator said no to the HOLD question, or only the card was out of date (thumbcard.js):
+      // nothing was sent, and this revision can still be answered.
       cancel(id, rev, reply) {
         const r = sends.get(id);
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) sends.delete(id);
@@ -87,6 +88,14 @@
           if (r && r.final && next.phase === 'waiting' && r.rev === next.rev && r.reply === next.reply) return;
           sends.set(id, next);
         });
+      },
+      // What became of an answer to this very revision: 'answered' (on its way, waiting for tower, or
+      // there), 'unsure' (not confirmed, or it failed), '' (none, or a refused tap: nothing was sent).
+      // Not the same as locked: "not confirmed" locks the buttons and is no answer.
+      outcome(id, rev) {
+        const r = sends.get(id);
+        if (!r || r.rev !== rev || r.phase === 'stale') return '';
+        return r.phase === 'unknown' || r.phase === 'failed' ? 'unsure' : 'answered';
       },
       // What to show under the buttons of this revision of the ask.
       view(id, rev) {

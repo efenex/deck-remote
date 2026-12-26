@@ -46,7 +46,7 @@ items = [{"kind": "ask", "id": w["id"], "key": "ask:" + w["id"], "status": "wait
 print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "sections": [{"id": "waiting", "title": "WAITING", "count": len(items), "items": items}]}))
 `);
   const deck = path.join(dir, 'agent-deck');
-  fs.writeFileSync(deck, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${log}\ncase "$*" in *"session send"*) sed 's/^/stdin: /' >> ${log}; echo '{"success":true,"delivery":"submitted","submitted":true}';; *) echo '[]';; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(deck, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${log}\ncase "$*" in *"session send"*) sed 's/^/stdin: /' >> ${log}; if [ -e ${dir}/lost ]; then echo '{"success":false,"delivery":"typed","error":"typed, not submitted"}'; exit 1; fi; echo '{"success":true,"delivery":"submitted","submitted":true}';; *) echo '[]';; esac\n`, { mode: 0o755 });
   const bin = path.join(dir, 'deck-remote');
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
   const port = await freePort(), base = 'http://127.0.0.1:' + port;
@@ -72,7 +72,8 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
   };
   const sends = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes('session send')).length;
   const sent = async (n) => { for (let i = 0; i < 50 && sends() < n; i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
-  return { tower, phone, sends, sent, post, page, put, log };
+  const lose = (on) => (on ? fs.writeFileSync(path.join(dir, 'lost'), '') : fs.rmSync(path.join(dir, 'lost'))); // agent-deck cannot say whether tower got it
+  return { tower, phone, sends, sent, post, page, put, log, lose, base };
 }
 
 test('one ask at a time: what it shows, what a tap sends, and what it never sends', { timeout: 180e3 }, async (t) => {
@@ -221,4 +222,92 @@ test('a changed ask, a closed ask, no network, later, and the answers that wait'
   await a.pg.locator('.tchoices[data-ask="unmarked"] .tchoice').click();
   await r.sent(2);
   assert.deepEqual(a.dialogs, []);
+});
+
+test('only the card was out of date: the answers come back on the new card, and the list still answers', { timeout: 180e3 }, async (t) => {
+  const r = await rig(t);
+  const a = await r.phone('one');
+  const outOfDate = async (label) => { // Send on a card whose title changed meanwhile; tower's revision stands still
+    await a.answer(label).click(); await a.pg.waitForTimeout(700);
+    r.tower({ ...ASKS, first: { ...ASKS.first, title: 'Which three?' }, second: { ...ASKS.second, title: label === 'Red' ? 'Paint what?' : ASKS.second.title } });
+    await a.foot.locator('.thumb-send').click();
+    await a.foot.getByText('This ask changed while it was in front of you. Nothing was sent.').waitFor();
+    await a.pg.waitForTimeout(700);
+  };
+  await a.open(); await a.at('Which two?');
+  await outOfDate('All');
+  await a.foot.getByRole('button', { name: 'Show the new card' }).click();
+  await a.at('Which three?');
+  assert.deepEqual(await a.foot.locator('.thumb-answers button').evaluateAll((l) => l.map((b) => [b.firstChild.textContent, b.disabled])), [['Only two', false], ['All', false], ['Drop it', true]]);
+  assert.equal(r.sends(), 0);
+  await a.answer('All').click(); await a.pg.waitForTimeout(700);
+  await a.foot.locator('.thumb-send').click();
+  await r.sent(1);
+
+  await a.at('Paint it?');
+  await outOfDate('Red');
+  await a.pg.locator('#towerView [data-v="list"]').click();
+  await a.pg.locator('.tchoices[data-ask="second"] .tchoice', { hasText: 'Red' }).click();
+  await r.sent(2);
+  assert.match(fs.readFileSync(r.log, 'utf8'), /ask first .*: all\n[\s\S]*ask second .*: red\n/);
+});
+
+test('without marks the list is the start; an answer that is not confirmed is never called answered', { timeout: 180e3 }, async (t) => {
+  const r = await rig(t);
+  const a = await r.phone('one');
+  const bare = (id, v) => ({ [id]: { ...ASKS[id], v, choices: ASKS[id].choices.map(({ heavy, ...c }) => c) } });
+  const refresh = () => a.pg.locator('#towerRefresh').click();
+  const view = (v) => a.pg.locator(`#towerView [data-v="${v}"]`);
+  r.tower(bare('second'));
+  await openApp(a.pg, r.base + '/', '#tabTower', 'visible');
+  await a.pg.locator('#tabTower').click();
+  await a.pg.locator('.tchoices[data-ask="second"] .tchoice').first().waitFor();
+  assert.equal(await a.thumb.isHidden(), true, 'no marks: the list');
+  assert.match(await view('list').getAttribute('class'), /\bon\b/);
+
+  // answered in the list, and nobody can say whether tower has it
+  r.lose(true);
+  await a.pg.locator('.tchoices[data-ask="second"] .tchoice', { hasText: 'Blue' }).click();
+  await a.pg.locator('.tchoices[data-ask="second"] .tchoice-status', { hasText: 'not confirmed' }).waitFor();
+  r.lose(false);
+  await view('one').click();
+  await a.at('Paint it?');
+  await a.foot.getByText(/not confirmed: blue/).waitFor();
+  await a.foot.getByRole('button', { name: 'Next' }).click();
+  await a.at('Nothing more to answer');
+  assert.match(await a.thumb.innerText(), /1 not confirmed/);
+  assert.doesNotMatch(await a.thumb.innerText(), /That was all|answered, waiting/);
+  await a.foot.getByRole('button', { name: 'Go through the later ones' }).click();
+  await a.at('Paint it?');
+
+  // tower asks again under the same id: answered in the list, then changed, and it is in front again
+  r.tower(bare('second', 2));
+  await refresh();
+  await a.foot.getByRole('button', { name: 'Show the new card' }).waitFor();
+  await a.pg.waitForTimeout(700);
+  await a.foot.getByRole('button', { name: 'Show the new card' }).click();
+  await a.at('Paint it?');
+  await a.foot.getByRole('button', { name: /Answer in the list/ }).click();
+  await a.pg.locator('.tchoices[data-ask="second"] .tchoice', { hasText: 'Red' }).click();
+  await r.sent(2);
+  await view('one').click();
+  await a.pg.waitForTimeout(700);
+  await a.foot.getByRole('button', { name: 'Next' }).click();
+  await a.at('Nothing more to answer');
+  assert.match(await a.thumb.innerText(), /1 answered, waiting for tower/);
+  r.tower(bare('second', 3));
+  await refresh();
+  await a.at('Paint it?');
+  assert.equal(await a.answer('Red').count(), 1);
+
+  // his choice stays; another phone, that chose nothing, gets the card as soon as marks exist
+  const b = await r.phone('two');
+  await openApp(b.pg, r.base + '/', '#tabTower', 'visible');
+  await b.pg.locator('#tabTower').click();
+  await b.pg.locator('.tchoices[data-ask="second"]').waitFor();
+  assert.equal(await b.thumb.isHidden(), true);
+  r.tower({ second: { ...ASKS.second, v: 4 } });
+  await b.pg.locator('#towerRefresh').click();
+  await b.at('Paint it?');
+  assert.equal(await b.answer('Red').isDisabled(), false);
 });

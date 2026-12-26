@@ -565,7 +565,8 @@
     backlogDeferDate: '', drafts: window.DeckDrafts.createStore((() => { try { return localStorage; } catch (_) { return null; } })()),
     sends: window.DeckDrafts.createSends((() => { try { return localStorage; } catch (_) { return null; } })()),
     renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0,
-    view: (() => { try { return localStorage.getItem('dr-tower-view') === 'list' ? 'list' : 'one'; } catch (_) { return 'one'; } })() }; // one ask at a time, or the list
+    view: (() => { try { const v = localStorage.getItem('dr-tower-view'); return v === 'list' || v === 'one' ? v : ''; } catch (_) { return ''; } })(), // 'one' (one ask at a time) or 'list', as chosen in the title bar; '' = not chosen
+    viewDefault: 'list' }; // then this one: the list, until an open ask has an answer that a card may send (thumbcard.js)
 
   async function initTower() {
     // The overview (counts for the badge) and whoami load concurrently; the badge
@@ -689,7 +690,8 @@
     choiceStore.sync(r.choice_sends);
     paintChoices();
   }
-  function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); if (thumb) thumb.refresh(); }
+  function paintChoiceBoxes() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
+  function paintChoices() { paintChoiceBoxes(); if (thumb) thumb.refresh(); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
     const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
@@ -1275,6 +1277,7 @@
     doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices,
     openPage: (p) => openDoc(p.path, 0, '', p.sha256),
     copy: (text, btn) => towerCopy(text, btn),
+    changed: paintChoiceBoxes,
     toList: (id) => {
       tower.view = 'list'; // for now: the next visit opens as it was set
       tower.localFold.set('section:waiting', false);
@@ -1286,14 +1289,17 @@
   }) : null;
   function paintTowerView() {
     const can = !!(thumb && tower.model && tower.act && choiceStore.supported);
-    const one = can && tower.view === 'one';
+    const asks = can ? ((tower.model.sections || []).find((s) => s.id === 'waiting') || { items: [] }).items.filter((it) => it.kind === 'ask') : [];
+    // once marks were seen it stays: answering the last marked ask must not swap the screen
+    if (window.DeckThumb && window.DeckThumb.defaultView(asks) === 'one') tower.viewDefault = 'one';
+    const view = tower.view || tower.viewDefault, one = can && view === 'one';
     const bar = $('#towerView');
     bar.hidden = !can;
-    $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === tower.view));
+    $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === view));
     $('#screenTower').classList.toggle('thumbing', one);
     $('#towerList').hidden = one;
     $('#towerThumb').hidden = !one;
-    if (one) thumb.update(((tower.model.sections || []).find((s) => s.id === 'waiting') || { items: [] }).items.filter((it) => it.kind === 'ask'));
+    if (one) thumb.update(asks);
   }
   $('#towerView').addEventListener('click', (e) => {
     const b = e.target.closest && e.target.closest('.seg-opt');
