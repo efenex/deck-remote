@@ -109,8 +109,12 @@ test('the text of an ask that the list had only the head of: it comes, or it say
   s.slow = 500;
   await s.head('one').tap();
   await s.card('one').getByText('Loading the text…').waitFor({ timeout: 400 });
+  const box = s.card('one').locator('textarea'); // he may type already: the box stays his
+  await box.tap(); await box.pressSequentially('12');
   await s.card('one').getByText('The question of one').waitFor({ timeout: 5000 });
+  assert.deepEqual([await box.inputValue(), await box.evaluate((n) => n === document.activeElement)], ['12', true]);
   assert.equal(await s.card('one').getByText('Loading the text').count(), 0);
+  await box.fill(''); await box.evaluate((n) => n.blur());
   s.slow = 0; s.noModel = true;
   await s.head('two').tap();
   await s.card('two').getByText(/^The text did not come: /).waitFor({ timeout: 5000 });

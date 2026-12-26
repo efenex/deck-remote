@@ -1586,10 +1586,11 @@
     const old = $$('#towerList [data-key]').find((n) => n.dataset.key === key);
     const it = foldItem(key);
     if (!old || !old.replaceWith || !it || it.kind === 'suggest' || key.startsWith('section:')) { renderTower(true); return; }
-    const card = towerItemCard(it);
+    const card = towerItemCard(it), snap = window.DeckDrafts.capture(document.activeElement);
     old.replaceWith(card);
+    window.DeckDrafts.restore(card, snap); // the text can come while he types in this very card
     // folded from the button at its end: what is left of it stays in sight
-    if (card.getBoundingClientRect().top < $('#screenTower').getBoundingClientRect().top) card.scrollIntoView({ block: 'center' });
+    if (towerFoldedNow(it) && card.getBoundingClientRect().top < $('#screenTower').getBoundingClientRect().top) card.scrollIntoView({ block: 'center' });
     paintTaps();
   }
 
