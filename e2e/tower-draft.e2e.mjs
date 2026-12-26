@@ -8,6 +8,7 @@ test('Tower reply drafts survive refreshes, ask closes and reloads', { timeout: 
   const base = await startMockApi(t);
   const browser = await launchBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  await page.addInitScript(() => localStorage.setItem('dr-tower-view', 'list')); // the list; one ask at a time has thumb.e2e.mjs
   withDefaults(page.context());
   let asks = ['ask-a', 'ask-b'];
   const replies = [];

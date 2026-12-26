@@ -140,6 +140,16 @@ test('one ask at a time: what it shows, what a tap sends, and what it never send
   assert.equal(await b.answer('All').count(), 0);
   assert.equal(r.sends(), 1);
   assert.deepEqual([a.dialogs, b.dialogs], [[], []]);
+
+  // on a small screen the warning is below the fold: choosing an answer brings it into sight
+  const c = await r.phone('small');
+  await c.pg.setViewportSize({ width: 320, height: 430 });
+  r.tower({ ...ASKS, first: { ...ASKS.first, v: 3 } });
+  await c.open(); await c.at('Which two?');
+  const inSight = () => c.pg.evaluate(() => { const w = document.querySelector('.thumb-careful').getBoundingClientRect(), f = document.querySelector('.thumb-foot').getBoundingClientRect(); return w.bottom <= f.top + 1; });
+  assert.equal(await inSight(), false);
+  await c.answer('All').click();
+  assert.equal(await inSight(), true);
 });
 
 test('a changed ask, a closed ask, no network, later, and the answers that wait', { timeout: 180e3 }, async (t) => {

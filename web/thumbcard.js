@@ -352,7 +352,6 @@
       }
       const r = read(card);
       m.append(el('h2', 'thumb-q', r.question));
-      if (r.now) m.append(rich(el('p', 'thumb-now'), r.now));
       if (r.advice || r.silent) {
         const adv = el('p', 'thumb-advice');
         if (!r.advice) adv.textContent = 'Tower gives no advice here.';
@@ -360,6 +359,7 @@
         m.append(adv);
       }
       r.careful.forEach((t) => m.append(rich(el('p', 'thumb-careful'), t)));
+      if (r.now) m.append(rich(el('p', 'thumb-now'), r.now));
       (card.pages || []).forEach((p) => {
         const name = p.path.split('/').pop();
         if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, () => o.openPage(p), p.lines + (p.lines === 1 ? ' line' : ' lines'))); return; }
@@ -399,6 +399,8 @@
         return f;
       }
       if (!card) return f;
+      const old = Math.round((now() - Date.parse(card.generated_at)) / 60000);
+      if (old > 15) say('warn', 'Tower wrote this ' + (old < 120 ? old + ' minutes' : Math.round(old / 60) + ' hours') + ' ago.'); // the server's feedMaxAge
       const a = answers(card, o.choices.read);
       if (a.state !== 'ready') {
         say('', a.state === 'hold' ? 'On hold' + (card.hold_label ? ' (' + card.hold_label + ')' : '') + ': ' + card.hold
@@ -424,7 +426,7 @@
       if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(deck.sent()))); return f; }
       const grid = el('div', 'thumb-answers');
       a.list.forEach((x) => {
-        const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); dead(); }, x.advice ? 'tower’s advice' : '');
+        const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); warn(); dead(); }, x.advice ? 'tower’s advice' : '');
         b.disabled = !x.sends;
         grid.append(b);
       });
@@ -435,6 +437,13 @@
       }
       list('Answer in the list, or type something else');
       return f;
+    }
+
+    // Send comes up: a warning that is not in sight is brought there first.
+    function warn() {
+      const m = o.host.querySelector('.thumb-main'), end = m.scrollTop + m.clientHeight, top = m.offsetTop;
+      const list = [...m.querySelectorAll('.thumb-careful')], last = list[list.length - 1];
+      if (last && last.offsetTop - top + last.offsetHeight > end) m.scrollTop = Math.min(list[0].offsetTop - top, last.offsetTop - top + last.offsetHeight - m.clientHeight + 8);
     }
 
     function paint() {

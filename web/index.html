@@ -778,8 +778,8 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tchoice-status[hidden]{display:none}
 .treplywrap .tchoice-status{margin-top:6px}.treplywrap .tbtn[hidden]{display:none}
 /* one ask at a time (thumbcard.js): the text scrolls, the answers stay at the thumb */
-.tower-view{margin:0 16px 8px;flex:0 0 auto}
-.screen.thumbing{display:flex;flex-direction:column;overflow:hidden}.screen.thumbing .appbar{flex:0 0 auto;padding-bottom:6px}
+.tower-view{flex:0 0 auto}.tower-view .seg-opt{min-width:0;padding:0 11px}
+.screen.thumbing{display:flex;flex-direction:column;overflow:hidden}.screen.thumbing .appbar{flex:0 0 auto;padding-bottom:4px}.screen.thumbing .appbar-sub{display:none}
 .thumb{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 .thumb-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 16px 4px}.thumb-count{color:var(--muted);font-size:13.5px}.thumb-head .thumb-back{min-width:44px}.thumb-head .thumb-later{margin-left:auto}
 .thumb-main{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 18px 14px;font-size:16px;line-height:1.42;overflow-wrap:anywhere}
@@ -792,7 +792,7 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .thumb-where{display:inline-block;font-size:12.5px;font-weight:600;color:var(--muted)}.thumb-where.laptop{color:var(--yellow)}
 .doclinkcard{color:var(--accent);text-decoration:underline}
 .thumb-strip{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)}.thumb-strip.sent{color:var(--green)}.thumb-strip.warn{color:var(--yellow)}.thumb-strip.err{color:var(--red)}.thumb-strip .tbtn{margin-left:auto}
-.thumb-foot{flex:0 0 auto;max-height:62%;overflow-y:auto;padding:10px 16px;border-top:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;gap:8px}
+.thumb-foot{flex:0 0 auto;max-height:62%;overflow-y:auto;padding:8px 16px 4px;border-top:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;gap:6px}
 .thumb-answers{display:grid;grid-template-columns:1fr 1fr;gap:8px}.thumb-answers .wide{grid-column:1/-1}
 .thumb-row{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:9px}.thumb-row .tchoice{text-align:center}
 .thumb-sends{font-size:17px;font-weight:600;overflow-wrap:anywhere}.thumb-for{font-size:14.5px;color:var(--muted);overflow-wrap:anywhere}
@@ -1070,9 +1070,9 @@ html[data-turns=block] .ts{margin-left:4px}
         <div class="appbar-title">Tower</div>
         <div class="appbar-sub" id="towerAsOf"></div>
       </div>
+      <div class="seg tower-view" id="towerView" role="group" aria-label="View" hidden><button class="seg-opt" data-v="one" type="button">One by one</button><button class="seg-opt" data-v="list" type="button">List</button></div>
       <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
     </div></div>
-    <div class="seg tower-view" id="towerView" role="group" aria-label="View" hidden><button class="seg-opt" data-v="one" type="button">One by one</button><button class="seg-opt" data-v="list" type="button">List</button></div>
     <div class="thumb tower" id="towerThumb" hidden></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
@@ -1127,8 +1127,8 @@ html[data-turns=block] .ts{margin-left:4px}
 <script src="/gatodo.js?v=80"></script>
 <script src="/recovery.js?v=80"></script>
 <script src="/choices.js?v=80"></script>
-<script src="/towerdraft.js?v=80"></script>
 <script src="/thumbcard.js?v=80"></script>
+<script src="/towerdraft.js?v=80"></script>
 <script src="/app.js?v=80"></script>
 </body>
 </html>
