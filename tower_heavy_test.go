@@ -278,12 +278,25 @@ func TestAnswerAgain(t *testing.T) {
 	if c := ev["choice"].(m); c["n"] != 1.0 || c["reply"] != "card heavy" || h.sends() != 2 {
 		t.Fatalf("event %v", ev)
 	}
+	// tower asks again at once: the same words, confirmed again, are no double tap
+	h.write(t, "state/overview/overview.json", strings.ReplaceAll(cardOverview, `"choices_rev":"r1"`, `"choices_rev":"r2"`))
+	b2 := tap("card heavy", m{"choice_rev": "r2"})
+	b2["assertion"] = h.faceID(t, h.tok, h.a, b2)
+	if code, out := h.post(h.tok, b2); code != 202 {
+		t.Fatalf("a new revision: %d %v", code, out)
+	}
+	h.result(t)
+	h.write(t, "state/overview/overview.json", cardOverview+"\n\n")
+	h.s.towerMu.Lock()
+	h.s.choices["card"] = choiceSend{Rev: "r1", Reply: "card heavy", State: choiceSent, N: 1}
+	h.s.towerMu.Unlock()
+	os.Remove(h.log)
 	// the lost response: the same request, and one with a new Face ID for the same "after"
 	h.forgetDup()
 	if code, out := h.post(h.tok, b); code != 409 || out["code"] != "already_sent" {
 		t.Fatalf("repeat: %d %v", code, out)
 	}
-	if w := h.pk.req("POST", "/api/rc/tower/reply/challenge", h.tok, b); w.Code != 409 || h.sends() != 2 {
+	if w := h.pk.req("POST", "/api/rc/tower/reply/challenge", h.tok, b); w.Code != 409 || h.sends() != 0 {
 		t.Fatalf("repeat with a new Face ID: %d %s", w.Code, w.Body.String())
 	}
 }

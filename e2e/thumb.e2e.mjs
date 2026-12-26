@@ -374,7 +374,6 @@ test('heavy answers: Face ID from the card, the list and the Inbox; the typed fo
   await box.locator('.tchoice', { hasText: 'All' }).click();
   await r.sent(3);
   await box.locator('.tchoice-status', { hasText: /^sent: all/ }).waitFor();
-  await a.pg.waitForTimeout(10000); // "drop it" went out a moment ago, for the revision before
   await box.getByRole('button', { name: 'Answer again' }).click();
   assert.equal(await box.locator('.tchoice', { hasText: 'All' }).isDisabled(), true);
   await box.locator('.tchoice', { hasText: 'Drop it' }).click();

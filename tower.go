@@ -379,7 +379,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.towerDup(req.Ask, req.Text) {
+	if faceID.Method == "" && s.towerDup(req.Ask, req.Text) { // one Face ID is one tap: never a double one
 		if undo != nil {
 			undo()
 		}
