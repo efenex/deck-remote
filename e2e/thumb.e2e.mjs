@@ -39,35 +39,55 @@ async function rig(t) {
   };
   tower(ASKS);
   const model = path.join(dir, 'tower_model.py');
-  fs.writeFileSync(model, `import json
+  fs.writeFileSync(model, `import json, importlib.util
+spec = importlib.util.spec_from_file_location("real", ${JSON.stringify(path.join(repo, 'scripts/tower_model.py'))})
+real = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(real)
 o = json.load(open(${JSON.stringify(overview)}))
 items = [{"kind": "ask", "id": w["id"], "key": "ask:" + w["id"], "status": "waiting", "fold_ok": True, "summary": w["text"], "hold": w.get("hold") or "",
-          "blocks": [{"k": "p", "t": w["detail"]}], **{k: w[k] for k in ("choices", "choices_rev") if k in w}} for w in o["waiting"]]
+          "blocks": real.blocks(w["detail"]), **{k: w[k] for k in ("choices", "choices_rev") if k in w}} for w in o["waiting"]]
 print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "sections": [{"id": "waiting", "title": "WAITING", "count": len(items), "items": items}]}))
 `);
   const deck = path.join(dir, 'agent-deck');
   fs.writeFileSync(deck, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${log}\ncase "$*" in *"session send"*) sed 's/^/stdin: /' >> ${log}; if [ -e ${dir}/lost ]; then echo '{"success":false,"delivery":"typed","error":"typed, not submitted"}'; exit 1; fi; echo '{"success":true,"delivery":"submitted","submitted":true}';; *) echo '[]';; esac\n`, { mode: 0o755 });
   const bin = path.join(dir, 'deck-remote');
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
-  const port = await freePort(), base = 'http://127.0.0.1:' + port;
+  const port = await freePort(), base = 'http://127.0.0.1:' + port, origin = 'http://localhost:' + port; // passkeys: http only on localhost
   const srv = spawn(bin, ['--listen', '127.0.0.1:' + port, '--agentdeck-url', 'http://127.0.0.1:1', '--bin', deck, '--web', path.join(repo, 'web'), '--token', SHARED, '--tower-overview', overview,
-    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', base, '--doc-roots', root], { env: { PATH: process.env.PATH, HOME: path.join(dir, 'home'), DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
+    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', origin, '--doc-roots', root], { env: { PATH: process.env.PATH, HOME: path.join(dir, 'home'), DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
   t.after(() => { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   await waitHttp(base + '/healthz');
   const browser = await launchBrowser();
   t.after(() => browser.close());
   const post = (tok, p, body) => fetch(base + p, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', ...(tok === SHARED ? {} : { 'Tailscale-User-Login': OPERATOR }) }, body: JSON.stringify(body) }); // the laptop mints without the serve header
-  const phone = async (name) => {
+  const phone = async (name, { faceID = false, view = '' } = {}) => {
     const made = await (await post(SHARED, '/api/rc/devices/mint', { name, caps: ['act'] })).json(), token = made.token;
     assert.ok(token, 'mint: ' + JSON.stringify(made));
     const ctx = withDefaults(await browser.newContext({ viewport: { width: 393, height: 760 }, hasTouch: true, extraHTTPHeaders: { 'Tailscale-User-Login': OPERATOR }, serviceWorkers: 'block' }));
     await ctx.addInitScript((tok) => localStorage.setItem('deck_remote_token', tok), token);
+    if (view) await ctx.addInitScript((w) => localStorage.setItem('dr-tower-view', w), view);
     const pg = await ctx.newPage();
     const v = { token, ctx, pg, thumb: pg.locator('#towerThumb'), q: pg.locator('.thumb-q'), foot: pg.locator('.thumb-foot'), dialogs: [] };
-    pg.on('dialog', (d) => { v.dialogs.push(d.message()); d.dismiss(); });
+    pg.on('dialog', (d) => { v.dialogs.push(d.message()); if (v.yes) d.accept(); else d.dismiss(); });
     v.answer = (label) => v.foot.locator('.thumb-answers button', { hasText: label });
     v.at = async (title) => { await v.q.filter({ hasText: title }).waitFor(); await pg.waitForTimeout(700); }; // past the dead time
-    v.open = async () => { await openApp(pg, base + '/', '#tabTower', 'visible'); await pg.locator('#tabTower').click(); await v.thumb.waitFor(); };
+    v.box = (id) => pg.locator(`.tchoices[data-ask="${id}"]`);
+    v.typed = async (id, text) => { await pg.locator(`#towerList textarea[data-ask="${id}"]`).fill(text); await pg.locator('.treplywrap', { has: pg.locator(`textarea[data-ask="${id}"]`) }).getByRole('button', { name: 'Reply' }).click(); };
+    v.line = (id) => pg.locator('.treplywrap', { has: pg.locator(`textarea[data-ask="${id}"]`) }).locator('.tchoice-status');
+    if (faceID) { // the browser's own authenticator, enrolled with a code from the laptop
+      const cdp = await ctx.newCDPSession(pg);
+      await cdp.send('WebAuthn.enable');
+      const made = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      v.face = (ok) => cdp.send('WebAuthn.setUserVerified', { authenticatorId: made.authenticatorId, isUserVerified: ok });
+      await openApp(pg, origin + '/', '#tabTower', 'visible');
+      await pg.click('.tab[data-tab="settings"]');
+      await fetch(base + '/api/rc/passkey/enrol-code', { method: 'POST', headers: { Authorization: 'Bearer ' + SHARED } });
+      await pg.fill('#passkeyCode', fs.readFileSync(path.join(state, 'deck-remote-enrol-code'), 'utf8').trim());
+      await pg.click('#passkeyEnrol');
+      await pg.locator('#passkeyMsg', { hasText: 'enrolled' }).waitFor();
+    }
+    v.list = async () => { await openApp(pg, (faceID ? origin : base) + '/', '#tabTower', 'visible'); await pg.locator('#tabTower').click(); await pg.locator('#towerList .tcard').first().waitFor(); };
+    v.open = async () => { await openApp(pg, (faceID ? origin : base) + '/', '#tabTower', 'visible'); await pg.locator('#tabTower').click(); await v.thumb.waitFor(); };
     return v;
   };
   const sends = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes('session send')).length;
@@ -105,12 +125,16 @@ test('one ask at a time: what it shows, what a tap sends, and what it never send
   assert.equal(await a.pg.locator('#docView').isHidden(), true);
   await a.at('Which two?');
 
-  // heavy: shown, not sent, by the page or by the server
-  assert.equal(await a.answer('Drop it').isDisabled(), true);
-  assert.match(await a.foot.innerText(), /grey answers wait for your choice about Face ID/);
+  // heavy: this phone has no passkey, and says so; the server refuses it whatever the page does
+  assert.match(await a.answer('Drop it').innerText(), /Face ID/);
+  assert.doesNotMatch(await a.answer('All').innerText(), /Face ID/);
+  await a.answer('Drop it').click(); await a.pg.waitForTimeout(700);
+  await a.foot.getByRole('button', { name: 'Send with Face ID' }).click();
+  await a.foot.getByText(/this phone has no passkey: nothing was sent\. Set it up under Settings, Passkey/).waitFor();
+  await a.pg.waitForTimeout(700);
   const card = await (await fetch(new URL('/api/rc/tower/card?ask=first', a.pg.url()), { headers: { Authorization: 'Bearer ' + a.token, 'Tailscale-User-Login': OPERATOR } })).json();
   const refused = await r.post(a.token, '/api/rc/tower/reply', { ask: 'first', text: 'drop it', choice_rev: card.choices_rev, card_rev: card.card_rev });
-  assert.deepEqual([refused.status, (await refused.json()).code], [409, 'waits_for_choice']);
+  assert.deepEqual([refused.status, (await refused.json()).code], [403, 'needs_face_id']);
 
   // a double tap on an answer opens the question and no more; No goes back
   await a.answer('Only two').dblclick();
@@ -202,8 +226,8 @@ test('a changed ask, a closed ask, no network, later, and the answers that wait'
 
   // not marked at all: shown, and it says what it waits for
   await a.at('Not marked?');
-  assert.equal(await a.answer('Yes').isDisabled(), true);
-  assert.match(await a.foot.innerText(), /These answers wait for your choice about Face ID \(tower has not marked them\)/);
+  assert.match(await a.answer('Yes').innerText(), /Face ID/);
+  assert.match(await a.foot.innerText(), /Tower did not mark these answers as light or heavy: Face ID then\./);
 
   // later, then the ask without buttons, then the end; the held one is only counted
   await a.pg.locator('.thumb-later').click();
@@ -219,8 +243,9 @@ test('a changed ask, a closed ask, no network, later, and the answers that wait'
   await a.foot.getByRole('button', { name: /Answer in the list/ }).click();
   await a.pg.locator('.tcard.topen .tid', { hasText: 'unmarked' }).waitFor();
   assert.equal(await a.thumb.isHidden(), true);
-  await a.pg.locator('.tchoices[data-ask="unmarked"] .tchoice').click();
-  await r.sent(2);
+  assert.match(await a.box('unmarked').locator('.tchoice').innerText(), /Face ID/);
+  await a.box('second').locator('.tchoice-status', { hasText: 'red' }).waitFor();
+  assert.equal(r.sends(), 1);
   assert.deepEqual(a.dialogs, []);
 });
 
@@ -238,7 +263,7 @@ test('only the card was out of date: the answers come back on the new card, and 
   await outOfDate('All');
   await a.foot.getByRole('button', { name: 'Show the new card' }).click();
   await a.at('Which three?');
-  assert.deepEqual(await a.foot.locator('.thumb-answers button').evaluateAll((l) => l.map((b) => [b.firstChild.textContent, b.disabled])), [['Only two', false], ['All', false], ['Drop it', true]]);
+  assert.deepEqual(await a.foot.locator('.thumb-answers button').evaluateAll((l) => l.map((b) => [b.firstChild.textContent, b.disabled])), [['Only two', false], ['All', false], ['Drop it', false]]);
   assert.equal(r.sends(), 0);
   await a.answer('All').click(); await a.pg.waitForTimeout(700);
   await a.foot.locator('.thumb-send').click();
@@ -254,20 +279,20 @@ test('only the card was out of date: the answers come back on the new card, and 
 
 test('without marks the list is the start; an answer that is not confirmed is never called answered', { timeout: 180e3 }, async (t) => {
   const r = await rig(t);
-  const a = await r.phone('one');
+  const a = await r.phone('one', { faceID: true });
+  const heavyTap = async (id, label) => { await a.box(id).locator('.tchoice', { hasText: label }).click(); await a.pg.waitForTimeout(700); await a.box(id).locator('.tchoice', { hasText: 'Tap again' }).click(); };
   const bare = (id, v) => ({ [id]: { ...ASKS[id], v, choices: ASKS[id].choices.map(({ heavy, ...c }) => c) } });
   const refresh = () => a.pg.locator('#towerRefresh').click();
   const view = (v) => a.pg.locator(`#towerView [data-v="${v}"]`);
   r.tower(bare('second'));
-  await openApp(a.pg, r.base + '/', '#tabTower', 'visible');
-  await a.pg.locator('#tabTower').click();
+  await a.list();
   await a.pg.locator('.tchoices[data-ask="second"] .tchoice').first().waitFor();
   assert.equal(await a.thumb.isHidden(), true, 'no marks: the list');
   assert.match(await view('list').getAttribute('class'), /\bon\b/);
 
   // answered in the list, and nobody can say whether tower has it
   r.lose(true);
-  await a.pg.locator('.tchoices[data-ask="second"] .tchoice', { hasText: 'Blue' }).click();
+  await heavyTap('second', 'Blue');
   await a.pg.locator('.tchoices[data-ask="second"] .tchoice-status', { hasText: 'not confirmed' }).waitFor();
   r.lose(false);
   await view('one').click();
@@ -288,7 +313,7 @@ test('without marks the list is the start; an answer that is not confirmed is ne
   await a.foot.getByRole('button', { name: 'Show the new card' }).click();
   await a.at('Paint it?');
   await a.foot.getByRole('button', { name: /Answer in the list/ }).click();
-  await a.pg.locator('.tchoices[data-ask="second"] .tchoice', { hasText: 'Red' }).click();
+  await heavyTap('second', 'Red');
   await r.sent(2);
   await view('one').click();
   await a.pg.waitForTimeout(700);
@@ -310,4 +335,134 @@ test('without marks the list is the start; an answer that is not confirmed is ne
   await b.pg.locator('#towerRefresh').click();
   await b.at('Paint it?');
   assert.equal(await b.answer('Red').isDisabled(), false);
+});
+
+test('heavy answers: Face ID from the card, the list and the Inbox; the typed form is refused; Answer again', { timeout: 180e3 }, async (t) => {
+  const r = await rig(t);
+  const a = await r.phone('face', { faceID: true });
+  await a.open(); await a.at('Which two?');
+
+  // no face, no answer; then the card, once
+  await a.face(false);
+  await a.answer('Drop it').click(); await a.pg.waitForTimeout(700);
+  await a.foot.locator('.thumb-send').click();
+  await a.foot.getByText(/Not sent: Face ID was cancelled/).waitFor({ timeout: 70e3 });
+  assert.equal(r.sends(), 0);
+  await a.face(true);
+  await a.pg.waitForTimeout(700);
+  await a.foot.getByRole('button', { name: 'Send again: Drop it' }).click();
+  await a.at('Paint it?');
+  await r.sent(1);
+  assert.match(fs.readFileSync(r.log, 'utf8'), /ask first .*: drop it\nstdin: \(answered by .*; confirmed with Face ID;/);
+
+  // the list: the typed form goes nowhere and says what to do; the button takes two taps and a face
+  await a.pg.locator('#towerView [data-v="list"]').click();
+  a.yes = true;
+  await a.typed('unmarked', 'Yes!');
+  await a.line('unmarked').getByText(/“Yes!” needs Face ID, so it goes by its button only: nothing was sent/).waitFor();
+  assert.equal(r.sends(), 1);
+  await a.box('unmarked').locator('.tchoice').click();
+  await a.pg.waitForTimeout(700);
+  assert.equal(r.sends(), 1, 'one tap sent a heavy answer');
+  await a.box('unmarked').locator('.tchoice', { hasText: 'Tap again to confirm: Yes' }).click();
+  await r.sent(2);
+
+  // tower has "later" already, and he changes his mind: the light buttons stay off, the heavy one comes back
+  r.tower({ ...ASKS, first: { ...ASKS.first, v: 5 } });
+  await a.pg.locator('#towerRefresh').click();
+  const box = a.box('first');
+  await box.locator('.tchoice', { hasText: 'All' }).click();
+  await r.sent(3);
+  await box.locator('.tchoice-status', { hasText: /^sent: all/ }).waitFor();
+  await box.getByRole('button', { name: 'Answer again' }).click();
+  assert.equal(await box.locator('.tchoice', { hasText: 'All' }).isDisabled(), true);
+  await box.locator('.tchoice', { hasText: 'Drop it' }).click();
+  await a.pg.waitForTimeout(700);
+  await box.locator('.tchoice', { hasText: 'Tap again' }).click();
+  await r.sent(4);
+  await box.locator('.tchoice-status', { hasText: /^sent: drop it/ }).waitFor();
+  assert.match(fs.readFileSync(r.log, 'utf8'), /replaces the earlier answer/);
+
+  // the Inbox: the same button
+  r.tower({ ...ASKS, first: { ...ASKS.first, v: 6, text: '**Which** of `these`?' } });
+  const told = await fetch(r.base + '/api/rc/push/notify', { method: 'POST', headers: { Authorization: 'Bearer ' + SHARED, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'ask: first', body: 'An ask', kind: 'ask' }) });
+  assert.ok(told.ok, 'notify: ' + told.status + ' ' + await told.text());
+  await a.pg.click('.tab[data-tab="inbox"]');
+  const inbox = a.pg.locator('#inboxList .tchoices[data-ask="first"]');
+  await inbox.locator('.tchoice', { hasText: 'Drop it' }).waitFor();
+  await a.pg.waitForTimeout(300);
+  assert.equal(await inbox.locator('.tchoice-ask').innerText(), 'Which of these?');
+  await inbox.locator('.tchoice', { hasText: 'Drop it' }).click();
+  await a.pg.waitForTimeout(700);
+  await inbox.locator('.tchoice', { hasText: 'Tap again' }).click();
+  await r.sent(5);
+});
+
+test('no connection at the tap, back after 5 seconds: the answer goes out once by itself, and nothing says refused', { timeout: 180e3 }, async (t) => {
+  const r = await rig(t);
+  // what the VPN does when the app has just been opened: requests die, and no browser event says so
+  const cut = async (v, ms) => { const dead = (route) => route.abort(); await v.pg.route('**/api/rc/**', dead); if (ms) setTimeout(() => v.pg.unroute('**/api/rc/**', dead), ms); return () => v.pg.unroute('**/api/rc/**', dead); };
+  const quiet = async (v) => assert.doesNotMatch(await v.pg.locator('body').innerText(), /refused/i);
+
+  const a = await r.phone('card');
+  await a.open(); await a.at('Which two?');
+  await a.answer('All').click(); await a.pg.waitForTimeout(700);
+  await cut(a, 5000);
+  await a.foot.locator('.thumb-send').click();
+  await a.foot.getByText('No connection, sending again').waitFor();
+  await quiet(a);
+  await a.at('Paint it?');
+  await r.sent(1);
+
+  const b = await r.phone('list', { view: 'list' });
+  await b.list();
+  b.yes = true;
+  await cut(b, 5000);
+  await b.box('second').locator('.tchoice', { hasText: 'Red' }).click();
+  await b.box('second').getByText('No connection, sending again: red').waitFor();
+  await b.typed('typed', '12');
+  await b.line('typed').getByText('No connection, sending again: “12”').waitFor();
+  await quiet(b);
+  await r.sent(3);
+  await b.box('second').getByText(/^sent: red/).waitFor();
+  await b.line('typed').getByText(/^Delivered to tower/).waitFor();
+
+  // it stays away: after about 20 seconds it stops by itself, and one tap sends it
+  const c = await r.phone('gone', { view: 'list' });
+  r.tower({ ...ASKS, second: { ...ASKS.second, v: 2 } });
+  await c.list();
+  const back = await cut(c);
+  await c.box('second').locator('.tchoice', { hasText: 'Blue' }).click();
+  await c.box('second').getByText(/^Not confirmed: .*never sent twice/).waitFor({ timeout: 40e3 });
+  await quiet(c);
+  await back();
+  await c.pg.waitForTimeout(1500);
+  assert.equal(r.sends(), 3, 'sent by itself after it had stopped');
+  await c.box('second').getByRole('button', { name: 'Send again: Blue' }).click();
+  await r.sent(4);
+
+  // the question changed while the answer waited: a typed answer does not go to the new question
+  await cut(c, 4000);
+  c.yes = true;
+  await c.typed('typed', '13');
+  await c.line('typed').getByText('No connection, sending again').waitFor();
+  r.tower({ ...ASKS, second: { ...ASKS.second, v: 2 }, typed: { ...ASKS.typed, detail: 'A colour, please.' } });
+  await c.line('typed').getByText(/the ask changed meanwhile, so it was not sent again/).waitFor({ timeout: 40e3 });
+  assert.equal(r.sends(), 4);
+  assert.deepEqual(a.dialogs, []);
+});
+
+test('the text of an ask is drawn: bold and code in the list, lines to the letter, nothing becomes HTML', { timeout: 120e3 }, async (t) => {
+  const r = await rig(t);
+  const a = await r.phone('one', { view: 'list' });
+  r.tower({ md: { title: 'T', text: 'x', detail: '1. **`thumb go`** or `later`: see reports/page.md\n**One tap. Never\ntwo.** a/**/b stays, <img src=x onerror=alert(1)> too\n\n    echo `date` **/*.py' } });
+  await a.list();
+  const body = a.pg.locator('#towerList .tcard.topen .tblocks');
+  await body.getByText('a/**/b stays').waitFor();
+  assert.deepEqual(await body.locator('b').allInnerTexts(), ['thumb go', 'One tap. Never', 'two.']);
+  assert.deepEqual(await body.locator('code').allInnerTexts(), ['thumb go', 'later']);
+  assert.equal(await body.locator('.tk-line').innerText(), 'echo `date` **/*.py');
+  assert.equal(await body.locator('a.doclink').innerText(), 'reports/page.md');
+  assert.equal(await body.locator('img').count(), 0);
+  assert.match(await body.innerText(), /<img src=x onerror=alert\(1\)> too/);
 });

@@ -96,7 +96,13 @@ and compare `match`.
   shows them as buttons in the Tower tab and on its Inbox card. A tap posts the reply over
   the ordinary reply endpoint; a closed or changed ask refuses it, and each version of an
   ask takes one tap, also across a restart. The buttons come back only after a send that
-  provably left nothing with tower.
+  provably left nothing with tower. Without a connection the same answer is sent again by itself
+  for about 20 seconds, then once per tap on "Send again"; it never arrives twice.
+- **Face ID on heavy answers** — an answer that deletes, spends, gives a right or cannot be undone
+  needs the phone's passkey, for exactly that answer to that wording, once, within 60 seconds. Tower
+  marks the others `"heavy": false`; an answer without a mark is heavy. The server checks it, also
+  for the typed form of such an answer. What it does not close: a phone with typing rights can still
+  type into tower's own session, and other words than the answer go through as text.
 
 ## Requirements
 - macOS or Linux with [`agent-deck`](https://github.com/asheshgoplani/agent-deck)

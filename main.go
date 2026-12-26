@@ -244,6 +244,7 @@ type server struct {
 	tower      *towerStore    // optional tower overview (tower.go); nil = feature off
 	towerAsks  *towerStore    // state/asks.json: the title of an ask (tower_card.go)
 	towerMu    sync.Mutex
+	replyMu    sync.Mutex   // one answer to tower at a time, from its checks to the queue (handleTowerReply)
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
 	armDiag    armDiagRing                                                 // the phone's arm self-diagnostic reports (armdiag.go)
@@ -393,6 +394,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/rc/tower/model", s.auth(http.HandlerFunc(s.handleTowerModel)))
 	mux.Handle("POST /api/rc/tower/act", s.auth(s.authAct(http.HandlerFunc(s.handleTowerAct))))
 	mux.Handle("POST /api/rc/tower/reply", s.auth(s.authAct(http.HandlerFunc(s.handleTowerReply))))
+	mux.Handle("POST /api/rc/tower/reply/challenge", s.auth(s.authAct(http.HandlerFunc(s.handleReplyChallenge)))) // Face ID for a heavy answer (tower_heavy.go)
 	// run-bang phase 1 (tower_run.go): authAct + the run:ro cap, the runner is the only executor
 	mux.Handle("POST /api/rc/tower/run", s.auth(s.authAct(http.HandlerFunc(s.handleTowerRun))))
 	mux.Handle("GET /api/rc/tower/run/verify", s.auth(s.authAct(http.HandlerFunc(s.handleTowerRunVerify))))

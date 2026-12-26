@@ -89,3 +89,29 @@ test('bold can surround inline code and colon without interpreting code contents
   assert.match(md.render('`**literal**`'), /<code>\*\*literal\*\*<\/code>/);
   assert.ok(!md.render('**`<script>`:**').includes('<script>'));
 });
+
+// The marks in the text of a tower ask: the cases of the terminal (test_tower_tui.py).
+const M = require('./markdown.js');
+const drawn = (lines) => M.boldPerPiece(lines.map((t) => (typeof t === 'string' ? { k: 'p', t } : t)), (t) => (/^\d+[.)] /.exec(t) || [''])[0].length).map((b) => M.marks(b.t));
+const say = (runs) => runs.map((r) => (r.b ? 'B' : '') + (r.c ? 'C' : '') + '(' + r.t + ')').join('');
+
+test('marks: bold and code become runs, also inside each other', () => {
+  assert.strictEqual(say(M.marks('**`thumb go`** or `thumb later`: one')), 'BC(thumb go)( or )C(thumb later)(: one)');
+  assert.strictEqual(say(M.marks('**Not asked now:** tower')), 'B(Not asked now:)( tower)');
+  assert.strictEqual(say(M.marks('**a** **b**, (**c `d` e**)')), 'B(a)( )B(b)(, ()B(c )BC(d)B( e)())');
+  assert.deepStrictEqual(M.marks('<b>x</b> **<img src=x>**'), [{ t: '<b>x</b> ', b: false, c: false }, { t: '<img src=x>', b: true, c: false }]);
+});
+
+test('marks that are text stay: unpaired, in a path, in code', () => {
+  for (const t of ['src/**/x.py and lib/**/y.py', 'a/**/b', '2 ** 3 ** 4', 'one ` backtick', '**never closed', 'x **', '']) assert.strictEqual(M.unmarked(t), t);
+  assert.strictEqual(say(M.marks('`a ** b ** c`')), 'C(a ** b ** c)');
+  assert.strictEqual(M.render('src/**/x.py and lib/**/y.py').includes('<b>'), false);
+});
+
+test('bold over more than one piece keeps its pair in each', () => {
+  const at = (...l) => drawn(l).map(say);
+  assert.deepStrictEqual(at('**One tap is left;', 'not during OpenBao.** You merged 46.'), ['B(One tap is left;)', 'B(not during OpenBao.)( You merged 46.)']);
+  assert.deepStrictEqual(at('**Step 2 of 3.', 'About 15 minutes.', 'After bedtime.** Then `x`.'), ['B(Step 2 of 3.)', 'B(About 15 minutes.)', 'B(After bedtime.)( Then )C(x)(.)']);
+  assert.deepStrictEqual(at('**Now.', { k: 'item', t: '1. Go.**' }), ['B(Now.)', '(1. )B(Go.)']);
+  assert.deepStrictEqual(at('**Open.', { k: 'cmd', t: '! x' }, 'end.** y'), ['(**Open.)', '(! x)', '(end.** y)'], 'not over a command');
+});

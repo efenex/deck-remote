@@ -61,10 +61,9 @@ test('read: advice that stands elsewhere is never called missing; long first lin
   assert.equal(T.read({ ask: 'only-an-id' }).question, 'only-an-id');
 });
 
-test('answers: only an explicit heavy: false may be sent', () => {
+test('answers: only an explicit heavy: false goes without Face ID', () => {
   const card = (heavy) => ({ choices_rev: 'r', choices: [Object.assign({ reply: 'a' }, heavy === undefined ? {} : { heavy })] });
-  assert.deepEqual([false, true, undefined, 0, null, 'false'].map((h) => T.answers(card(h), C.read).list[0].sends), [true, false, false, false, false, false]);
-  assert.deepEqual([true, undefined].map((h) => T.answers(card(h), C.read).list[0].why), ['heavy', 'not marked']);
+  assert.deepEqual([false, true, undefined, 0, null, 'false'].map((h) => { const x = T.answers(card(h), C.read).list[0]; return [x.heavy, x.marked]; }), [[false, true], [true, true], [true, false], [true, false], [true, false], [true, false]]);
   assert.equal(T.answers(Object.assign(card(false), { hold: 'wait' }), C.read).state, 'hold');
   assert.equal(T.answers({ choices: [] }, C.read).state, 'none');
   assert.equal(T.answers({ choices_rev: 'r', choices: [{ reply: 'a\nb', heavy: false }] }, C.read).state, 'bad');
@@ -109,10 +108,10 @@ const refusal = (code) => Object.assign(new Error('nothing was sent'), { status:
 // server.cards: id -> what GET card adds to the ask; server.reply: what POST reply does
 function rig(asks) {
   const doc = page(), host = doc.createElement('div'), store = C.createStore();
-  const r = { doc, store, asks, titles: {}, posts: [], reply: async () => ({}), clock: 1e6, repaints: 0 };
+  const r = { doc, store, asks, titles: {}, posts: [], faceID: [], reply: async () => ({}), clock: 1e6, repaints: 0 };
   r.thumb = T.mount({ doc, host, store, choices: C, openPage() {}, copy() {}, toList() {}, now: () => r.clock, changed: () => { r.repaints++; },
-    api: async (method, url, body) => {
-      if (method === 'POST') { r.posts.push(body); return r.reply(body); }
+    answer: async (body, a) => { r.posts.push(body); r.faceID.push(a.heavy); return r.reply(body); },
+    api: async (method, url) => {
       const id = decodeURIComponent(url.split('ask=')[1]), a = r.asks.find((x) => x.id === id);
       if (!a) throw refusal('ask_closed');
       return { ask: id, title: r.titles[id] || 'Q ' + id, text: '', detail: 'd', items: [], pages: [], choices: a.choices, choices_rev: a.choices_rev, card_rev: 'c-' + (r.titles[id] || '') + a.choices_rev, generated_at: new Date(1e6).toISOString() };
@@ -201,6 +200,49 @@ test('an older overview after the answer does not bring the ask back', async () 
   assert.match(r.text(), /2 to go/);
 });
 
+test('tower edits the ask while Send is on its way: the changed question is not taken as answered', async () => {
+  const r = rig([ask('a', 'r1'), ask('b')]);
+  await r.see();
+  await r.tap('yes');
+  r.reply = async () => { r.asks = [ask('a', 'r2'), ask('b')]; r.thumb.update(r.asks); return {}; }; // the overview is faster than the response
+  await r.tap('Send');
+  assert.equal(r.thumb.current(), 'b');
+  await r.see();
+  assert.match(r.text(), /2 to go/, 'the changed question is skipped');
+  await r.tap('later');
+  assert.equal(r.thumb.current(), 'a');
+});
+
+test('heavy, and not marked: the card says so and sends with Face ID; light does not', async () => {
+  const r = rig([ask('a', 'r1', true), ask('b', 'r1', 'none'), ask('c')]);
+  await r.see();
+  assert.match(r.button('yes').textContent, /Face ID/);
+  assert.doesNotMatch(r.text(), /did not mark/);
+  await r.tap('yes'); await r.tap('Send with Face ID');
+  assert.match(r.text(), /did not mark these answers/);
+  await r.tap('no'); await r.tap('Send with Face ID');
+  assert.doesNotMatch(r.text(), /Face ID/);
+  await r.tap('yes'); await r.tap('Send');
+  assert.deepEqual(r.faceID, [true, true, false]);
+});
+
+test('no connection: the card says that it sends again, and then one tap is enough', async () => {
+  const r = rig([ask('a'), ask('b')]);
+  await r.see();
+  let end;
+  r.reply = () => new Promise((_, no) => { end = no; });
+  await r.tap('yes'); await r.tap('Send');
+  r.store.again('a', 'r1', 'yes'); r.thumb.refresh();
+  assert.match(r.text(), /No connection, sending again/);
+  end(Object.assign(new Error('Load failed'), { unsure: true })); await tick();
+  assert.match(r.text(), /Not confirmed: Load failed/);
+  r.reply = async () => ({});
+  await r.tap('Send again: yes');
+  assert.equal(r.thumb.current(), 'b');
+  assert.equal(r.posts.length, 2);
+  assert.deepEqual(r.posts[0], r.posts[1], 'the same request');
+});
+
 test('a failure that comes before the response keeps the ask in front', async () => {
   const r = rig([ask('a'), ask('b')]);
   r.reply = async () => { r.store.verdict('a', { rev: 'r1', reply: 'yes', state: 'failed', error: 'pane gone' }); return {}; };
@@ -259,7 +301,7 @@ test('the list is the default until an open ask has a "heavy": false mark; the t
   assert.equal(s.env.els.get('#towerView').hidden, false, 'the choice is in the title bar');
   assert.equal(s.shows(), 'list', 'no marks yet');
   await s.refresh([ask('a', 'r1', true)]);
-  assert.equal(s.shows(), 'list', 'heavy is no mark to send');
+  assert.equal(s.shows(), 'list', 'a heavy answer alone does not change the start');
   await s.refresh([ask('a', 'r1', true), ask('b', 'r1', false)]);
   assert.equal(s.shows(), 'one', 'marks exist');
   await s.refresh([ask('a', 'r1', true)]);

@@ -2,9 +2,8 @@
  * answers at the thumb. Everything on a card comes from GET /api/rc/tower/card (tower_card.go);
  * Send posts that card's fingerprint back, and the server sends nothing when anything on it changed.
  *
- * A card sends only an answer that tower marked `"heavy": false`. One marked heavy, or not marked at
- * all, waits for the operator's choice about Face ID: it is shown, without a Send. The server refuses
- * it too. The list under "List" works as it always has.
+ * An answer that tower did not mark `"heavy": false` needs Face ID (tower_heavy.go): the page asks for
+ * it after Send, the server checks it.
  *
  * All text from data goes in through textContent. Loaded before app.js; the same file is required by
  * node --test (thumbcard.test.js).
@@ -12,6 +11,7 @@
 (function (root) {
   'use strict';
 
+  const M = typeof module !== 'undefined' && module.exports ? require('./markdown.js') : root.DeckMarkdown;
   const DEAD_MS = 600; // a new card, or a new Send, takes no tap: the last one may still be coming down
 
   // ---- reading an ask ----
@@ -19,24 +19,12 @@
   const oneLine = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   // "[your choice, no hurry] Reply …" -> "Reply …"
   const untag = (s) => oneLine(s).replace(/^\[[^\]]{1,80}\]\s*/, '');
-  const plain = (s) => oneLine(s).replace(/\*\*/g, '');
+  const plain = (s) => M.unmarked(oneLine(s));
   const LEAD = /^(?:\(\d{1,2}\)|\([a-z]\)|\d{1,2}[.)])\s/;
 
-  // inline(text) -> [{k: text|bold|code, t}]. Code first (its content is literal); bold may hold code.
-  function inline(text) {
-    const out = [];
-    const push = (k, t) => { if (t) out.push({ k, t }); };
-    let bold = false;
-    String(text == null ? '' : text).split(/(`[^`\n]+`)/).forEach((part) => {
-      if (/^`[^`\n]+`$/.test(part)) { push(bold ? 'boldcode' : 'code', part.slice(1, -1)); return; }
-      const bits = part.split('**');
-      bits.forEach((bit, i) => {
-        if (i) bold = !bold;
-        push(bold ? 'bold' : 'text', bit);
-      });
-    });
-    return bold ? [{ k: 'text', t: String(text) }] : out; // an odd ** is no markup: show the text as it is
-  }
+  // inline(text) -> [{k: text|bold|code|boldcode, t}]
+  const inline = (text) => M.marks(text).map((r) => ({ k: r.c ? (r.b ? 'boldcode' : 'code') : r.b ? 'bold' : 'text', t: r.t }));
+  const leadLength = (t) => (LEAD.exec(t + ' ') || [''])[0].length;
 
   // Where a terminal line belongs, as far as the line itself says: 'laptop', 'here' (this server's
   // machine) or 'terminal' (it does not say).
@@ -74,11 +62,11 @@
     });
     (items || []).forEach((x) => { if (typeof x === 'string') { if (x.startsWith('! ')) line(x.slice(2).trim(), true); else out.push({ k: 'p', t: x }); } });
     while (out.length && out[out.length - 1].k === 'gap') out.pop();
-    return out;
+    return M.boldPerPiece(out, leadLength);
   }
 
   // The sentences of a paragraph. A full stop inside `code` or a number does not end one.
-  const sentences = (t) => (oneLine(t).match(/(?:`[^`]*`|[^.!?`]|[.!?](?!\s|\*\*|$))+(?:[.!?]+(?:\*\*)?|$)\s*/g) || []).map((x) => x.trim()).filter(Boolean);
+  const sentences = (t) => M.boldPerPiece((oneLine(t).match(/(?:`[^`]*`|[^.!?`]|[.!?](?!\s|\*\*|$))+(?:[.!?]+(?:\*\*)?|$)\s*/g) || []).map((x) => ({ k: 'p', t: x.trim() })).filter((x) => x.t)).map((x) => x.t);
 
   const ADVICE = /\badvi[cs]e\b/i;
   const WARNS = /\b(?:never|not|no|nor|neither|nobody|nothing|cannot|can't|don't|stop|until|only|before|undone|deletes?|but|without)\b/i;
@@ -132,8 +120,8 @@
     return { question, now, advice, silent, careful, blocks, lines: blocks.filter((b) => b.k === 'line').length };
   }
 
-  // answers(card) -> { state: none|hold|bad|ready, list: [{reply, label, advice, sends, why}] }.
-  // sends: this card may send it. ready says that there are answers to show, not that one sends.
+  // answers(card) -> { state: none|hold|bad|ready, list: [{reply, label, advice, heavy, marked}] }.
+  // heavy: it needs Face ID; so does one that tower did not mark.
   function answers(card, readChoices) {
     const c = card || {};
     if (c.hold) return { state: 'hold', list: [] };
@@ -142,8 +130,7 @@
     if (!data) return { state: 'bad', list: [] };
     return { state: 'ready', list: data.choices.map((x) => {
       const raw = c.choices.find((y) => y && y.reply === x.reply);
-      const sends = raw.heavy === false;
-      return { reply: x.reply, label: x.label, advice: x.advice, sends, why: sends ? '' : raw.heavy === true ? 'heavy' : 'not marked' };
+      return { reply: x.reply, label: x.label, advice: x.advice, heavy: x.heavy, marked: typeof raw.heavy === 'boolean' };
     }) };
   }
 
@@ -182,8 +169,8 @@
     };
   }
 
-  // One by one is the default once tower marks answers that a card may send; until then every button on
-  // it waits, and the list is the better start. asks = the open asks.
+  // One by one is the default once tower marks answers as light; until then every button asks for Face
+  // ID, and the list, where one can also type, is the better start. asks = the open asks.
   const defaultView = (asks) => ((asks || []).some((a) => a && Array.isArray(a.choices) && a.choices.some((x) => x && x.heavy === false)) ? 'one' : 'list');
 
   // ---- the screen ----
@@ -191,6 +178,7 @@
   // mount(o): o = { doc, host, api, store, choices, openPage, copy, toList, changed, now }
   //   host      the element it fills         store    choices.js createStore(): one record for list and card
   //   openPage  (page) opens a page, only with the checksum on the card
+  //   answer    (body, answer) sends it: Face ID, and again without a connection (app.js postAnswer)
   //   toList    (ask) shows that ask in the list, where everything works as before
   //   changed   () the store changed here: the buttons in the list and the Inbox are drawn again
   function mount(o) {
@@ -206,6 +194,7 @@
     let open = false;     // the rest unfolded
     let last = null;      // {id, title, rev, reply}: the answer before this card
     let all = [];         // the open asks of the last overview
+    let seenRev = '';     // tower's revision of this ask in the overview when its card was asked for
     let shownRev = '';    // tower's revision of the ask in the last overview
     let seq = 0;
     let loading = '';     // the ask whose card is on its way
@@ -234,6 +223,7 @@
     async function load(id) {
       const mine = ++seq;
       card = null; error = ''; picked = null; stale = ''; open = false; busy = false; loading = id || '';
+      seenRev = id ? revOf(id) : '';
       paint();
       if (!id) return;
       try {
@@ -255,13 +245,13 @@
 
     async function send() {
       const c = card, a = picked;
-      if (!c || !a || busy || stale || !a.sends) return;
-      if (store.tap(c.ask, c.choices_rev, { reply: a.reply }, now()) !== 'send') { picked = null; paint(); return; }
+      if (!c || !a || busy || stale) return;
+      if (store.tap(c.ask, c.choices_rev, { reply: a.reply, heavy: a.heavy }, now()) !== 'send') { picked = null; paint(); return; }
       busy = true;
       paint();
       let failed = null;
       try {
-        await o.api('POST', '/api/rc/tower/reply', { ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev });
+        await o.answer({ ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev }, a);
         store.accepted(c.ask, c.choices_rev, a.reply);
       } catch (e) {
         failed = e;
@@ -432,8 +422,10 @@
         const box = el('div', 'thumb-confirm');
         box.setAttribute('role', 'group');
         box.append(el('div', 'thumb-sends', 'Send “' + picked.reply + '”'), el('div', 'thumb-for', 'for “' + read(card).question + '”'));
+        const going = busy && store.view(id, card.choices_rev).text;
+        if (/^No connection/.test(going)) { const n = el('div', 'tchoice-status warn', 'No connection, sending again'); n.setAttribute('role', 'status'); box.append(n); }
         const row = el('div', 'thumb-row');
-        const go = button('tchoice advice thumb-send', busy ? 'Sending…' : 'Send', send);
+        const go = button('tchoice advice thumb-send', busy ? 'Sending…' : picked.heavy ? 'Send with Face ID' : 'Send', send);
         const no = button('tchoice thumb-no', 'No', () => { picked = null; paint(); dead(); });
         go.disabled = no.disabled = busy;
         row.append(no, go);
@@ -443,18 +435,19 @@
       }
       if (v.text) say(v.kind, said(v, out));
       // locked is not answered: an answer that is not confirmed is put with the later ones
-      if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(store.outcome(id, card.choices_rev) === 'answered' ? answeredHere() : deck.later()))); return f; }
+      if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(store.outcome(id, card.choices_rev) === 'answered' ? answeredHere() : deck.later())));
+        if (store.mayReopen(id, card.choices_rev)) list('Answer again in the list');
+        return f;
+      }
+      const lost = a.list.find((x) => x.reply === store.resend(id, card.choices_rev));
+      if (lost) f.append(button('tchoice advice wide thumb-resend', 'Send again: ' + lost.label, () => { picked = lost; send(); }));
       const grid = el('div', 'thumb-answers');
       a.list.forEach((x) => {
-        const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); warn(); dead(); }, x.advice ? 'tower’s advice' : '');
-        b.disabled = !x.sends;
+        const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); warn(); dead(); }, [x.advice ? 'tower’s advice' : '', x.heavy ? 'Face ID' : ''].filter(Boolean).join(' · '));
         grid.append(b);
       });
       f.append(grid);
-      if (a.list.some((x) => !x.sends)) {
-        say('warn', (a.list.every((x) => !x.sends) ? 'These answers wait' : 'The grey answers wait') + ' for your choice about Face ID' +
-          (a.list.some((x) => x.why === 'not marked') ? ' (tower has not marked them)' : '') + '.');
-      }
+      if (a.list.some((x) => !x.marked)) say('', 'Tower did not mark ' + (a.list.every((x) => !x.marked) ? 'these answers' : 'every answer') + ' as light or heavy: Face ID then.');
       list('Answer in the list, or type something else');
       return f;
     }
@@ -489,8 +482,9 @@
     // "Not sent" alone could read as "still to be sent".
     function said(v, out) { return out === 'unsure' && !/^not confirmed/i.test(v.text) ? 'Not confirmed. ' + v.text : v.text; }
     function revOf(id) { const a = all.find((x) => x.id === id); return (a && a.choices_rev) || ''; }
-    // The overview may lag behind the card: its older revision is not a change after the answer.
-    function answeredHere() { return deck.sent(card.choices_rev, revOf(card.ask)); }
+    // The overview may lag behind the card: the revision it had when the card was asked for is not a
+    // change after the answer. One that came later is.
+    function answeredHere() { return deck.sent(card.choices_rev, seenRev); }
 
     // Which asks still want an answer. true: another ask came in front, and it is being loaded.
     function resync() {

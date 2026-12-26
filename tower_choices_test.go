@@ -13,7 +13,7 @@ import (
 )
 
 const choiceFixture = `{"generated_at":"2026-12-23T09:00:00Z","counts":{"waiting":1},
-"waiting":[{"id":"sync","text":"how to sync?","choices_rev":"r1","choices":[{"reply":"git sync two","label":"Two folders","advice":true},{"reply":"git sync one"}]},
+"waiting":[{"id":"sync","text":"how to sync?","choices_rev":"r1","choices":[{"reply":"git sync two","label":"Two folders","advice":true,"heavy":false},{"reply":"git sync one","heavy":false}]},
 {"id":"plain","text":"no buttons here"}]}`
 
 type choiceEnv struct {
@@ -245,7 +245,7 @@ func TestTowerModelPassesChoicesThrough(t *testing.T) {
 
 func TestTowerChoiceSurvivesRestart(t *testing.T) {
 	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
-	if _, free := e.s.reserveChoice("sync", "r1", "git sync two"); !free {
+	if _, _, free := e.s.reserveChoice("sync", "r1", "git sync two", nil); !free {
 		t.Fatal("reserve")
 	}
 	e.s.towerMu.Lock()

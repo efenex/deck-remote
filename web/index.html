@@ -776,6 +776,8 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tchoice-status,.tchoice-ask{font-size:13.5px;line-height:1.35;overflow-wrap:anywhere}
 .tchoice-status.sent{color:var(--green);font-weight:600}.tchoice-status.warn{color:var(--yellow)}.tchoice-status.err{color:var(--red)}
 .tchoice-status[hidden]{display:none}
+.tchoices .tbtn[hidden]{display:none}.tchoice-again{align-self:flex-start;min-height:44px}
+.tk-line{font-family:var(--mono);font-size:.92em}.tblocks code,.tbody code,.tchoice-ask code{font-family:var(--mono);font-size:.92em;background:var(--code-bg);padding:1px 4px;border-radius:4px}
 .treplywrap .tchoice-status{margin-top:6px}.treplywrap .tbtn[hidden]{display:none}
 /* one ask at a time (thumbcard.js): the text scrolls, the answers stay at the thumb */
 .tower-view{flex:0 0 auto}.tower-view .seg-opt{min-width:0;padding:0 11px}
@@ -1033,7 +1035,7 @@ html[data-turns=block] .ts{margin-left:4px}
       </div>
 
       <!-- Passkey (run-bang phase 2): one per phone, enrolled with a code from the laptop; a
-           mutating `! ` line then runs with one Face ID per line. Shown for act-cap device tokens. -->
+           mutating `! ` line then runs with one Face ID per line, and a heavy answer to an ask goes with one. Shown for act-cap device tokens. -->
       <div id="passkeySection" hidden>
         <div class="set-section">Passkey</div>
         <div class="set-list" id="passkeyList"></div>

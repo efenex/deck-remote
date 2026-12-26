@@ -39,16 +39,69 @@
   // span that is exactly a document path becomes a link), then **bold** and doc
   // paths in the text between code spans.
   function inline(line) {
-    return line.split(/(`[^`]*`|\*\*[^*]+\*\*)/g).map((part) => {
+    return line.split(/(`[^`]*`|\*\*[^*]+\*\*)/g).map((part, i, all) => {
       if (part.startsWith('`') && part.endsWith('`') && part.length > 1) {
         const raw = part.slice(1, -1);
         const m = DOC_WHOLE.exec(raw);
         const code = '<code>' + esc(raw) + '</code>';
         return m && docOK(m[1]) ? docLink(m[1], m[2], code) : code;
       }
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return '<b>' + inline(part.slice(2, -2)) + '</b>';
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4 && !(i && all[i - 1].endsWith('/'))) return '<b>' + inline(part.slice(2, -2)) + '</b>';
       return linkDocs(esc(part));
     }).join('');
+  }
+
+  // --- the same two marks for the plain text of a tower ask, as data: the caller makes text nodes ---
+  // The rules are the terminal's (tower_tui.py inline_marks, bold_per_block): unpaired marks, and stars
+  // in code or in a path (a/**/b), stay as they are.
+  const HELD = '\uF8FF'; // stands for a code span while bold is looked for
+  const CODE_SPAN = /`([^`\n]+)`/g;
+  const boldSpan = () => /(^|[^\p{L}\p{N}_/*])\*\*(?=[^\s*])(.*?[^\s*])\*\*(?![\p{L}\p{N}_/*])/gu;
+  const BOLD_OPEN = /(?:^|[^\p{L}\p{N}_/*])\*\*(?=[^\s*])/u;
+  const BOLD_CLOSE = /[^\s*]\*\*(?![\p{L}\p{N}_/*])/u;
+
+  // marks(text) -> [{t, b, c}]: runs of text, b = bold, c = code
+  function marks(text) {
+    const codes = [], out = [];
+    const held = String(text == null ? '' : text).split(HELD).join('').replace(CODE_SPAN, (_, c) => { codes.push(c); return HELD; });
+    let n = 0;
+    const push = (t, b) => t.split(HELD).forEach((bit, i) => {
+      if (i) out.push({ t: codes[n++], b, c: true });
+      if (bit) out.push({ t: bit, b, c: false });
+    });
+    let pos = 0;
+    held.replace(boldSpan(), (m, pre, inner, at) => {
+      push(held.slice(pos, at + pre.length), false);
+      push(inner, true);
+      pos = at + m.length;
+      return m;
+    });
+    push(held.slice(pos), false);
+    return out;
+  }
+  const unmarked = (text) => marks(text).map((r) => r.t).join('');
+
+  // An ask is cut into sentences and lines before it is drawn, also inside **One. Two.**: close the bold
+  // in the first piece and open it again in the next ones. pieces = [{k, t}]; cmd, line, pages and gap
+  // are left alone. lead(t) -> how many characters of an item are its number.
+  function boldPerPiece(pieces, lead) {
+    const prose = (b) => !['cmd', 'line', 'pages', 'gap'].includes(b.k);
+    const bare = pieces.map((b) => (prose(b) ? String(b.t).replace(CODE_SPAN, '').replace(boldSpan(), '$1') : null));
+    const out = pieces.map((b) => Object.assign({}, b));
+    bare.forEach((t, i) => {
+      if (!t || !BOLD_OPEN.test(t)) return;
+      for (let j = i + 1; j < Math.min(i + 6, bare.length); j++) {
+        if (bare[j] == null || (BOLD_OPEN.test(bare[j]) && !BOLD_CLOSE.test(bare[j]))) return;
+        if (!BOLD_CLOSE.test(bare[j])) continue;
+        out[i].t += '**';
+        for (let n = i + 1; n <= j; n++) {
+          const at = out[n].k === 'item' && lead ? lead(out[n].t) : 0;
+          out[n].t = out[n].t.slice(0, at) + '**' + out[n].t.slice(at) + (n < j ? '**' : '');
+        }
+        return;
+      }
+    });
+    return out;
   }
 
   function codeBlock(raw) {
@@ -154,7 +207,7 @@
     return parts.map((part, i) => (i % 2 === 1 ? codeBlock(part) : prose(part, opts))).join('');
   }
 
-  const api = { render, esc, DOC_PATH, DOC_WHOLE, docOK };
+  const api = { render, esc, marks, unmarked, boldPerPiece, DOC_PATH, DOC_WHOLE, docOK };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckMarkdown = api;
 })(typeof window !== 'undefined' ? window : globalThis);

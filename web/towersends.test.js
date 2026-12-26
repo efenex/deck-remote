@@ -32,6 +32,20 @@ test('no answer: it may have been sent, and the repeat carries the same id', () 
   assert.notEqual(s.begin('a', 'no'), c, 'another text is another answer');
 });
 
+test('no connection: it says so, and one tap sends the same answer; not after a real no', () => {
+  const s = make(storage());
+  const c = s.begin('a', 'yes');
+  s.again('a', c);
+  assert.equal(s.view('a').text, 'No connection, sending again: “yes”');
+  assert.equal(s.busy('a', 'yes'), true);
+  s.refused('a', c, false, 'Load failed');
+  assert.match(s.view('a').text, /^Not confirmed: Load failed\..*never sent twice/);
+  assert.equal(s.view('a').resend, 'yes');
+  assert.equal(s.begin('a', 'yes'), c);
+  s.refused('a', c, true, 'needs Face ID');
+  assert.equal(s.view('a').resend, '');
+});
+
 test('after a reload the phone still knows its own answer and clears the draft on delivery only', () => {
   const st = storage();
   const c = make(st).begin('a', 'yes'); // the app dies before any response

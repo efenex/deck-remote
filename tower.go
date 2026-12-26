@@ -265,6 +265,10 @@ type towerReplyReq struct {
 	HoldOK string `json:"hold_ok,omitempty"`
 	// Set by a card only: the fingerprint of the card it was drawn from (tower_card.go).
 	CardRev string `json:"card_rev,omitempty"`
+	// A heavy answer: the WebAuthn assertion for exactly this answer (tower_heavy.go), and, when the
+	// operator chose to answer again, the N of the send he saw (tower_choices.go).
+	Assertion json.RawMessage `json:"assertion,omitempty"`
+	After     *int            `json:"after,omitempty"`
 	// Made by the page for one typed answer, so that a repeat after a lost response is recognised.
 	ClientID string `json:"client_id,omitempty"`
 }
@@ -289,6 +293,10 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "reply too long")
 		return
 	}
+	// A repeat after a lost response can arrive while the first is still here: one at a time, so that
+	// it finds what the first one left.
+	s.replyMu.Lock()
+	defer s.replyMu.Unlock()
 	rev := req.ChoiceRev
 	ask, ok := s.tower.ask(req.Ask)
 	if !ok {
@@ -303,25 +311,52 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "card_answer", "error": "a card sends only the answers it offers: nothing was sent"})
 		return
 	}
+	device, _ := s.towerActionOK(r)
+	var rec choiceSend
+	var undo func()
+	var faceID passkeyReceipt
 	if rev != "" {
 		if !choiceOffered(ask, rev, req.Text) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
 			return
 		}
 		if req.CardRev != "" {
-			if code, body := s.cardRefusal(ask, req); code != 0 {
+			if code, body := s.cardRefusal(ask, req.CardRev); code != 0 {
 				writeJSON(w, code, body)
 				return
 			}
 		}
-		// before the reservation: an unconfirmed tap leaves the buttons as they were
+		heavy := !choiceLight(ask, req.Text)
+		if !heavy {
+			req.After = nil
+		}
+		// before Face ID is looked at: the repeat of an answer that did arrive is told so
+		if prior, taken := s.choiceTaken(req.Ask, rev, req.After); taken {
+			writeAlreadySent(w, prior)
+			return
+		}
+		if heavy && (len(req.Assertion) == 0 || string(req.Assertion) == "null") {
+			s.refuseHeavy(w, r, req, device, http.StatusForbidden, "needs_face_id", "this answer needs Face ID: nothing was sent. Tap it again in the app; if no Face ID comes up, reload the app first (Settings, Resync)")
+			return
+		}
+		// before the reservation: an unconfirmed tap leaves the buttons as they were; and before the
+		// assertion is spent, so that the confirmed repeat carries the same one
 		if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
 			extra["error"] = why
 			writeJSON(w, code, extra)
 			return
 		}
-		if prior, free := s.reserveChoice(req.Ask, rev, req.Text); !free {
-			writeJSON(w, http.StatusConflict, map[string]any{"code": "already_sent", "error": "already answered: " + prior.Reply, "choice": prior})
+		if heavy {
+			var code int
+			var why string
+			if faceID, code, why = s.verifyAnswerAssertion(r, req); why != "" {
+				s.refuseHeavy(w, r, req, device, code, "face_id_refused", "Face ID was not accepted ("+why+"): nothing was sent. Tap the answer again")
+				return
+			}
+		}
+		var free bool
+		if rec, undo, free = s.reserveChoice(req.Ask, rev, req.Text, req.After); !free {
+			writeAlreadySent(w, rec)
 			return
 		}
 	}
@@ -334,21 +369,26 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "repeat": true, "requestId": prior.ID, "ask": req.Ask, "state": prior.State, "error": prior.Error})
 			return
 		}
+		// after the repeat above: that one sends nothing, and "nothing was sent" would be untrue there
+		if reply := heavyTyped(ask, req.Text); reply != "" {
+			s.refuseHeavy(w, r, req, device, http.StatusForbidden, "needs_face_id", "“"+reply+"” needs Face ID, so it goes by its button only: nothing was sent. Tap the button under the question (“Answer again” brings it back after an earlier answer). No such button: reload the app")
+			return
+		}
 	}
 	if s.towerDup(req.Ask, req.Text) {
-		if rev != "" {
-			s.releaseChoice(req.Ask, rev)
+		if undo != nil {
+			undo()
 		}
 		httpError(w, http.StatusConflict, "same reply sent seconds ago")
 		return
 	}
-	device, _ := s.towerActionOK(r)
 	askText, _ := ask["text"].(string)
 	drawnFrom := ""
 	if rev != "" {
 		// the tap can wait minutes for a busy tower: tower compares this with the ask as it is then
 		drawnFrom = "; ask revision " + rev
 	}
+	drawnFrom += heavyNote(ask, rev, faceID, rec)
 	msg := "[deck-remote reply] ask " + req.Ask + " (" + oneLineGo(askText, 80) + "): " + req.Text + "\n" +
 		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
@@ -368,6 +408,9 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CardRev != "" {
 		logged["card_rev"] = req.CardRev
+	}
+	if faceID.Method != "" { // tower finds here that this heavy answer was confirmed
+		logged["heavy"], logged["auth"] = true, faceID
 	}
 	s.towerLog(logged)
 	queued := s.queue.submit("tower:"+target, func() {
@@ -389,8 +432,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		}
 		ev["state"] = state
 		if rev != "" {
-			s.settleChoice(req.Ask, rev, req.Text, state, msg)
-			ev["choice"] = choiceSend{Rev: rev, Reply: req.Text, State: state, Error: msg}
+			ev["choice"] = s.settleChoice(req.Ask, rec, state, msg)
 		} else {
 			s.updateTyped(reqID, func(t *typedReply) bool { t.State, t.Error = state, msg; return true })
 		}
@@ -406,8 +448,8 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	})
 	if !queued {
 		s.towerUndup(req.Ask, req.Text) // nothing was sent: a retry must not read as a double tap
-		if rev != "" {
-			s.releaseChoice(req.Ask, rev)
+		if undo != nil {
+			undo()
 		} else {
 			s.updateTyped(reqID, func(*typedReply) bool { return false })
 		}

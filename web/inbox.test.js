@@ -459,6 +459,7 @@ test('Tower reply draft: typed text survives a refresh (same ask), shows as "Ask
     if (u.startsWith('/api/rc/tower')) return { enabled: true, mtime: 'x', typed_sends: sends, overview: { generated_at: new Date().toISOString(), counts: { waiting: asks.length } } };
     return undefined;
   });
+  env.ctx.DeckChoices = env.ctx.window.DeckChoices = require('./choices.js');
   vm.createContext(env.ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx, { filename: 'app.js' });
   const wait = () => new Promise((r) => setTimeout(r, 100));

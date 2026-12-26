@@ -20,9 +20,7 @@ import (
 // the card again and sends nothing when the two differ. Tower's own `choices_rev` stays required:
 // it does not cover the title or the pages.
 //
-// Which answers a card may send is the operator's open choice (Face ID on heavy answers). Until it
-// is made, a card sends only an answer that tower marked `"heavy": false`. One marked heavy, and one
-// without a mark, is refused here, whatever the page shows. The Tower list is not changed by this.
+// A heavy answer needs Face ID on top, on a card as in the list: tower_heavy.go.
 
 const (
 	cardFormat   = "tower-card/v1"
@@ -152,30 +150,14 @@ func (s *server) buildCard(ask map[string]any) (*towerCard, error) {
 	return c, nil
 }
 
-// choiceLight: tower marked this answer as one that deletes nothing, spends nothing, gives no right
-// and can be undone. Only an explicit false counts.
-func choiceLight(ask map[string]any, reply string) bool {
-	list, _ := ask["choices"].([]any)
-	for _, it := range list {
-		if m, _ := it.(map[string]any); m != nil && m["reply"] == reply {
-			heavy, marked := m["heavy"].(bool)
-			return marked && !heavy
-		}
-	}
-	return false
-}
-
 // cardRefusal is what a tap on a card must pass on top of a tap in the list: the caller has checked
 // that the ask still is the revision tapped and offers this answer. code 0: go on.
-func (s *server) cardRefusal(ask map[string]any, req towerReplyReq) (int, map[string]any) {
-	if !choiceLight(ask, req.Text) {
-		return http.StatusConflict, map[string]any{"code": "waits_for_choice", "error": "this answer waits for your choice about Face ID: nothing was sent"}
-	}
+func (s *server) cardRefusal(ask map[string]any, cardRev string) (int, map[string]any) {
 	c, err := s.buildCard(ask)
 	if err != nil {
 		return http.StatusServiceUnavailable, map[string]any{"code": "card_unchecked", "error": "the card could not be checked: nothing was sent"}
 	}
-	if c.Rev != req.CardRev {
+	if c.Rev != cardRev {
 		return http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask or a page it links to changed since the card was drawn: nothing was sent"}
 	}
 	return 0, nil

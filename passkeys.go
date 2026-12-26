@@ -20,6 +20,8 @@ package main
 //   POST /api/rc/tower/run/challenge       authAct + run:mut|run:prog (the line's class) + {ask, item, sha256[, cred]} → request
 //        options; the 60 s single-use challenge is bound to (ask, item, sha, class, signature
 //        fingerprint, device-token id, allowed credential ids)
+//   POST /api/rc/tower/reply/challenge     authAct + {ask, text, choice_rev[, card_rev, after, cred]} → the same options for
+//        one heavy answer to an ask; no run capability needed (tower_heavy.go)
 //   verifyRunAssertion                     the run handler (tower_run.go) calls it: spends the challenge, checks
 //        origin, rpIdHash, UV, signature, sign count (clone semantics), that the credential belongs
 //        to the presenting device token, and that the line's signature did not change since.
@@ -99,7 +101,7 @@ type pendingReg struct {
 // for this device token and the credentials allowed when issued.
 type runChallenge struct {
 	id      string // challenge id8 (sha256 of the challenge), for logs and the journal's auth field
-	kind    string // "" = one `! ` line (run/challenge); "runner" = a runner-mode elevation (tower_runner.go)
+	kind    string // "" = one `! ` line (run/challenge); "runner" = a runner-mode elevation (tower_runner.go); "answer" = one heavy answer (tower_heavy.go)
 	ask     string
 	item    int
 	sha     string
@@ -113,12 +115,17 @@ type runChallenge struct {
 	// runner mode only: the revision and the runner file's sha256 the sheet showed
 	rev       string
 	runnerSHA string
+	// a heavy answer only: exactly this answer, to this revision (rev), on this card
+	answer answerBinding
 }
 
 // needCaps are the caps the presenting token must still hold when the assertion arrives.
 func (c runChallenge) needCaps() []string {
-	if c.kind == "runner" {
+	switch c.kind {
+	case "runner":
 		return runnerCaps
+	case "answer":
+		return []string{"act"}
 	}
 	return []string{passkeyClasses[c.class]}
 }

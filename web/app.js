@@ -15,7 +15,7 @@
  *   GET  /api/rc/reply?id    -> {claude_session_id,content,role,timestamp}
  *   GET  /api/rc/attention?id -> {pending,kind,id,text?,questions?,actions?}
  *   POST /api/rc/attention/respond {sessionId,attentionId,action,answers}
- *   POST /api/rc/tower/reply {ask,text[,choice_rev]} (choice_rev: a tap on one of the ask's choices, choices.js)
+ *   POST /api/rc/tower/reply {ask,text[,choice_rev,assertion]} (choice_rev: a tap on one of the ask's choices, choices.js)
  *   POST /api/rc/ask         {sessionId,text,delivery} -> 202 {requestId,sessionId,status}
  *   POST /api/rc/slash       {sessionId,text} -> same
  *   POST /api/rc/interrupt   {sessionId} -> {sessionId,stopped,state}
@@ -645,21 +645,38 @@
     } catch (e) { toast('Copy failed', e.message || String(e)); }
   }
 
-  async function towerReply(askId, ta, btn) {
-    const text = (ta.value || '').trim();
-    if (!text) { ta.focus(); return; }
-    tower.replyInFlight = true; // no rebuild between the confirm and the answer: ta / btn stay live
+  // Called when the connection is back: a waiting repeat of an answer goes out at once (choices.js persist).
+  const connectionBack = new Set();
+  function connectionIsBack() { [...connectionBack].forEach((go) => go()); }
+  window.addEventListener('online', connectionIsBack);
+
+  // The question as this phone shows it, to see whether it changed. No text answer carries a revision.
+  function askSeen(overview, askId) {
+    const o = overview || {}, w = (o.waiting || []).concat(o.waiting_folded || []).find((x) => x.id === askId);
+    return w ? JSON.stringify([w.text, w.detail, w.items, w.choices_rev, w.hold]) : '';
+  }
+
+  async function towerReply(askId, text, confirmed) {
+    tower.replyInFlight = true; // no rebuild between the confirm and the answer: the box stays live
     try {
-      if (!confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
-      const client = tower.sends.begin(askId, text);
+      if (!confirmed && !confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
+      const client = tower.sends.begin(askId, text), seen = askSeen(tower.data, askId);
       paintTyped();
       try {
-        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client });
+        const r = await window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client }, false, ms), {
+          back: connectionBack,
+          onLost: () => { tower.sends.again(askId, client); paintTyped(); },
+          onAgain: async () => { // the server does not check the question of a typed answer: look first
+            const now = await api('GET', '/api/rc/tower', undefined, false, 8000);
+            if (now && now.overview && askSeen(now.overview, askId) === seen) return;
+            throw Object.assign(new Error('the ask changed meanwhile, so it was not sent again'), { local: true, unsure: true });
+          },
+        });
         tower.sends.accepted(askId, client, r); // the draft stays until tower has it
       } catch (e) {
         const sure = !e.unsure;
         tower.sends.refused(askId, client, sure, e.message || String(e));
-        toast(sure ? 'Reply refused' : 'No answer', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
+        toast(sure ? 'Reply refused' : 'Not confirmed', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
       }
       paintTyped();
     } finally {
@@ -711,9 +728,22 @@
   }
   // postHeld: a POST that asks once more when the ask is on HOLD (choices.js).
   const postHeld = (path, body, question) => window.DeckChoices.held(api, (q) => window.confirm(q), path, body, question);
+  // One tapped answer, from the list, the Inbox or a card: Face ID first when it is heavy, then the
+  // request, again by itself while there is no connection. question: what HOLD asks; a card has none.
+  async function postAnswer(body, choice, question) {
+    const repeat = { back: connectionBack, onAgain: () => {}, onLost: () => { choiceStore.again(body.ask, body.choice_rev, body.text); paintChoices(); } };
+    const send = Object.assign({}, body, choiceStore.extra(body.ask));
+    if (choice.heavy) {
+      try {
+        send.assertion = await passkeyAssert(() => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply/challenge', send, false, ms), repeat));
+      } catch (e) { e.unsure = false; throw e; } // nothing was sent yet
+    }
+    const post = (path, b) => window.DeckChoices.persist((ms) => api('POST', path, b, false, ms), repeat);
+    return question ? window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question) : post('/api/rc/tower/reply', send);
+  }
   async function sendChoice(askId, rev, choice) {
     try {
-      await postHeld('/api/rc/tower/reply', { ask: askId, text: choice.reply, choice_rev: rev }, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
+      await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
       choiceStore.accepted(askId, rev, choice.reply);
       paintChoices();
     } catch (e) {
@@ -721,7 +751,7 @@
       choiceStore.refused(askId, rev, choice.reply, e);
       paintChoices();
       const code = e.data && e.data.code;
-      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : 'Reply refused', e.message || String(e));
+      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : e.status ? 'Reply refused' : 'Not sent', e.message || String(e));
       if (code === 'ask_closed' || code === 'ask_changed') {
         if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
       }
@@ -738,7 +768,7 @@
     const rb = el('button', '', 'Reply');
     // a tap on Reply must not blur the box first (the blur would let a pending refresh rebuild it)
     rb.addEventListener('mousedown', (e) => e.preventDefault());
-    rb.addEventListener('click', () => towerReply(askId, ta, rb));
+    rb.addEventListener('click', () => { const text = (ta.value || '').trim(); if (text) towerReply(askId, text); else ta.focus(); });
     rr.append(ta, rb);
     const wrap = el('div', 'treplywrap');
     const line = el('div', 'tchoice-status');
@@ -749,15 +779,18 @@
       tower.drafts.set(askId, ta.value);
       wrap.paint();
     });
+    // one tap: this very text was confirmed before it got lost on the way
+    const again = towerBtn('Send again', 'tprimary', () => { const v = tower.sends.view(askId); if (v && v.resend) towerReply(askId, v.resend, true); });
     wrap.paint = () => {
       const v = tower.sends.view(askId), text = (ta.value || '').trim();
       line.hidden = !v;
       line.textContent = v ? v.text : '';
       line.className = 'tchoice-status' + (v ? ' ' + v.kind : '');
+      again.hidden = !(v && v.resend);
       back.hidden = !(v && v.restore && !text);
       rb.disabled = tower.sends.busy(askId, text);
     };
-    wrap.append(rr, line, back);
+    wrap.append(rr, line, again, back);
     wrap.paint();
     return wrap;
   }
@@ -1001,7 +1034,7 @@
       const body = { ask: askId, item: rb.index, sha256: sha };
       let res;
       try {
-        if (m.passkey) body.assertion = await passkeyAssert(askId, rb.index, sha);
+        if (m.passkey) body.assertion = await passkeyAssert(() => api('POST', '/api/rc/tower/run/challenge', { ask: askId, item: rb.index, sha256: sha }));
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
       } catch (e) {
         if (e.unsure) { unsure = e.message || String(e); await recheck(); return; }
@@ -1204,13 +1237,19 @@
     });
   }
 
-  // One passkey assertion for one line: the server binds the challenge to (ask, item, sha,
-  // signature, this device token, its credential); Face ID happens in credentials.get.
-  async function passkeyAssert(askId, item, sha) {
-    if (!(window.PublicKeyCredential && navigator.credentials)) throw new Error('no passkeys here (needs the https tailnet URL)');
-    const ch = await api('POST', '/api/rc/tower/run/challenge', { ask: askId, item, sha256: sha });
-    const cred = await navigator.credentials.get({ publicKey: DeckRunBang.requestOptions(ch.options) });
-    if (!cred) throw new Error('Face ID cancelled');
+  // One passkey assertion for one line or one heavy answer. challenge() asks the server for it, which
+  // binds it to exactly that (line: ask, item, sha, signature; answer: ask, revision, text, card) and to
+  // this device token; Face ID happens in credentials.get. A failure in here happened before anything
+  // was sent (.local).
+  async function passkeyAssert(challenge) {
+    const local = (text) => Object.assign(new Error(text), { local: true });
+    if (!(window.PublicKeyCredential && navigator.credentials)) throw local('no passkeys here (needs the https tailnet URL)');
+    const ch = await challenge();
+    let cred;
+    try { cred = await navigator.credentials.get({ publicKey: DeckRunBang.requestOptions(ch.options) }); } catch (e) {
+      throw local(e && e.name === 'NotAllowedError' ? 'Face ID was cancelled, or this phone does not have the passkey any more' : 'Face ID failed: ' + ((e && e.message) || e));
+    }
+    if (!cred) throw local('Face ID was cancelled');
     return DeckRunBang.credentialJSON(cred);
   }
 
@@ -1274,7 +1313,7 @@
 
   // One ask at a time (thumbcard.js), or the list. A phone that may not answer has only the list.
   const thumb = window.DeckThumb && choiceStore && $('#towerThumb') ? window.DeckThumb.mount({
-    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices,
+    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer,
     openPage: (p) => openDoc(p.path, 0, '', p.sha256),
     copy: (text, btn) => towerCopy(text, btn),
     changed: paintChoiceBoxes,
@@ -1310,8 +1349,35 @@
   });
 
   const TOWER_URL = /https?:\/\/[^\s)\]>"']+/g;
-  // Plain text with http(s) URLs turned into links; everything else stays a text node.
-  function towerRich(parent, text, style) {
+  // The text of an ask: **bold** and `code` drawn (markdown.js marks), http(s) URLs and documents as
+  // links; everything else stays a text node. Command rows and Copy have the raw text.
+  function towerRich(parent, text) {
+    let into = null; // one <b> for a bold run with code in it
+    window.DeckMarkdown.marks(text).forEach((r) => {
+      if (r.b && !into) parent.append(into = el('b', ''));
+      if (!r.b) into = null;
+      const box = into || parent;
+      if (r.c) box.append(towerLinks(el('code', ''), r.t));
+      else towerLinks(box, r.t);
+    });
+    return parent;
+  }
+  // A whole detail with its line breaks, for the list before the model is there. Indented, fenced and
+  // `! ` lines are commands: to the letter.
+  function towerDetail(parent, text) {
+    const pieces = [];
+    let fence = false;
+    String(text || '').split('\n').forEach((raw) => {
+      if (/^\s*```/.test(raw)) { fence = !fence; return; }
+      pieces.push({ k: fence || /^(?: {4}|\t)(?!\s*[-*] )|^! /.test(raw) ? 'line' : 'p', t: raw });
+    });
+    window.DeckMarkdown.boldPerPiece(pieces).forEach((b, i) => {
+      if (i) parent.append(document.createTextNode('\n'));
+      if (b.k === 'line') towerLinks(parent, b.t); else towerRich(parent, b.t);
+    });
+    return parent;
+  }
+  function towerLinks(parent, text) {
     let pos = 0;
     String(text || '').replace(TOWER_URL, (u, i) => {
       let end = u.length;
@@ -1346,12 +1412,14 @@
   // split_detail blocks -> DOM: p / item / bullet lines, gaps, and one Copy row per `! ` command.
   function towerBlocks(blocks, askId, runnerAsk) {
     const box = el('div', 'tblocks');
-    (blocks || []).forEach((b) => {
+    const lead = (t) => (TOWER_LEAD.exec(t + ' ') || [''])[0].length;
+    window.DeckMarkdown.boldPerPiece(blocks || [], lead).forEach((b) => {
       if (b.k === 'gap') { box.append(el('div', 'tgap')); return; }
       // a runner ask (feed seq.source): no per-line Run, the steps go through Runner mode
       if (b.k === 'cmd') { box.append(towerCmdRow(b.t, runnerAsk && b.rb ? Object.assign({}, b.rb, { runner: true }) : b.rb, askId)); return; }
       const line = el('div', 'tpara tk-' + b.k);
       let t = b.t;
+      if (b.k === 'line') { box.append(towerLinks(line, t)); return; }
       if (b.k === 'bullet') line.append(towerStyle(el('span', 'tmark', '• '), 'accent'));
       else if (b.k === 'item') {
         const m = TOWER_LEAD.exec(t + ' ');
@@ -1450,10 +1518,10 @@
       head.classList.add('tfoldhead');
       const at = String((it.folded && it.folded.since) || '').slice(11, 16);
       const since = at ? ' (folded ' + at + 'Z)' : '';
-      const label = it.summary || it.text || it.head;
+      const label = DeckMarkdown.unmarked(it.summary || it.text || it.head);
       if (it.hold) {
         head.classList.add('tholdhead');
-        head.append(towerStyle(el('span', 'thold', '▸ ' + (it.reason || 'HOLD') + ' · ' + it.id + ' — ' + it.hold + ' · ' + label + since), 'st_hold'));
+        head.append(towerStyle(el('span', 'thold', '▸ ' + (it.reason || 'HOLD') + ' · ' + it.id + ' — ' + DeckMarkdown.unmarked(it.hold) + ' · ' + label + since), 'st_hold'));
       } else {
         head.append(towerStyle(el('span', 'tid', '▸ '), 'dim'));
         if (it.folded && it.folded.why === 'new') head.append(towerStyle(el('span', 'treason', 'NEW · '), 'st_urgent'));
@@ -1474,7 +1542,7 @@
       if (it.tag) head.append(towerStyle(el('b', '', it.tag), it.hold ? 'st_hold' : 'st_urgent'));
       head.append(el('span', 'tid', it.id), el('span', 'tmeta', ' ' + (it.meta || '')));
       card.append(head);
-      if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + it.hold), 'st_hold'));
+      if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + DeckMarkdown.unmarked(it.hold)), 'st_hold'));
       if ((it.waits || []).length) card.append(towerStyle(el('div', 'twaits', towerWaits(it.waits)), 'warn'));
       card.append(towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
       const choices = towerChoiceBox(it.id, it);
@@ -1758,8 +1826,8 @@
     const askCard = (w) => {
       const card = towerCard(w.urgent ? 'urgent' : '',
         '<span class="tid">' + esc(w.id) + '</span><span class="tmeta">' + (w.reason && w.reason !== 'urgent' ? esc(w.reason) + ' · ' : '') + (w.urgent ? 'URGENT · ' : '') + esc(w.goal || '-') + ' · open ' + esc(towerAgo(w.opened)) + (w.blocks && w.blocks.length ? ' · blocks ' + esc(w.blocks.join(', ')) : '') + '</span>');
-      if (w.hold) card.append(el('div', 'thold tholdline', 'HOLD: ' + w.hold + (w.hold_label ? ' (' + w.hold_label + ')' : '')));
-      const body = towerRich(el('div', 'tbody'), w.detail || w.text || '');
+      if (w.hold) card.append(el('div', 'thold tholdline', 'HOLD: ' + DeckMarkdown.unmarked(w.hold) + (w.hold_label ? ' (' + w.hold_label + ')' : '')));
+      const body = towerDetail(el('div', 'tbody'), w.detail || w.text || '');
       card.append(body);
       const bodyRow = el('div', 'tcmd');
       const cb = el('button', 'tcopy', 'Copy'); cb.addEventListener('click', () => towerCopy(w.detail || w.text || '', cb));
@@ -1784,7 +1852,7 @@
         const row = document.createElement('details');
         row.className = 'tfrow';
         const rs = document.createElement('summary');
-        rs.innerHTML = (w.reason && w.reason !== 'urgent' ? '<span class="treason' + (w.hold ? ' thold' : '') + '">' + esc(w.reason) + ' · </span>' : '') + '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(w.text || '', 90)) + '</span>';
+        rs.innerHTML = (w.reason && w.reason !== 'urgent' ? '<span class="treason' + (w.hold ? ' thold' : '') + '">' + esc(w.reason) + ' · </span>' : '') + '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(DeckMarkdown.unmarked(w.text || ''), 90)) + '</span>';
         row.append(rs, askCard(w));
         det.append(row);
       });
@@ -2044,7 +2112,7 @@
     const ask = inboxAsk(n);
     const box = ask && towerChoiceBox(ask.id, ask);
     // the question as it stands, when the notification's text is not it
-    if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(el('div', 'tchoice-ask', ask.text));
+    if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
     return box;
   }
   async function refreshTowerData() {
@@ -4338,7 +4406,7 @@
       connection.offline = false; connection.failures = 0; connection.attempt = 0;
       connection.lastContact = Date.now(); connection.error = ''; connection.nextRetry = 0;
       renderConnection();
-      if (recovering) resyncAll();
+      if (recovering) { connectionIsBack(); resyncAll(); }
     };
     es.onerror = () => failed('Event stream lost (network or host unavailable)');
     es.onmessage = (m) => {

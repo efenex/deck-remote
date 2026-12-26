@@ -106,11 +106,11 @@ func TestCardCarriesWhatIsShown(t *testing.T) {
 	}
 }
 
-func TestCardSendsOnlyALightAnswer(t *testing.T) {
+func TestCardSendsALightAnswerAlone(t *testing.T) {
 	e := newCardEnv(t)
 	rev := e.card(t)
 	for _, text := range []string{"card heavy", "card bare"} {
-		if code, out := e.do(answer(text, "r1", rev)); code != 409 || out["code"] != "waits_for_choice" {
+		if code, out := e.do(answer(text, "r1", rev)); code != 403 || out["code"] != "needs_face_id" {
 			t.Fatalf("%s: %d %v", text, code, out)
 		}
 	}
@@ -197,17 +197,15 @@ func TestChangedCardSendsNothing(t *testing.T) {
 	})
 }
 
-// The Tower list sends as it did: no card_rev, no new rule.
-func TestListAnswersAreUnchanged(t *testing.T) {
+// A light answer from the list, and text on an ask without buttons, go as they did.
+func TestListAnswersThatStay(t *testing.T) {
 	e := newCardEnv(t)
-	if code, out := e.do(answer("card heavy", "r1", "")); code != 202 {
-		t.Fatalf("a button in the list: %d %v", code, out)
+	for _, body := range []string{answer("card light", "r1", ""), `{"ask":"plain","text":"typed"}`} {
+		if code, out := e.do(body); code != 202 {
+			t.Fatalf("%s: %d %v", body, code, out)
+		}
+		e.result(t)
 	}
-	e.result(t)
-	if code, out := e.do(`{"ask":"plain","text":"typed"}`); code != 202 {
-		t.Fatalf("typed in the list: %d %v", code, out)
-	}
-	e.result(t)
 }
 
 func TestDocPaths(t *testing.T) {

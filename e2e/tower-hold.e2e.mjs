@@ -10,7 +10,7 @@ test('Tower shows reason and HOLD; a held button asks once more, a free one does
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   await page.addInitScript(() => localStorage.setItem('dr-tower-view', 'list')); // the list; one ask at a time has thumb.e2e.mjs
   withDefaults(page.context());
-  const choices = { choices: [{ reply: 'yes', label: 'Yes' }], choices_rev: 'r1' };
+  const choices = { choices: [{ reply: 'yes', label: 'Yes', heavy: false }], choices_rev: 'r1' };
   const ask = (id, more) => ({ kind: 'ask', id, key: 'ask:' + id, status: 'waiting', fold_ok: true, summary: 'Summary of ' + id,
     blocks: [{ k: 'p', t: 'Question ' + id }], ...more });
   // "plain" is what an older feed gives: none of the four fields

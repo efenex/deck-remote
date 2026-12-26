@@ -24,7 +24,7 @@ func madeAgo(feed string, age time.Duration) string {
 // holdFeed is a feed with ask1 (the stub runner's ask) on hold; why "" leaves it free.
 func holdFeed(why string) string {
 	ask := map[string]any{"id": "ask1", "text": "run it", "choices_rev": "r1",
-		"choices": []any{map[string]any{"reply": "yes", "label": "Yes"}}}
+		"choices": []any{map[string]any{"reply": "yes", "label": "Yes", "heavy": false}}}
 	if why != "" {
 		ask["hold"], ask["hold_label"] = why, "until 13:25"
 	}
