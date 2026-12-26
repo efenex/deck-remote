@@ -599,7 +599,7 @@
   function lacksText(key) {
     const x = foldItem(key);
     if (!x) return false;
-    return key.startsWith('section:') ? Number(x.count) > 0 && !(x.items || []).length : x.kind === 'ask' && !(x.blocks || []).length;
+    return key.startsWith('section:') ? parseInt(x.count, 10) > 0 && !(x.items || []).length : x.kind === 'ask' && !(x.blocks || []).length;
   }
   async function loadText(key) {
     if (texts.get(key) === 'loading') return;
@@ -2396,7 +2396,7 @@
       '<div class="pt-head"><span class="pt-ico">d</span> DECK-REMOTE · now</div>' +
       '<div class="pt-title">' + esc(title) + '</div>' +
       (body ? '<div class="pt-body">' + esc(body) + '</div>' : '');
-    if (onTap) t.addEventListener('click', () => { t.remove(); onTap(); });
+    if (onTap) { t.dataset.tap = ''; t.addEventListener('click', () => { t.remove(); onTap(); }); }
     document.body.appendChild(t);
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.remove(), 5000);

@@ -69,7 +69,7 @@ async function rig(t) {
   return s;
 }
 
-test('a slow server: a fold is drawn at once, a second tap counts too, a refused one is put back with the reason', { timeout: 120e3 }, async (t) => {
+test('a slow server: a fold is drawn at once, a second tap counts too', { timeout: 120e3 }, async (t) => {
   const s = await rig(t);
   s.slow = SLOW;
   await s.head('one').tap();
@@ -88,7 +88,10 @@ test('a slow server: a fold is drawn at once, a second tap counts too, a refused
   assert.equal(s.most, 3, 'they went one after the other');
   assert.equal(await s.card('one').locator('.tap-note:visible').count(), 0);
   assert.equal(await s.isOpen('one'), true);
+});
 
+test('a refused fold is put back with the reason, and can be tried again', { timeout: 60e3 }, async (t) => {
+  const s = await rig(t);
   s.slow = 600;
   s.refuse = (b) => b.id === 'four';
   await s.head('four').tap();
@@ -213,6 +216,10 @@ test('every kind of thing that can be tapped has a pressed look, and it goes aga
   await s.page.locator('.tab[data-tab="deck"]').tap();
   await at(s.page.locator('.card[data-id="s1"]'), 'a session');
   await at(s.page.locator('.group-head').first(), 'a group');
+  // no buttons, and not on this fixture's screens: an entry in the Inbox, the pill of runner mode, a notice with a target
+  await s.page.evaluate(() => ['notif', 'rmpill', 'toast'].forEach((c) => { const n = document.createElement('div'); n.className = c + ' made'; n.textContent = c; if (c === 'toast') n.dataset.tap = ''; document.body.append(n); }));
+  for (const c of ['notif', 'rmpill', 'toast']) await at(s.page.locator('.' + c + '.made'), c);
+  await s.page.evaluate(() => document.querySelectorAll('.made').forEach((n) => n.remove()));
   await s.page.locator('.tab[data-tab="settings"]').tap();
   await at(s.page.locator('.set-row.tappable').first(), 'a switch');
 });

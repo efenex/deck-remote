@@ -12,7 +12,7 @@
   const SEEN_MS = 120;  // a quick tap keeps its pressed look this long
 
   // Everything that can be tapped. Labels, heads and rows that are no button carry data-tap.
-  const TAP = 'button,summary,select,a[href],input[type=date],input[type=file],[data-tap],.card,.group-head,.slash-opt,.set-row.tappable,.toggle,.question-option,.tsechead,.tfoldhead,.grabber';
+  const TAP = 'button,summary,select,a[href],input[type=date],input[type=file],[data-tap],.card,.group-head,.slash-opt,.set-row.tappable,.toggle,.question-option,.tsechead,.tfoldhead,.grabber,.notif,.rmpill';
 
   // The pressed look, on the finger's way down. One listener for the whole app: what is drawn later has it too.
   function wirePress(doc, later) {
