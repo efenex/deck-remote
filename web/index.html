@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=79"></script>
+<script src="/theme.js?v=80"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -777,6 +777,28 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tchoice-status.sent{color:var(--green);font-weight:600}.tchoice-status.warn{color:var(--yellow)}.tchoice-status.err{color:var(--red)}
 .tchoice-status[hidden]{display:none}
 .treplywrap .tchoice-status{margin-top:6px}.treplywrap .tbtn[hidden]{display:none}
+/* one ask at a time (thumbcard.js): the text scrolls, the answers stay at the thumb */
+.tower-view{margin:0 16px 8px;flex:0 0 auto}
+.screen.thumbing{display:flex;flex-direction:column;overflow:hidden}.screen.thumbing .appbar{flex:0 0 auto;padding-bottom:6px}
+.thumb{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.thumb-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 16px 4px}.thumb-count{color:var(--muted);font-size:13.5px}.thumb-head .thumb-back{min-width:44px}.thumb-head .thumb-later{margin-left:auto}
+.thumb-main{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 18px 14px;font-size:16px;line-height:1.42;overflow-wrap:anywhere}
+.thumb-q{margin:4px 0 8px;font-size:20px;line-height:1.25;color:var(--title)}.thumb-main p{margin:0 0 9px}
+.thumb-advice{padding:8px 11px;border-radius:calc(10px*var(--round));background:var(--card);border-left:3px solid var(--accent)}
+.thumb-careful{padding:6px 11px;border-left:3px solid var(--yellow)}.thumb-nopage,.thumb-id{color:var(--muted);font-size:13.5px}.thumb-now.err{color:var(--red)}
+.tower .thumb-page{display:block;width:100%;min-height:44px;margin:0 0 9px;text-align:left;font-size:16px;border-color:var(--accent)}
+.thumb-more{margin-top:6px;border-top:1px solid var(--border)}.thumb-more>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--accent)}.thumb-more>summary::before{content:'\25B8';margin-right:8px}.thumb-more[open]>summary::before{content:'\25BE'}
+.thumb-more{font-size:15px}.thumb-main code{font-size:.92em;background:var(--code-bg);padding:1px 4px;border-radius:4px}
+.thumb-where{display:inline-block;font-size:12.5px;font-weight:600;color:var(--muted)}.thumb-where.laptop{color:var(--yellow)}
+.doclinkcard{color:var(--accent);text-decoration:underline}
+.thumb-strip{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)}.thumb-strip.sent{color:var(--green)}.thumb-strip.warn{color:var(--yellow)}.thumb-strip.err{color:var(--red)}.thumb-strip .tbtn{margin-left:auto}
+.thumb-foot{flex:0 0 auto;max-height:62%;overflow-y:auto;padding:10px 16px;border-top:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;gap:8px}
+.thumb-answers{display:grid;grid-template-columns:1fr 1fr;gap:8px}.thumb-answers .wide{grid-column:1/-1}
+.thumb-row{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:9px}.thumb-row .tchoice{text-align:center}
+.thumb-sends{font-size:17px;font-weight:600;overflow-wrap:anywhere}.thumb-for{font-size:14.5px;color:var(--muted);overflow-wrap:anywhere}
+.tower .thumb-list{align-self:center;border-color:transparent;color:var(--accent)}
+.thumb.dead .thumb-foot button,.thumb.dead .thumb-head button{opacity:.55}
+html[data-theme=light] .tower .thumb-where.laptop,html[data-theme=light] .thumb-strip.warn{color:#8a5a00}
 
 /* ===========================================================
    Appearance options (PREVIEW) — set by theme.js on <html>.
@@ -1050,6 +1072,8 @@ html[data-turns=block] .ts{margin-left:4px}
       </div>
       <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
     </div></div>
+    <div class="seg tower-view" id="towerView" role="group" aria-label="View" hidden><button class="seg-opt" data-v="one" type="button">One by one</button><button class="seg-opt" data-v="list" type="button">List</button></div>
+    <div class="thumb tower" id="towerThumb" hidden></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
 
@@ -1085,25 +1109,26 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=79"></script>
-<script src="/viewport.js?v=79"></script>
-<script src="/pulse.js?v=79"></script>
-<script src="/runbang.js?v=79"></script>
-<script src="/runner.js?v=79"></script>
-<script src="/armdiag.js?v=79"></script>
-<script src="/pair.js?v=79"></script>
-<script src="/thread.js?v=79"></script>
-<script src="/subagents.js?v=79"></script>
-<script src="/markdown.js?v=79"></script>
-<script src="/gestures.js?v=79"></script>
-<script src="/photos.js?v=79"></script>
-<script src="/sentfile.js?v=79"></script>
-<script src="/network.js?v=79"></script>
-<script src="/backlog.js?v=79"></script>
-<script src="/gatodo.js?v=79"></script>
-<script src="/recovery.js?v=79"></script>
-<script src="/choices.js?v=79"></script>
-<script src="/towerdraft.js?v=79"></script>
-<script src="/app.js?v=79"></script>
+<script src="/version.js?v=80"></script>
+<script src="/viewport.js?v=80"></script>
+<script src="/pulse.js?v=80"></script>
+<script src="/runbang.js?v=80"></script>
+<script src="/runner.js?v=80"></script>
+<script src="/armdiag.js?v=80"></script>
+<script src="/pair.js?v=80"></script>
+<script src="/thread.js?v=80"></script>
+<script src="/subagents.js?v=80"></script>
+<script src="/markdown.js?v=80"></script>
+<script src="/gestures.js?v=80"></script>
+<script src="/photos.js?v=80"></script>
+<script src="/sentfile.js?v=80"></script>
+<script src="/network.js?v=80"></script>
+<script src="/backlog.js?v=80"></script>
+<script src="/gatodo.js?v=80"></script>
+<script src="/recovery.js?v=80"></script>
+<script src="/choices.js?v=80"></script>
+<script src="/towerdraft.js?v=80"></script>
+<script src="/thumbcard.js?v=80"></script>
+<script src="/app.js?v=80"></script>
 </body>
 </html>

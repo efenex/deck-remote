@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -184,6 +186,7 @@ type docResult struct {
 	Size    int64  `json:"size"`
 	MTime   string `json:"mtime"`
 	Content string `json:"content"`
+	SHA256  string `json:"sha256"` // of the bytes read: a card opens only the page it was drawn with
 }
 
 // resolveDoc maps a requested path to a readable file. base is the directory
@@ -295,7 +298,8 @@ func readDoc(real string, root docRoot, cfg docCfg) (*docResult, *docError) {
 	if !utf8.Valid(b) {
 		return nil, docErr(415, "file is not valid UTF-8")
 	}
-	return &docResult{Path: canon, Size: int64(len(b)), MTime: fi.ModTime().UTC().Format(time.RFC3339), Content: string(b)}, nil
+	sum := sha256.Sum256(b)
+	return &docResult{Path: canon, Size: int64(len(b)), MTime: fi.ModTime().UTC().Format(time.RFC3339), Content: string(b), SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
 // docLog appends one JSON line per read attempt (path, device, login, outcome,

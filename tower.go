@@ -263,6 +263,8 @@ type towerReplyReq struct {
 	ChoiceRev string `json:"choice_rev,omitempty"`
 	// On a button for an ask on HOLD: the hold text the operator confirmed (tower_hold.go).
 	HoldOK string `json:"hold_ok,omitempty"`
+	// Set by a card only: the fingerprint of the card it was drawn from (tower_card.go).
+	CardRev string `json:"card_rev,omitempty"`
 	// Made by the page for one typed answer, so that a repeat after a lost response is recognised.
 	ClientID string `json:"client_id,omitempty"`
 }
@@ -297,10 +299,20 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "ask not open in the current overview")
 		return
 	}
+	if req.CardRev != "" && rev == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "card_answer", "error": "a card sends only the answers it offers: nothing was sent"})
+		return
+	}
 	if rev != "" {
 		if !choiceOffered(ask, rev, req.Text) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
 			return
+		}
+		if req.CardRev != "" {
+			if code, body := s.cardRefusal(ask, req); code != 0 {
+				writeJSON(w, code, body)
+				return
+			}
 		}
 		// before the reservation: an unconfirmed tap leaves the buttons as they were
 		if code, why, extra := s.holdRefusal(isAsk(req.Ask), req.HoldOK); code != 0 {
@@ -353,6 +365,9 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		if h := holdOf(ask); h.why == req.HoldOK {
 			logged["hold_confirmed"] = h.why
 		}
+	}
+	if req.CardRev != "" {
+		logged["card_rev"] = req.CardRev
 	}
 	s.towerLog(logged)
 	queued := s.queue.submit("tower:"+target, func() {

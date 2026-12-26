@@ -401,7 +401,8 @@
     if (hit) { hit.classList.add('hit'); hit.scrollIntoView({ block: 'center' }); }
   }
 
-  async function openDoc(path, line, session) {
+  // want: the checksum of the page a card was drawn with; another text is not shown for it.
+  async function openDoc(path, line, session, want) {
     const seq = ++docv.seq;
     let q = '/api/rc/doc?path=' + encodeURIComponent(path);
     if (session) q += '&session=' + encodeURIComponent(session);
@@ -411,6 +412,7 @@
       return;
     }
     if (seq !== docv.seq) return; // a newer tap won
+    if (want && d.sha256 !== want) { toast('This page changed', 'The card is drawn again.'); if (thumb) thumb.reload(); return; }
     if (!$('#docView').hidden) docv.stack.push($('#docBody').dataset.doc);
     $('#docBody').dataset.doc = d.path;
     showDoc(d, line);
@@ -562,7 +564,8 @@
     // is typing / mid-tap / sending; replyInFlight: a reply is being confirmed or posted.
     backlogDeferDate: '', drafts: window.DeckDrafts.createStore((() => { try { return localStorage; } catch (_) { return null; } })()),
     sends: window.DeckDrafts.createSends((() => { try { return localStorage; } catch (_) { return null; } })()),
-    renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0 };
+    renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0,
+    view: (() => { try { return localStorage.getItem('dr-tower-view') === 'list' ? 'list' : 'one'; } catch (_) { return 'one'; } })() }; // one ask at a time, or the list
 
   async function initTower() {
     // The overview (counts for the badge) and whoami load concurrently; the badge
@@ -686,7 +689,7 @@
     choiceStore.sync(r.choice_sends);
     paintChoices();
   }
-  function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
+  function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); if (thumb) thumb.refresh(); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
     const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
@@ -885,7 +888,7 @@
     back.append(sh);
     const close = () => { back.remove(); if (sh._abort) sh._abort.abort(); };
     back.addEventListener('click', (e) => { if (e.target === back) close(); });
-    const title = el('div', 'rbtitle', 'Run this line on blackbird?');
+    const title = el('div', 'rbtitle', 'Run this line?');
     sh.append(title);
     const line = el('pre', 'rbline');
     line.setAttribute('data-rb', 'line');
@@ -924,6 +927,9 @@
       v = (top.items || []).find((x) => x.index === rb.index) || null;
     } catch (e) { facts.textContent = 'check failed: ' + (e.message || e); return; }
     if (!v) { facts.textContent = 'This line is no longer in the open ask: refresh.'; return; }
+    // the server runs it on its own machine: only the server can say which one that is
+    const host = typeof top.host === 'string' && top.host ? top.host : 'the machine of this server (it did not say which)';
+    title.textContent = 'Run this line on ' + host + '?';
     const m = R.sheet(v, top);
     facts.innerHTML = '';
     m.facts.forEach(([k, val]) => {
@@ -948,7 +954,7 @@
     const capNeed = v.class === 'prog' ? 'run:prog' : 'run:mut';
     if (m.passkey && !(v.class === 'prog' ? tower.runProg : tower.runMut)) { note.textContent = 'This phone lacks the ' + capNeed + ' capability: copy the line.'; return; }
     if (!m.passkey && !tower.runRo) { note.textContent = 'This phone lacks the run:ro capability: copy the line.'; return; }
-    note.textContent = 'Runs as you on blackbird with your credentials.' + (m.passkey ? ' Face ID confirms this one line, once.' : ' One tap, one run.');
+    note.textContent = 'Runs as you on ' + host + ' with your credentials.' + (m.passkey ? ' Face ID confirms this one line, once.' : ' One tap, one run.');
     run.hidden = false;
     run.disabled = false;
     if (m.passkey) run.textContent = 'Run with Face ID';
@@ -1261,7 +1267,41 @@
     if (!tower.model) renderTowerLegacy();
     else { renderTowerModel(tower.model); renderTowerBadge(); }
     window.DeckDrafts.restore($('#towerList'), snap);
+    paintTowerView();
   }
+
+  // One ask at a time (thumbcard.js), or the list. A phone that may not answer has only the list.
+  const thumb = window.DeckThumb && choiceStore && $('#towerThumb') ? window.DeckThumb.mount({
+    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices,
+    openPage: (p) => openDoc(p.path, 0, '', p.sha256),
+    copy: (text, btn) => towerCopy(text, btn),
+    toList: (id) => {
+      tower.view = 'list'; // for now: the next visit opens as it was set
+      tower.localFold.set('section:waiting', false);
+      tower.localFold.set('ask:' + id, false);
+      renderTower(true);
+      const card = $$('#towerList .tcard').find((c) => { const t = $('.tid', c); return t && t.textContent === id; });
+      if (card) card.scrollIntoView({ block: 'start' });
+    },
+  }) : null;
+  function paintTowerView() {
+    const can = !!(thumb && tower.model && tower.act && choiceStore.supported);
+    const one = can && tower.view === 'one';
+    const bar = $('#towerView');
+    bar.hidden = !can;
+    $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === tower.view));
+    $('#screenTower').classList.toggle('thumbing', one);
+    $('#towerList').hidden = one;
+    $('#towerThumb').hidden = !one;
+    if (one) thumb.update(((tower.model.sections || []).find((s) => s.id === 'waiting') || { items: [] }).items.filter((it) => it.kind === 'ask'));
+  }
+  $('#towerView').addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.seg-opt');
+    if (!b) return;
+    tower.view = b.dataset.v === 'list' ? 'list' : 'one';
+    try { localStorage.setItem('dr-tower-view', tower.view); } catch (_) { /* this visit only */ }
+    paintTowerView();
+  });
 
   const TOWER_URL = /https?:\/\/[^\s)\]>"']+/g;
   // Plain text with http(s) URLs turned into links; everything else stays a text node.

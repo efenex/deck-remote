@@ -242,6 +242,7 @@ type server struct {
 	passkeys   *passkeyHub    // WebAuthn credentials, enrol code, run challenges (passkeys.go)
 	pairs      *pairHub       // phone pairing QR offers (pair.go)
 	tower      *towerStore    // optional tower overview (tower.go); nil = feature off
+	towerAsks  *towerStore    // state/asks.json: the title of an ask (tower_card.go)
 	towerMu    sync.Mutex
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
@@ -327,6 +328,7 @@ func newServer(cfg config, upstream *url.URL) *server {
 		passkeys:  newPasskeyHub(stateDir(home)),
 		pairs:     newPairHub(),
 		tower:     newTowerStore(cfg.towerOverview),
+		towerAsks: newTowerStore(towerAsksPath(cfg)),
 		sess:      newSessionsCache(),
 		lists:     newListCache(),
 		views:     newViewCache(),
@@ -387,6 +389,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/rc/version", s.auth(http.HandlerFunc(s.handleVersion)))
 	mux.Handle("POST /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagPost))) // arm self-diagnostic from the phone (armdiag.go)
 	mux.Handle("GET /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagGet)))
+	mux.Handle("GET /api/rc/tower/card", s.auth(s.authAct(http.HandlerFunc(s.handleTowerCard)))) // one ask as one card (tower_card.go)
 	mux.Handle("GET /api/rc/tower/model", s.auth(http.HandlerFunc(s.handleTowerModel)))
 	mux.Handle("POST /api/rc/tower/act", s.auth(s.authAct(http.HandlerFunc(s.handleTowerAct))))
 	mux.Handle("POST /api/rc/tower/reply", s.auth(s.authAct(http.HandlerFunc(s.handleTowerReply))))

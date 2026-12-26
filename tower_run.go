@@ -419,7 +419,7 @@ func (s *server) handleTowerRunVerify(w http.ResponseWriter, r *http.Request) {
 		_, m["passkey"] = passkeyClasses[it.Class]
 		items = append(items, m)
 	}
-	out := map[string]any{"ask": v.Ask, "status": v.Status, "ask_ts": v.AskTS, "sig_ts": v.SigTS, "items": items}
+	out := map[string]any{"host": sentHost(), "ask": v.Ask, "status": v.Status, "ask_ts": v.AskTS, "sig_ts": v.SigTS, "items": items}
 	if len(v.Seq) > 0 {
 		// The sequence block and what the arm sheet needs around it: the device id the payload
 		// names (the PWA recomputes the string from it) and whether this server can arm at all.

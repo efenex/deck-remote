@@ -1,0 +1,478 @@
+/* The Tower tab, one ask at a time: the question and tower's advice first, the rest folded, the
+ * answers at the thumb. Everything on a card comes from GET /api/rc/tower/card (tower_card.go);
+ * Send posts that card's fingerprint back, and the server sends nothing when anything on it changed.
+ *
+ * A card sends only an answer that tower marked `"heavy": false`. One marked heavy, or not marked at
+ * all, waits for the operator's choice about Face ID: it is shown, without a Send. The server refuses
+ * it too. The list under "List" works as it always has.
+ *
+ * All text from data goes in through textContent. Loaded before app.js; the same file is required by
+ * node --test (thumbcard.test.js).
+ */
+(function (root) {
+  'use strict';
+
+  const DEAD_MS = 600; // a new card, or a new Send, takes no tap: the last one may still be coming down
+
+  // ---- reading an ask ----
+
+  const oneLine = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  // "[your choice, no hurry] Reply …" -> "Reply …"
+  const untag = (s) => oneLine(s).replace(/^\[[^\]]{1,80}\]\s*/, '');
+  const plain = (s) => oneLine(s).replace(/\*\*/g, '');
+  const LEAD = /^(?:\(\d{1,2}\)|\([a-z]\)|\d{1,2}[.)])\s/;
+
+  // inline(text) -> [{k: text|bold|code, t}]. Code first (its content is literal); bold may hold code.
+  function inline(text) {
+    const out = [];
+    const push = (k, t) => { if (t) out.push({ k, t }); };
+    let bold = false;
+    String(text == null ? '' : text).split(/(`[^`\n]+`)/).forEach((part) => {
+      if (/^`[^`\n]+`$/.test(part)) { push(bold ? 'boldcode' : 'code', part.slice(1, -1)); return; }
+      const bits = part.split('**');
+      bits.forEach((bit, i) => {
+        if (i) bold = !bold;
+        push(bold ? 'bold' : 'text', bit);
+      });
+    });
+    return bold ? [{ k: 'text', t: String(text) }] : out; // an odd ** is no markup: show the text as it is
+  }
+
+  // Where a terminal line belongs, as far as the line itself says: 'laptop', 'here' (this server's
+  // machine) or 'terminal' (it does not say).
+  function where(line, host) {
+    const s = String(line);
+    if (/\/Users\//.test(s) || /(?:^|[\s|;&(])(?:pbcopy|pbpaste|yabai|open)(?:\s|$)/.test(s)) return 'laptop';
+    if (host && new RegExp('\\b(?:ssh|scp)\\b[^|;&]*[\\s\'"]' + host.replace(/[^\w-]/g, '') + '(?::|[\\s\'"]|$)').test(s)) return 'laptop'; // it comes here from elsewhere
+    return /(?:^|[\s'"=:(])\/home\//.test(s) ? 'here' : 'terminal';
+  }
+  // "ssh -t griffin less /a.md /b.md": a page to read, not a line to run.
+  const reader = (line) => /^(?:ssh\s+(?:-t\s+)?[\w.-]+\s+)?less\s+(\S+(?:\s+\S+)*)$/.exec(String(line).trim());
+
+  // body(detail, items, host) -> [{k: p|item|bullet|gap|line|pages, t, where}]: real lines kept, commands
+  // recognised by their indent, a fence or "! ", as tower's own screen does.
+  function body(detail, items, host) {
+    const out = [];
+    let fence = false;
+    // A line that does not say where it belongs: a signed one runs here (the Run button), another goes
+    // by the words above it ("On blackbird: …").
+    const LAPTOP = /\b(?:laptop|blackbird|on (?:your|the) mac)\b/i;
+    const says = () => { const words = out.filter((b) => b.k !== 'line' && b.k !== 'gap'); return [words[0], words[words.length - 1]].some((b) => b && LAPTOP.test(b.t)); };
+    const line = (t, signed) => {
+      const r = !signed && reader(t);
+      const at = where(t, host);
+      out.push(r ? { k: 'pages', t: r[1] } : { k: 'line', t, where: at !== 'terminal' ? at : signed ? 'here' : says() ? 'laptop' : at, signed: !!signed });
+    };
+    String(detail || '').split('\n').forEach((raw) => {
+      const s = raw.trim();
+      if (s.startsWith('```')) { fence = !fence; return; }
+      if (!s) { if (out.length && out[out.length - 1].k !== 'gap') out.push({ k: 'gap', t: '' }); return; }
+      const mark = /^[-*] /.test(s);
+      if (fence || (/^(?: {4}|\t)/.test(raw) && !mark) || raw.startsWith('! ')) line(s.replace(/^! /, ''));
+      else if (mark) out.push({ k: 'bullet', t: s.slice(2).trim() });
+      else out.push({ k: LEAD.test(s + ' ') ? 'item' : 'p', t: s });
+    });
+    (items || []).forEach((x) => { if (typeof x === 'string') { if (x.startsWith('! ')) line(x.slice(2).trim(), true); else out.push({ k: 'p', t: x }); } });
+    while (out.length && out[out.length - 1].k === 'gap') out.pop();
+    return out;
+  }
+
+  // The sentences of a paragraph. A full stop inside `code` or a number does not end one.
+  const sentences = (t) => (oneLine(t).match(/(?:`[^`]*`|[^.!?`]|[.!?](?!\s|\*\*|$))+(?:[.!?]+(?:\*\*)?|$)\s*/g) || []).map((x) => x.trim()).filter(Boolean);
+
+  const ADVICE = /\badvi[cs]e\b/i;
+  const WARNS = /\b(?:never|not|no|nor|neither|nobody|nothing|cannot|can't|don't|stop|until|only|before|undone|deletes?|but|without)\b/i;
+  // At most n characters, whole sentences when they fit; "…" says that there is more (in the whole text).
+  function cut(t, n) {
+    if (t.length <= n) return t;
+    let out = '';
+    for (const x of sentences(t)) { if ((out + ' ' + x).length > n) break; out += (out ? ' ' : '') + x; }
+    if (!out) { out = t.slice(0, n).replace(/\s+\S*$/, ''); if ((out.match(/\*\*/g) || []).length % 2) out += '**'; }
+    return out + ' …';
+  }
+
+  // read(card) -> what stands on the card before anything is unfolded.
+  //   question   the title, else the first line
+  //   now        the first bold line of the text when it is not the question again
+  //   advice     tower's advice: the marked answer, else the sentence that says so
+  //   silent     no word of advice anywhere in the ask
+  //   careful    bold warnings from the rest: a fold may not hide them
+  function read(card) {
+    const c = card || {};
+    const blocks = body(c.detail, c.items, c.host);
+    const texts = blocks.filter((b) => b.k === 'p' || b.k === 'item' || b.k === 'bullet').map((b) => b.t);
+    const first = texts[0] || '';
+    const question = cut(plain(c.title) || plain(untag(c.text)) || plain(first) || String(c.ask || ''), 160);
+    const now = plain(first) && plain(first) !== question ? cut(first, 260) : '';
+    const picked = (Array.isArray(c.choices) ? c.choices : []).find((x) => x && x.advice === true);
+    let advice = picked ? String(picked.label || picked.reply) : '';
+    if (!advice) {
+      const block = texts.slice(1).concat([untag(c.text)]).find((t) => ADVICE.test(t) && !/^checked:/i.test(t));
+      if (block) {
+        const t = oneLine(block.replace(LEAD, '')), said = sentences(t).find((x) => ADVICE.test(x)) || t;
+        const answer = /^`[^`]+`/.exec(t); // "`off`: … My advice when …": the sentence alone would lose the answer
+        advice = answer && !said.startsWith(answer[0]) ? answer[0] + ' … ' + said : said;
+      }
+    }
+    // '' must not read as "none" when the text says it somewhere: the first line, or behind each choice
+    const silent = !advice && !ADVICE.test(String(c.text || '') + '\n' + String(c.detail || ''));
+    const careful = [];
+    texts.slice(1).concat(now && now !== first ? [first] : []).forEach((t) => {
+      if (/^checked:/i.test(t)) return;
+      (t.match(/\*\*[^*]+\*\*/g) || []).forEach((m) => {
+        const w = m.slice(2, -2).trim();
+        if (w.split(' ').length < 3 || !WARNS.test(w)) return;
+        if (/:$/.test(w) && (t.trim().endsWith(m) || /^(?:later|way back|after)\b/i.test(w))) return; // a heading
+        // the whole sentence it stands in, when that is short: tower often bolds only its core
+        const whole = sentences(t).find((x) => x.includes(m) && x.length <= 180);
+        const line = whole ? whole.replace(LEAD, '') : m;
+        if (!careful.includes(line) && !now.includes(line)) careful.push(line);
+      });
+    });
+    return { question, now, advice, silent, careful, blocks, lines: blocks.filter((b) => b.k === 'line').length };
+  }
+
+  // answers(card) -> { state: none|hold|bad|ready, list: [{reply, label, advice, sends, why}] }.
+  // sends: this card may send it. ready says that there are answers to show, not that one sends.
+  function answers(card, readChoices) {
+    const c = card || {};
+    if (c.hold) return { state: 'hold', list: [] };
+    if (!Array.isArray(c.choices) || !c.choices.length) return { state: 'none', list: [] };
+    const data = readChoices(c); // choices.js: anything off, no buttons
+    if (!data) return { state: 'bad', list: [] };
+    return { state: 'ready', list: data.choices.map((x) => {
+      const raw = c.choices.find((y) => y && y.reply === x.reply);
+      const sends = raw.heavy === false;
+      return { reply: x.reply, label: x.label, advice: x.advice, sends, why: sends ? '' : raw.heavy === true ? 'heavy' : 'not marked' };
+    }) };
+  }
+
+  // ---- which ask is in front ----
+
+  // The order is tower's. "Later" and an answer move on; a refresh never does: the ask in front stays
+  // until the operator leaves it, also when it is closed or answered elsewhere.
+  function createDeck() {
+    let ids = [], cur = null;
+    const later = new Set(), sent = new Set(), trail = [];
+    const next = () => ids.find((id) => id !== cur && !later.has(id) && !sent.has(id)) || null;
+    const go = (id) => { if (cur && cur !== id) trail.push(cur); cur = id; return cur; };
+    return {
+      sync(list) {
+        ids = list.slice();
+        [...later].forEach((id) => { if (!ids.includes(id)) later.delete(id); });
+        if (!cur) cur = next();
+        return cur;
+      },
+      current: () => cur,
+      open: () => !!cur && ids.includes(cur),
+      later() { if (cur) later.add(cur); return go(next()); },
+      sent() { if (cur) { sent.add(cur); later.delete(cur); } return go(next()); },
+      skip() { return go(next()); },
+      // an answer that did not arrive comes back
+      show(id) { sent.delete(id); later.delete(id); return go(id); },
+      back() { let id = null; while (trail.length && !id) { const x = trail.pop(); if (ids.includes(x)) id = x; } if (id) { later.delete(id); cur = id; } return cur; },
+      canBack: () => trail.some((id) => ids.includes(id)),
+      again() { later.clear(); cur = null; cur = next(); return cur; },
+      left: () => ids.filter((id) => !later.has(id) && !sent.has(id)).length,
+      laterCount: () => later.size,
+    };
+  }
+
+  // ---- the screen ----
+
+  // mount(o): o = { doc, host, api, store, choices, openPage, copy, toList, toast, now }
+  //   host      the element it fills         store    choices.js createStore(): one record for list and card
+  //   openPage  (page) opens a page, only with the checksum on the card
+  //   toList    (ask) shows that ask in the list, where everything works as before
+  function mount(o) {
+    const doc = o.doc, store = o.store, now = o.now || Date.now;
+    const deck = createDeck();
+    const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    let card = null;      // the card in front, as the server gave it
+    let error = '';       // why there is none
+    let picked = null;    // the answer that waits for Send
+    let busy = false;     // a POST is under way
+    let stale = '';       // why this card may not send any more: 'changed' | 'closed'
+    let deadUntil = 0;
+    let open = false;     // the rest unfolded
+    let last = null;      // {id, title, rev, reply}: the answer before this card
+    let all = [];         // the open asks of the last overview
+    let shownRev = '';    // tower's revision of the ask in the last overview
+    let seq = 0;
+    let loading = '';     // the ask whose card is on its way
+    // A refresh must not swap a button under a finger that is already down.
+    let down = 0, pending = null;
+    const quiet = (fn) => { if (down && now() - down < 5000) pending = fn; else fn(); };
+    const up = () => { if (down) { down = 0; setTimeout(() => { const f = pending; pending = null; if (f) quiet(f); }, 300); } };
+    o.host.addEventListener('pointerdown', () => { down = now(); });
+    doc.addEventListener('pointerup', up, true);
+    doc.addEventListener('pointercancel', up, true);
+
+    const button = (cls, text, fn, tag) => {
+      const b = el('button', cls, text);
+      b.type = 'button';
+      if (tag) b.append(el('span', 'tchoice-tag', tag));
+      b.addEventListener('click', (e) => { e.stopPropagation(); if (now() >= deadUntil) fn(b); });
+      return b;
+    };
+    // Nothing on a fresh card or a fresh Send takes a tap for DEAD_MS, counted from when it is drawn.
+    function dead() {
+      deadUntil = now() + DEAD_MS;
+      o.host.classList.add('dead');
+      setTimeout(() => { if (now() >= deadUntil) o.host.classList.remove('dead'); }, DEAD_MS + 20);
+    }
+
+    async function load(id) {
+      const mine = ++seq;
+      card = null; error = ''; picked = null; stale = ''; open = false; busy = false; loading = id || '';
+      paint();
+      if (!id) return;
+      try {
+        const c = await o.api('GET', '/api/rc/tower/card?ask=' + encodeURIComponent(id));
+        if (mine !== seq) return;
+        loading = '';
+        if (!c || c.ask !== id || typeof c.card_rev !== 'string' || !c.card_rev) throw new Error('the server sent no card');
+        card = c;
+        shownRev = c.choices_rev || '';
+      } catch (e) {
+        if (mine !== seq) return;
+        loading = '';
+        if (e && e.data && e.data.code === 'ask_closed') stale = 'closed';
+        error = (e && e.message) || String(e);
+      }
+      paint();
+      dead();
+    }
+
+    async function send() {
+      const c = card, a = picked;
+      if (!c || !a || busy || stale || !a.sends) return;
+      if (store.tap(c.ask, c.choices_rev, { reply: a.reply }, now()) !== 'send') { picked = null; paint(); return; }
+      busy = true;
+      paint();
+      let failed = null;
+      try {
+        await o.api('POST', '/api/rc/tower/reply', { ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev });
+        store.accepted(c.ask, c.choices_rev, a.reply);
+      } catch (e) { failed = e; store.refused(c.ask, c.choices_rev, a.reply, e); }
+      if (card !== c) return; // the operator went to the list and back
+      busy = false;
+      picked = null;
+      if (!failed) {
+        last = { id: c.ask, title: read(c).question, rev: c.choices_rev, reply: a.reply };
+        load(deck.sent());
+        return;
+      }
+      const code = failed.data && failed.data.code;
+      if (code === 'ask_changed') stale = 'changed';
+      else if (code === 'ask_closed') stale = 'closed';
+      paint();
+      dead();
+    }
+
+    // text with bold, code and links. Only pages that are on the card become links: those are in its fingerprint.
+    function rich(parent, text) {
+      const pages = new Map((card.pages || []).filter((p) => p.sha256).map((p) => [p.path, p]));
+      inline(text).forEach((run) => {
+        const box = run.k === 'text' ? parent : el(run.k.startsWith('bold') ? 'b' : 'code', '');
+        const inner = run.k === 'boldcode' ? el('code', '') : box;
+        String(run.t).split(/(https?:\/\/[^\s)\]>"']*[^\s)\]>"'.,;:]|[\w./~+-]+\.(?:md|markdown|txt)\b)/i).forEach((bit, i) => {
+          if (!bit) return;
+          if (i % 2 && /^https?:/i.test(bit)) {
+            const a = el('a', 'tlink', bit);
+            a.href = bit; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            inner.append(a);
+          } else if (i % 2 && pages.has(bit)) {
+            const a = el('a', 'doclinkcard', bit);
+            a.href = '#';
+            a.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (now() >= deadUntil) o.openPage(pages.get(bit)); });
+            inner.append(a);
+          } else inner.append(doc.createTextNode(bit));
+        });
+        if (inner !== box) box.append(inner);
+        if (box !== parent) parent.append(box);
+      });
+      return parent;
+    }
+
+    function lineRow(b) {
+      const wrap = el('div', 'thumb-line');
+      wrap.append(el('div', 'thumb-where ' + b.where, b.where === 'laptop' ? 'laptop' : b.where === 'here' ? 'terminal on ' + (card.host || 'the server') : 'terminal'));
+      const row = el('div', 'tcmd');
+      const pre = el('pre', '');
+      const V = root.DeckRunBang;
+      if (V) V.visibleParts(b.t).forEach((p) => pre.append(p.esc ? el('span', 'rbesc', p.s) : doc.createTextNode(p.s)));
+      else pre.textContent = b.t;
+      row.append(pre, button('tcopy', 'Copy', (btn) => o.copy(b.t, btn)));
+      wrap.append(row);
+      return wrap;
+    }
+
+    function head() {
+      const h = el('div', 'thumb-head');
+      const back = button('tbtn thumb-back', '‹', () => load(deck.back()));
+      back.setAttribute('aria-label', 'Back');
+      back.disabled = !deck.canBack() || busy;
+      const n = deck.left();
+      h.append(back, el('span', 'thumb-count', !deck.current() ? '' : n === 1 ? 'the last one' : n + ' to go'));
+      if (deck.current()) {
+        const l = button('tbtn thumb-later', 'later ›', () => load(deck.later()));
+        l.disabled = busy;
+        h.append(l);
+      }
+      return h;
+    }
+
+    // What became of the answer before this card. It stays in sight until the next answer.
+    function strip() {
+      if (!last) return null;
+      const v = store.view(last.id, last.rev);
+      const s = el('div', 'thumb-strip ' + (v.kind || ''));
+      s.setAttribute('role', 'status');
+      s.append(el('span', '', (v.text || 'sent: ' + last.reply) + ' · ' + last.title));
+      if (!v.locked && deck.current() !== last.id) s.append(button('tbtn', 'Show it again', () => { const id = last.id; last = null; load(deck.show(id)); }));
+      return s;
+    }
+
+    function main() {
+      const m = el('div', 'thumb-main');
+      const s = strip();
+      if (s) m.append(s);
+      if (!deck.current()) {
+        const bits = [], held = all.filter((a) => a.hold).length, wait = all.filter(answered).length;
+        if (deck.laterCount()) bits.push(deck.laterCount() + ' for later');
+        if (wait) bits.push(wait + ' answered, waiting for tower');
+        if (held) bits.push(held + ' on hold');
+        m.append(el('h2', 'thumb-q', 'Nothing more to answer'), el('p', 'thumb-now', bits.length ? bits.join(' · ') : 'That was all.'));
+        return m;
+      }
+      if (!card) {
+        m.append(el('h2', 'thumb-q', deck.current()), el('p', 'thumb-now' + (error ? ' err' : ''), !error ? 'Loading…' : stale === 'closed' ? 'This ask is closed.' : 'No card: ' + error));
+        return m;
+      }
+      const r = read(card);
+      m.append(el('h2', 'thumb-q', r.question));
+      if (r.now) m.append(rich(el('p', 'thumb-now'), r.now));
+      if (r.advice || r.silent) {
+        const adv = el('p', 'thumb-advice');
+        if (!r.advice) adv.textContent = 'Tower gives no advice here.';
+        else { if (!/^(?:my |tower's )?advice\b/i.test(plain(r.advice))) adv.append(el('b', '', 'Advice: ')); rich(adv, r.advice); }
+        m.append(adv);
+      }
+      r.careful.forEach((t) => m.append(rich(el('p', 'thumb-careful'), t)));
+      (card.pages || []).forEach((p) => {
+        const name = p.path.split('/').pop();
+        if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, () => o.openPage(p), p.lines + (p.lines === 1 ? ' line' : ' lines'))); return; }
+        m.append(el('p', 'thumb-nopage', name + ' cannot be opened here: ' + (p.why || 'not readable')));
+      });
+      const more = el('details', 'thumb-more');
+      more.open = open;
+      more.addEventListener('toggle', () => { open = more.open; });
+      more.append(el('summary', '', 'The whole text' + (r.lines ? ' · ' + r.lines + (r.lines === 1 ? ' line' : ' lines') + ' to copy' : '')));
+      if (card.text) more.append(rich(el('p', 'thumb-text'), card.text));
+      r.blocks.forEach((b) => {
+        if (b.k === 'gap') more.append(el('div', 'tgap'));
+        else if (b.k === 'line') more.append(lineRow(b));
+        else {
+          const bare = b.k === 'pages' || /^checked:/i.test(b.t);
+          const p = el('p', 'thumb-p tk-' + b.k);
+          if (b.k === 'bullet') p.append(doc.createTextNode('• '));
+          if (bare && b.k !== 'pages') { inline(b.t).forEach((x) => p.append(doc.createTextNode(x.t))); } // what tower read: not in the fingerprint, so no link
+          else rich(p, b.t);
+          more.append(p);
+        }
+      });
+      more.append(el('p', 'thumb-id', card.ask));
+      m.append(more);
+      return m;
+    }
+
+    function foot() {
+      const f = el('div', 'thumb-foot');
+      const say = (kind, text) => { const n = el('div', 'tchoice-status ' + kind, text); n.setAttribute('role', 'status'); f.append(n); };
+      const list = (text) => f.append(button('tbtn thumb-list', text, () => o.toList(deck.current())));
+      const id = deck.current();
+      if (!id) { if (deck.laterCount()) f.append(button('tchoice advice', 'Go through the later ones', () => load(deck.again()))); return f; }
+      if (stale || (!card && error)) {
+        if (stale) say('warn', stale === 'closed' ? 'This ask is closed. Nothing was sent.' : 'This ask changed while it was in front of you. Nothing was sent.');
+        f.append(stale === 'closed' ? button('tchoice advice', 'Next', () => load(deck.skip())) : button('tchoice advice', stale ? 'Show the new card' : 'Try again', () => load(id)));
+        return f;
+      }
+      if (!card) return f;
+      const a = answers(card, o.choices.read);
+      if (a.state !== 'ready') {
+        say('', a.state === 'hold' ? 'On hold' + (card.hold_label ? ' (' + card.hold_label + ')' : '') + ': ' + card.hold
+          : a.state === 'bad' ? 'The answers of this ask cannot be shown as buttons.' : 'This ask has no answer buttons.');
+        list('Answer in the list');
+        return f;
+      }
+      const v = store.view(id, card.choices_rev);
+      if (picked) {
+        const box = el('div', 'thumb-confirm');
+        box.setAttribute('role', 'group');
+        box.append(el('div', 'thumb-sends', 'Send “' + picked.reply + '”'), el('div', 'thumb-for', 'for “' + read(card).question + '”'));
+        const row = el('div', 'thumb-row');
+        const go = button('tchoice advice thumb-send', busy ? 'Sending…' : 'Send', send);
+        const no = button('tchoice thumb-no', 'No', () => { picked = null; paint(); dead(); });
+        go.disabled = no.disabled = busy;
+        row.append(no, go);
+        box.append(row);
+        f.append(box);
+        return f;
+      }
+      if (v.text) say(v.kind, v.text);
+      if (v.locked) { f.append(button('tchoice advice', 'Next', () => load(deck.sent()))); return f; }
+      const grid = el('div', 'thumb-answers');
+      a.list.forEach((x) => {
+        const b = button('tchoice' + (x.advice ? ' advice' : '') + (x.advice || x.label.length > 16 ? ' wide' : ''), x.label, () => { picked = x; paint(); dead(); }, x.advice ? 'tower’s advice' : '');
+        b.disabled = !x.sends;
+        grid.append(b);
+      });
+      f.append(grid);
+      if (a.list.some((x) => !x.sends)) {
+        say('warn', (a.list.every((x) => !x.sends) ? 'These answers wait' : 'The grey answers wait') + ' for your choice about Face ID' +
+          (a.list.some((x) => x.why === 'not marked') ? ' (tower has not marked them)' : '') + '.');
+      }
+      list('Answer in the list, or type something else');
+      return f;
+    }
+
+    function paint() {
+      const old = o.host.querySelector('.thumb-main'), at = old && card && old.dataset.ask === card.ask ? old.scrollTop : 0;
+      o.host.replaceChildren(head(), main(), foot());
+      const m = o.host.querySelector('.thumb-main');
+      m.dataset.ask = card ? card.ask : '';
+      m.scrollTop = at;
+    }
+
+    return {
+      // An overview read: asks = the model's waiting asks, in tower's order.
+      update: (asks) => quiet(() => take(asks)),
+      refresh: () => quiet(paint),
+      reload: () => load(deck.current()),
+      current: () => deck.current(),
+    };
+
+    function answered(a) { return !a.hold && !!a.choices_rev && store.view(a.id, a.choices_rev).locked; }
+
+    function take(asks) {
+      all = asks;
+      const free = asks.filter((a) => !a.hold && !answered(a)).map((a) => a.id);
+      const before = deck.current(), here = asks.find((a) => a.id === before);
+      // the one in front stays in the count while it is open, whatever its state
+      if (here && !free.includes(before)) free.unshift(before);
+      deck.sync(free);
+      if (deck.current() !== before || (deck.current() && !card && !stale && loading !== deck.current())) { load(deck.current()); return; }
+      if (before && !busy && !stale && card) {
+        if (!here) stale = 'closed';
+        else if ((here.choices_rev || '') !== shownRev) stale = 'changed';
+        if (stale) picked = null;
+      }
+      paint();
+    }
+  }
+
+  const api = { DEAD_MS, inline, where, body, sentences, read, answers, createDeck, mount };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.DeckThumb = api;
+})(typeof window !== 'undefined' ? window : globalThis);

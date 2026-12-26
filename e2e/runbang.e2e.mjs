@@ -177,7 +177,7 @@ test('run-bang phase 2 in Chrome: CSP, passkey enrolment, confirm sheet, Face ID
   assert.strictEqual(facts.proposed, '5 h ago');
   assert.match(facts.attempt, /^2 \(previous rc=1\)/);
   assert.match(await sheet.textContent(), /cannot pull with rebase/);
-  assert.match(await sheet.locator('[data-rb="note"]').textContent(), /Runs as you on blackbird with your credentials/);
+  assert.match(await sheet.locator('[data-rb="note"]').textContent(), new RegExp('Runs as you on ' + os.hostname().split('.')[0] + ' with your credentials'));
   await sheet.locator('[data-rb="run"]', { hasText: 'Face ID' }).click();
   await sheet.locator('[data-rb="note"]', { hasText: 'started ask1:1:' }).waitFor({ timeout: 15e3 });
 
