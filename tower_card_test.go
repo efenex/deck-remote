@@ -134,6 +134,11 @@ func TestCardSendsALightAnswerAlone(t *testing.T) {
 	if code, out := e.do(answer("card light", "r1", rev)); code != 409 || out["code"] != "already_sent" || e.sends() != 1 {
 		t.Fatalf("again: %d %v", code, out)
 	}
+	// the repeat after a lost response, when the title changed meanwhile: not "nothing was sent"
+	e.write(t, "state/asks.json", `{"card":{"title":"Something else?"}}`)
+	if code, out := e.do(answer("card light", "r1", rev)); code != 409 || out["code"] != "already_sent" {
+		t.Fatalf("repeat on a changed card: %d %v", code, out)
+	}
 }
 
 func TestHeavyMarkMustBeABooleanFalse(t *testing.T) {

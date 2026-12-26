@@ -320,20 +320,20 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ask_changed", "error": "this ask changed since the button was drawn: nothing was sent"})
 			return
 		}
+		heavy := !choiceLight(ask, req.Text)
+		if !heavy {
+			req.After = nil
+		}
+		// before the card and Face ID are looked at: the repeat of an answer that did arrive is told so
+		if prior, taken := s.choiceTaken(req.Ask, rev, req.After); taken {
+			writeAlreadySent(w, prior)
+			return
+		}
 		if req.CardRev != "" {
 			if code, body := s.cardRefusal(ask, req.CardRev); code != 0 {
 				writeJSON(w, code, body)
 				return
 			}
-		}
-		heavy := !choiceLight(ask, req.Text)
-		if !heavy {
-			req.After = nil
-		}
-		// before Face ID is looked at: the repeat of an answer that did arrive is told so
-		if prior, taken := s.choiceTaken(req.Ask, rev, req.After); taken {
-			writeAlreadySent(w, prior)
-			return
 		}
 		if heavy && (len(req.Assertion) == 0 || string(req.Assertion) == "null") {
 			s.refuseHeavy(w, r, req, device, http.StatusForbidden, "needs_face_id", "this answer needs Face ID: nothing was sent. Tap it again in the app; if no Face ID comes up, reload the app first (Settings, Resync)")

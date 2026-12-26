@@ -192,17 +192,17 @@ func (s *server) handleReplyChallenge(w http.ResponseWriter, r *http.Request) {
 		no(http.StatusConflict, "ask_changed", "this ask changed since the button was drawn: nothing was sent")
 		return
 	}
-	if req.CardRev != "" {
-		if status, body := s.cardRefusal(ask, req.CardRev); status != 0 {
-			refuse(status, body)
-			return
-		}
-	}
 	if prior, taken := s.choiceTaken(req.Ask, req.ChoiceRev, req.After); taken {
 		entry["reason"] = "already_sent"
 		s.towerLog(entry)
 		writeAlreadySent(w, prior)
 		return
+	}
+	if req.CardRev != "" {
+		if status, body := s.cardRefusal(ask, req.CardRev); status != 0 {
+			refuse(status, body)
+			return
+		}
 	}
 	wa, why := s.webAuthn()
 	if why != "" {
