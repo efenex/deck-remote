@@ -241,6 +241,14 @@ test('Send again: one tap, only for an answer that no server refused', () => {
   assert.strictEqual(at(Object.assign(new Error('read-only token'), { status: 403, unsure: false })).b.find('Send again'), undefined);
 });
 
+test('a repeat that finds its own answer is no refusal; another answer, or an earlier send, is', () => {
+  const at = (choice, after) => { const s = C.createStore(); if (after !== undefined) { s.sync({ a: { rev: 'r1', reply: 'x', state: 'sent', n: after } }); s.reopen('a'); } s.tap('a', 'r1', { reply: 'x', heavy: true }, 0); return s.isMine('a', 'r1', 'x', { data: { code: 'already_sent', choice } }); };
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent' }), true);
+  assert.strictEqual(at({ rev: 'r1', reply: 'y', state: 'sent' }), false);
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent', n: 1 }, 1), false, 'the answer before this one');
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sending', n: 2 }, 1), true);
+});
+
 test('persist: the same request again by itself, at once when the connection is back, and then no more', async () => {
   const run = async (outcomes, more) => {
     const log = [], back = new Set();

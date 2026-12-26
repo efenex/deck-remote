@@ -656,11 +656,16 @@
     return w ? JSON.stringify([w.text, w.detail, w.items, w.choices_rev, w.hold]) : '';
   }
 
-  async function towerReply(askId, text, confirmed) {
+  const seenWhenSent = new Map(); // ask id -> the question that a typed answer was confirmed for; not over a reload
+  // resend: one tap for a text that was confirmed before, as long as the question is the same one
+  async function towerReply(askId, text, resend) {
     tower.replyInFlight = true; // no rebuild between the confirm and the answer: the box stays live
+    let changed = false;
     try {
+      const confirmed = resend && seenWhenSent.has(askId) && seenWhenSent.get(askId) === askSeen(tower.data, askId);
       if (!confirmed && !confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
       const client = tower.sends.begin(askId, text), seen = askSeen(tower.data, askId);
+      seenWhenSent.set(askId, seen);
       paintTyped();
       try {
         const r = await window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client }, false, ms), {
@@ -669,6 +674,7 @@
           onAgain: async () => { // the server does not check the question of a typed answer: look first
             const now = await api('GET', '/api/rc/tower', undefined, false, 8000);
             if (now && now.overview && askSeen(now.overview, askId) === seen) return;
+            changed = true;
             throw Object.assign(new Error('the ask changed meanwhile, so it was not sent again'), { local: true, unsure: true });
           },
         });
@@ -681,6 +687,7 @@
       paintTyped();
     } finally {
       tower.replyInFlight = false;
+      if (changed) loadTower(); // he sees the question as it is now; "Send again" then asks first
       towerFlush();
     }
   }
@@ -738,7 +745,14 @@
         send.assertion = await passkeyAssert(() => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply/challenge', send, false, ms), repeat));
       } catch (e) { e.unsure = false; throw e; } // nothing was sent yet
     }
-    const post = (path, b) => window.DeckChoices.persist((ms) => api('POST', path, b, false, ms), repeat);
+    const post = async (path, b) => {
+      try { return await window.DeckChoices.persist((ms) => api('POST', path, b, false, ms), repeat); } catch (e) {
+        // a repeat that finds this very answer: the first one did arrive
+        if (!choiceStore.isMine(body.ask, body.choice_rev, body.text, e)) throw e;
+        choiceStore.refused(body.ask, body.choice_rev, body.text, e); // the record as the server has it
+        return {};
+      }
+    };
     return question ? window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question) : post('/api/rc/tower/reply', send);
   }
   async function sendChoice(askId, rev, choice) {

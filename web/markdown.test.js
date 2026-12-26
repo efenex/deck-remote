@@ -103,7 +103,7 @@ test('marks: bold and code become runs, also inside each other', () => {
 });
 
 test('marks that are text stay: unpaired, in a path, in code', () => {
-  for (const t of ['src/**/x.py and lib/**/y.py', 'a/**/b', '2 ** 3 ** 4', 'one ` backtick', '**never closed', 'x **', '']) assert.strictEqual(M.unmarked(t), t);
+  for (const t of ['src/**/x.py and lib/**/y.py', 'a/**/b', 'a/**b** c', '2 ** 3 ** 4', 'one ` backtick', '**never closed', 'x **', '']) assert.strictEqual(M.unmarked(t), t);
   assert.strictEqual(say(M.marks('`a ** b ** c`')), 'C(a ** b ** c)');
   assert.strictEqual(M.render('src/**/x.py and lib/**/y.py').includes('<b>'), false);
 });

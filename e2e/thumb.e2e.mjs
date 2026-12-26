@@ -449,7 +449,26 @@ test('no connection at the tap, back after 5 seconds: the answer goes out once b
   r.tower({ ...ASKS, second: { ...ASKS.second, v: 2 }, typed: { ...ASKS.typed, detail: 'A colour, please.' } });
   await c.line('typed').getByText(/the ask changed meanwhile, so it was not sent again/).waitFor({ timeout: 40e3 });
   assert.equal(r.sends(), 4);
+  await c.pg.locator('#towerList', { hasText: 'A colour, please.' }).waitFor(); // and one tap asks first now
+  c.yes = false;
+  const asked = c.dialogs.length;
+  await c.pg.locator('.treplywrap', { has: c.pg.locator('textarea[data-ask="typed"]') }).getByRole('button', { name: 'Send again' }).click();
+  await c.pg.waitForTimeout(500);
+  assert.deepEqual([c.dialogs.length, r.sends()], [asked + 1, 4]);
   assert.deepEqual(a.dialogs, []);
+
+  // the request arrived and only its response got lost: the repeat finds it, one send, and it reads as sent
+  const d = await r.phone('lost', { view: 'list' });
+  r.tower({ ...ASKS, second: { ...ASKS.second, v: 7 } });
+  await d.list();
+  let swallowed = 0;
+  await d.pg.route('**/api/rc/tower/reply', async (route) => { if (swallowed++) return route.continue(); await route.fetch(); return route.abort(); });
+  await d.box('second').locator('.tchoice', { hasText: 'Red' }).click();
+  await d.box('second').getByText(/^sent: red/).waitFor();
+  assert.equal(swallowed, 2);
+  assert.equal(r.sends(), 5);
+  await quiet(d);
+  assert.doesNotMatch(await d.pg.locator('body').innerText(), /Already answered/);
 });
 
 test('the text of an ask is drawn: bold and code in the list, lines to the letter, nothing becomes HTML', { timeout: 120e3 }, async (t) => {

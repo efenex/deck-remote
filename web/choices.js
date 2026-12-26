@@ -80,6 +80,11 @@
         const r = sends.get(id);
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.phase = 'waiting';
       },
+      // already_sent, and what the server has is this very answer.
+      isMine(id, rev, reply, err) {
+        const r = sends.get(id), c = err && err.data && err.data.code === 'already_sent' && fromServer(err.data.choice);
+        return !!r && !!c && r.phase === 'sending' && c.rev === rev && c.reply === reply && r.reply === reply && c.n === r.n;
+      },
       // The POST was not accepted.
       refused(id, rev, reply, err) {
         const data = (err && err.data) || {};
