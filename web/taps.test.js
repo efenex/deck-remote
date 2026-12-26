@@ -79,7 +79,8 @@ test('actions: the second is kept in line and says so, the same one twice is one
 test('what a slow request waits for is said in words', () => {
   assert.equal(T.word('send', false, 'griffin'), 'sending to griffin');
   assert.equal(T.word('line', false, 'griffin'), 'waits for the one before it');
-  assert.equal(T.word('line', true, 'griffin'), 'no connection, trying again');
+  assert.equal(T.word('send', true, 'griffin', true), 'no connection, trying again');
+  assert.equal(T.word('send', true, 'griffin'), 'no connection', 'nobody sends that one again');
 });
 
 test('keepPlace: what stood in sight stays there, also when the first of it is gone', () => {

@@ -336,6 +336,15 @@ test('Send again whose Face ID request gets lost: the answer before it may still
   assert.match(s.view('a', 'r1').text, /^Not sent: too many/);
 });
 
+test('a slow send gets a word, but not while Face ID is open', () => {
+  const s = C.createStore();
+  s.tap('a', 'r1', Object.assign({}, DEL, { confirm: false }), 0);
+  s.face('a', true, 0);
+  assert.strictEqual(s.slow('a', 5000), false);
+  s.face('a', false, 5000);
+  assert.deepStrictEqual([s.slow('a', 6000), s.slow('a', 7000)], [false, true]);
+});
+
 test('choices.js is loaded before app.js and cached by the service worker', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');

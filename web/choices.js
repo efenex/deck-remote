@@ -73,7 +73,9 @@
         return 'send';
       },
       // under way for two seconds or more, and not for want of a connection
-      slow(id, now) { const r = sends.get(id); return !!r && r.phase === 'sending' && !r.again && now - r.at >= 2000; },
+      slow(id, now) { const r = sends.get(id); return !!r && r.phase === 'sending' && !r.again && !r.face && now - r.at >= 2000; },
+      // Face ID is open: nothing is being sent yet
+      face(id, on, now) { const r = sends.get(id); if (r && r.phase === 'sending') { r.face = on; r.at = now; } },
       // What the request must carry besides the answer: {after} when it follows an earlier one.
       extra(id) { const r = sends.get(id); return r && r.after !== undefined ? { after: r.after } : {}; },
       // "Answer again": the heavy buttons of a revision that has an answer already (their typed form is

@@ -420,10 +420,15 @@
   }
 
   async function docBack() {
-    const prev = docv.stack.pop();
-    if (!prev) { $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; docv.seq++; return; }
-    try { const d = await during($('#docBack'), () => api('GET', '/api/rc/doc?path=' + encodeURIComponent(prev)), { after: $('#docSub') }); $('#docBody').dataset.doc = d.path; showDoc(d); }
-    catch (e) { toast('Not readable', e.message || String(e)); }
+    const prev = docv.stack.pop(), seq = ++docv.seq, back = $('#docBack');
+    if (!prev) { $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; return; }
+    const get = () => api('GET', '/api/rc/doc?path=' + encodeURIComponent(prev));
+    try {
+      const d = await (DeckTaps.underWay(back) ? get() : during(back, get, { after: $('#docSub') })); // twice Back is two pages back
+      if (seq !== docv.seq) return;
+      $('#docBody').dataset.doc = d.path;
+      showDoc(d);
+    } catch (e) { if (seq === docv.seq) toast('Not readable', e.message || String(e)); }
   }
 
   $('#docBack').addEventListener('click', docBack);
@@ -556,7 +561,7 @@
   // --- what a tap shows (taps.js) ---
   DeckTaps.wirePress(document);
   const hostName = () => (typeof tower !== 'undefined' && tower.host) || 'the server';
-  const waitWord = (phase) => DeckTaps.word(phase, connection.offline, hostName());
+  const waitWord = (phase, again) => DeckTaps.word(phase, connection.offline, hostName(), again);
   // A button or link that starts a request: working at once, a word after 2 s, a failure under it.
   const during = (node, run, o) => (node && node.after ? DeckTaps.during(node, run, Object.assign({ doc: document, word: () => waitWord('send') }, o)) : run());
   const later = (fn) => setTimeout(fn, DeckTaps.SLOW_MS + 30);
@@ -593,6 +598,7 @@
     const secs = (tower.model && tower.model.sections) || [];
     return key.startsWith('section:') ? secs.find((x) => 'section:' + x.id === key) : secs.flatMap((x) => x.items || []).find((x) => x.key === key);
   }
+  const fingerDown = () => tower.ptrDown && Date.now() - tower.ptrAt < 5000;
   // Tower trims what is folded when its list gets too long. The text is asked for when tower knows that
   // it is open; it comes, or it says that it did not, with one way to try again.
   const texts = new Map(); // key -> 'loading', or why it did not come
@@ -603,12 +609,13 @@
   }
   async function loadText(key) {
     if (texts.get(key) === 'loading') return;
+    const again = texts.has(key);
     texts.set(key, 'loading');
-    redrawFold(key);
+    if (again) redrawFold(key); // else the card says so already
     let why = '';
     try { await loadTower(true); } catch (e) { why = e.message || String(e); }
     if (lacksText(key)) texts.set(key, why || 'tower’s list has none'); else texts.delete(key);
-    redrawFold(key);
+    if (fingerDown()) tower.renderPending = true; else redrawFold(key); // the answers must not move under a finger
   }
   function textNote(key) {
     const why = texts.get(key);
@@ -773,7 +780,7 @@
   function paintChoices() { paintChoiceBoxes(); if (thumb) thumb.refresh(); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
-    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send'));
+    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true));
     if (!box) return box;
     const old = el('div', 'tchoice-age');
     const paint = box.paint;
@@ -796,9 +803,12 @@
     const repeat = { back: connectionBack, onAgain: () => {}, onLost: () => { choiceStore.again(body.ask, body.choice_rev, body.text); paintChoices(); } };
     const send = Object.assign({}, body, choiceStore.extra(body.ask));
     if (choice.heavy) {
+      choiceStore.face(body.ask, true, Date.now());
       try {
         send.assertion = await passkeyAssert(() => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply/challenge', send, false, ms), repeat));
       } catch (e) { e.unsure = false; throw e; } // nothing was sent yet
+      finally { choiceStore.face(body.ask, false, Date.now()); }
+      later(paintChoices);
     }
     const post = async (path, b) => {
       try { return await window.DeckChoices.persist((ms) => api('POST', path, b, false, ms), repeat); } catch (e) {
@@ -854,7 +864,7 @@
     wrap.paint = () => {
       const v = tower.sends.view(askId), text = (ta.value || '').trim();
       line.hidden = !v;
-      line.textContent = v ? v.text + (v.since && Date.now() - v.since >= DeckTaps.SLOW_MS ? ' ' + waitWord('send') : '') : '';
+      line.textContent = v ? v.text + (v.since && Date.now() - v.since >= DeckTaps.SLOW_MS ? ' ' + waitWord('send', true) : '') : '';
       line.className = 'tchoice-status' + (v ? ' ' + v.kind : '');
       again.hidden = !(v && v.resend);
       back.hidden = !(v && v.restore && !text);
@@ -1101,12 +1111,13 @@
       if (unsure) { recheck(); return; }
       run.disabled = true;
       run.textContent = m.passkey ? 'Waiting for Face ID…' : 'Starting…';
-      const slow = later(() => { status.textContent = waitWord('send'); });
+      let slow = null;
       const body = { ask: askId, item: rb.index, sha256: sha };
       let res;
       try {
         if (m.passkey) body.assertion = await passkeyAssert(() => api('POST', '/api/rc/tower/run/challenge', { ask: askId, item: rb.index, sha256: sha }));
         if (m.passkey) run.textContent = 'Starting…';
+        slow = later(() => { status.textContent = waitWord('send'); }); // not while Face ID is open
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
         clearTimeout(slow);
       } catch (e) {
@@ -1376,8 +1387,7 @@
   // force: the operator's own tap (fold / expand): never deferred. Background refreshes (loadTower)
   // are, while the draft guard holds; whatever does render restores focus and caret of a reply box.
   function renderTower(force) {
-    const tapping = tower.ptrDown && Date.now() - tower.ptrAt < 5000;
-    if (!force && (tower.replyInFlight || tapping || window.DeckDrafts.shouldDefer(document.activeElement))) { tower.renderPending = true; return; }
+    if (!force && (tower.replyInFlight || fingerDown() || window.DeckDrafts.shouldDefer(document.activeElement))) { tower.renderPending = true; return; }
     tower.renderPending = false;
     const snap = window.DeckDrafts.capture(document.activeElement);
     DeckTaps.keepPlace($('#screenTower'), () => $$('#towerList [data-key]'), () => {
@@ -1391,7 +1401,7 @@
 
   // One ask at a time (thumbcard.js), or the list. A phone that may not answer has only the list.
   const thumb = window.DeckThumb && choiceStore && $('#towerThumb') ? window.DeckThumb.mount({
-    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send'),
+    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send', true),
     openPage: (p, from) => openDoc(p.path, 0, '', p.sha256, from),
     copy: (text, btn) => towerCopy(text, btn),
     changed: paintChoiceBoxes,
@@ -1560,7 +1570,7 @@
     if (why) return [why, 'err'];
     if (!f || f.state === 'sent') return ['', ''];
     if (f.state === 'again') return ['No connection, trying again. Tower does not know this yet.', ''];
-    return [Date.now() - f.at >= DeckTaps.SLOW_MS ? waitWord('send') : '', ''];
+    return [Date.now() - f.at >= DeckTaps.SLOW_MS ? waitWord('send', true) : '', ''];
   }
   function paintFold(node) {
     const key = node.dataset.key, [text, kind] = foldNote(key);
@@ -4889,6 +4899,7 @@
   let prefsRead = 0; // a read that was under way when a switch was tapped is old news
   async function loadServerPrefs() {
     paintPrefs();
+    if (prefsRun) return; // its answer has them all
     const mine = ++prefsRead;
     try {
       const p = await api('GET', '/api/rc/push/prefs');
@@ -4896,18 +4907,50 @@
     } catch (_) { /* the last known settings stay on screen */ }
   }
   // change: only what was tapped. Quiet hours go with their times, which the server may not have yet.
-  async function changeServerPrefs(change, before, from) {
-    const mine = ++prefsRead;
-    try {
-      const p = await during(from, () => api('POST', '/api/rc/push/prefs', change), { after: from && from.closest('.set-row') });
-      if (mine === prefsRead) showServerPrefs(p);
-    } catch (e) {
-      toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
-      if (mine !== prefsRead) return;
-      Object.assign(prefs, before);
-      savePrefs(prefs);
-      loadServerPrefs();
+  // One request at a time; what is tapped meanwhile goes together in the next one. So the last tap
+  // decides, on the server too. before: what the switch showed, to put it back.
+  let prefsNext = null, prefsRun = null;
+  const prefsWas = {}; // what the server has, as far as we know, of what is on its way
+  function changeServerPrefs(change, before, from) {
+    prefsRead++;
+    Object.keys(before).forEach((k) => { if (!(k in prefsWas)) prefsWas[k] = before[k]; });
+    prefsNext = Object.assign(prefsNext || {}, change);
+    prefsRun = prefsRun || sendPrefs().then((bad) => {
+      prefsRun = null;
+      if (Object.keys(bad).length) loadServerPrefs();
+      return bad;
+    });
+    during(from, async () => {
+      const bad = await prefsRun, k = Object.keys(before).find((x) => bad[x]);
+      if (k) throw bad[k];
+    }, { after: from && from.closest('.set-row') }).catch(() => {}); // told in sendPrefs
+  }
+  async function sendPrefs() {
+    const bad = {}; // key -> why it was put back
+    while (prefsNext) {
+      const body = prefsNext, keys = Object.keys(body);
+      prefsNext = null;
+      const newer = (k) => !!prefsNext && k in prefsNext;
+      try {
+        const p = await api('POST', '/api/rc/push/prefs', body);
+        keys.forEach((k) => {
+          delete bad[k];
+          if (newer(k)) prefsWas[k] = typeof body[k] === 'number' ? clock(body[k]) : body[k]; else delete prefsWas[k];
+        });
+        if (!prefsNext) showServerPrefs(p);
+      } catch (e) {
+        const lost = keys.filter((k) => !newer(k)); // of the others the newer tap decides
+        if (lost.length) toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
+        lost.forEach((k) => {
+          bad[k] = e;
+          if (k in prefsWas) prefs[k] = prefsWas[k];
+          delete prefsWas[k];
+        });
+        savePrefs(prefs);
+        paintPrefs();
+      }
     }
+    return bad;
   }
   const quietTimes = () => ({ quietStart: minutes(prefs.quietStart || '22:00'), quietEnd: minutes(prefs.quietEnd || '07:00') });
 
@@ -5112,8 +5155,9 @@
       revoke.style.cursor = 'pointer';
       revoke.dataset.tap = '';
       revoke.addEventListener('click', async () => {
+        if (DeckTaps.underWay(revoke)) return; // it says "Revoking…"
         if (!confirm('Revoke "' + (d.name || d.id) + '"? That device must re-enroll.')) return;
-        try { await during(revoke, () => api('POST', '/api/rc/devices/revoke', { id: d.id })); toast('Revoked', d.name || d.id); loadDeviceList(); }
+        try { await during(revoke, () => api('POST', '/api/rc/devices/revoke', { id: d.id }), { say: 'Revoking…', text: revoke }); toast('Revoked', d.name || d.id); loadDeviceList(); }
         catch (e) { toast('Revoke failed', e.message); }
       });
       row.appendChild(revoke);
@@ -5123,6 +5167,7 @@
 
   const mintBtn = $('#mintDevice');
   if (mintBtn) mintBtn.addEventListener('click', async () => {
+    if (DeckTaps.underWay(mintBtn)) return; // it says "Adding…"
     const name = (prompt('Name for the new device (e.g. ruben-iphone):') || '').trim();
     if (!name) return;
     // Caps (tokens.go knownCaps): act = tower actions, doc = document viewer, run:ro = run signed
@@ -5132,7 +5177,7 @@
     if (capsIn === null) return;
     const caps = capsIn.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
     try {
-      const r = await during(mintBtn, () => api('POST', '/api/rc/devices/mint', { name, caps }));
+      const r = await during(mintBtn, () => api('POST', '/api/rc/devices/mint', { name, caps }), { say: 'Adding…', text: $('.lbl', mintBtn) });
       const out = $('#mintResult');
       if (out) {
         out.hidden = false;

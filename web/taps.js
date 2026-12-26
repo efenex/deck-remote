@@ -34,10 +34,11 @@
     ['pointerup', 'pointercancel'].forEach((ev) => doc.addEventListener(ev, off, true));
   }
 
-  // What a slow request waits for. phase: line (behind another one) | send | face | server
-  function word(phase, offline, host) {
-    if (offline) return 'no connection, trying again';
+  // What a slow request waits for. phase: line (behind another one) | send | server. again: it is sent
+  // again by itself when there is no connection
+  function word(phase, offline, host, again) {
     if (phase === 'line') return 'waits for the one before it';
+    if (offline) return again ? 'no connection, trying again' : 'no connection';
     if (phase === 'server') return 'waiting for ' + (host || 'the server');
     return 'sending to ' + (host || 'the server');
   }
@@ -125,11 +126,19 @@
 
   // --- one button or link that starts a request and is not drawn again meanwhile -------------------
   // during(el, run, o): working look at once, after SLOW_MS a word under it, and how it failed, there.
-  // o: { doc, say: text on the button while it runs, word: () => what it waits for, ok: text for a moment }
-  async function during(el, run, o) {
+  // o: { doc, say: text on it while it runs (a button is locked then; for anything else o.text is where
+  // the text stands), word: () => what it waits for }
+  // Tapped again meanwhile: no second request, and both taps get the one answer.
+  const jobs = new WeakMap();
+  function during(el, run, o) {
+    if (jobs.has(el)) return jobs.get(el);
+    const job = work(el, run, o).finally(() => jobs.delete(el));
+    jobs.set(el, job);
+    return job;
+  }
+  async function work(el, run, o) {
     const doc = o.doc, after = o.after || el;
-    if (el.classList.contains('working')) return undefined;
-    const label = el.textContent, isButton = el.tagName === 'BUTTON' && !!o.say;
+    const isButton = el.tagName === 'BUTTON' && !!o.say, face = o.say && (o.text || (isButton && el)), label = face && face.textContent;
     const old = after.nextElementSibling;
     if (old && old.classList.contains('tap-note')) old.remove();
     let note = null;
@@ -140,13 +149,15 @@
     };
     el.classList.add('working');
     el.setAttribute('aria-busy', 'true');
-    if (isButton) { el.disabled = true; el.textContent = o.say; }
+    if (isButton) el.disabled = true;
+    if (face) face.textContent = o.say;
     const slow = setTimeout(() => say('', o.word()), SLOW_MS);
     const end = () => {
       clearTimeout(slow);
       el.classList.remove('working');
       el.setAttribute('aria-busy', 'false');
-      if (isButton) { el.disabled = false; el.textContent = label; }
+      if (isButton) el.disabled = false;
+      if (face) face.textContent = label;
     };
     try {
       const out = await run();
@@ -182,7 +193,7 @@
     return out;
   }
 
-  const api = { SLOW_MS, SEEN_MS, TAP, wirePress, word, createWork, createFolds, during, keepPlace };
+  const api = { SLOW_MS, SEEN_MS, TAP, wirePress, word, createWork, createFolds, during, keepPlace, underWay: (el) => jobs.has(el) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckTaps = api;
 })(typeof window !== 'undefined' ? window : globalThis);
