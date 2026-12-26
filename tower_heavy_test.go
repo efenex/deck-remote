@@ -179,6 +179,23 @@ func TestUsedFaceIDIsSpent(t *testing.T) {
 	h.nothing(t, "the same Face ID twice", code, out, "face_id_refused")
 }
 
+// On HOLD the first request is refused with the hold and spends nothing: the confirmed repeat carries
+// the same Face ID.
+func TestHeavyAnswerOnHoldKeepsItsFaceID(t *testing.T) {
+	h := newHeavyEnv(t)
+	h.write(t, "state/overview/overview.json", strings.Replace(cardOverview, `"items":[]`, `"items":[],"hold":"wait for the key"`, 1))
+	as := h.faceID(t, h.tok, h.a, tap("card heavy"))
+	code, out := h.post(h.tok, tap("card heavy", m{"assertion": as}))
+	h.pk.clock = h.pk.clock.Add(-time.Minute) // nothing() moves the clock past the 60 s
+	if h.nothing(t, "held", code, m{"code": out["code"], "error": "nothing was sent"}, "ask_held"); out["hold"] != "wait for the key" {
+		t.Fatalf("held: %v", out)
+	}
+	if code, out := h.post(h.tok, tap("card heavy", m{"assertion": as, "hold_ok": "wait for the key"})); code != 202 {
+		t.Fatalf("confirmed: %d %v", code, out)
+	}
+	h.result(t)
+}
+
 // Face ID for an answer runs no line and no runner, and the other way round.
 func TestFaceIDStaysWithItsKind(t *testing.T) {
 	e := pkServer(t)

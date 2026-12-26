@@ -241,12 +241,37 @@ test('Send again: one tap, only for an answer that no server refused', () => {
   assert.strictEqual(at(Object.assign(new Error('read-only token'), { status: 403, unsure: false })).b.find('Send again'), undefined);
 });
 
+test('Send again is for the phone that confirmed it: not after a reload, not on another phone', () => {
+  const failed = { rev: 'r1', reply: DEL.reply, state: 'failed', error: 'target busy' };
+  const other = C.createStore();
+  other.sync({ a: failed });
+  assert.strictEqual(other.resend('a', 'r1'), '');
+  other.verdict('a', failed);
+  assert.strictEqual(boxOf(other, [], ASK).find('Send again'), undefined);
+  assert.strictEqual(other.view('a', 'r1').locked, false, 'the ordinary buttons are there, with their second tap');
+  const mine = C.createStore();
+  mine.tap('a', 'r1', Object.assign({}, DEL, { confirm: false }), 0);
+  mine.accepted('a', 'r1', DEL.reply);
+  mine.sync({ a: { ...failed, state: 'sending' } });
+  mine.verdict('a', failed);
+  assert.strictEqual(mine.resend('a', 'r1'), DEL.reply);
+});
+
 test('a repeat that finds its own answer is no refusal; another answer, or an earlier send, is', () => {
   const at = (choice, after) => { const s = C.createStore(); if (after !== undefined) { s.sync({ a: { rev: 'r1', reply: 'x', state: 'sent', n: after } }); s.reopen('a'); } s.tap('a', 'r1', { reply: 'x', heavy: true }, 0); return s.isMine('a', 'r1', 'x', { data: { code: 'already_sent', choice } }); };
   assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent' }), true);
   assert.strictEqual(at({ rev: 'r1', reply: 'y', state: 'sent' }), false);
   assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent', n: 1 }, 1), false, 'the answer before this one');
   assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sending', n: 2 }, 1), true);
+});
+
+test('the verdict is here before the repeat finds the answer: still no refusal, and it stays "sent"', () => {
+  const s = C.createStore(), err = { data: { code: 'already_sent', choice: { rev: 'r1', reply: TWO.reply, state: 'sending' } } };
+  s.tap('a', 'r1', TWO, 0);
+  s.verdict('a', { rev: 'r1', reply: TWO.reply, state: 'sent' });
+  assert.strictEqual(s.isMine('a', 'r1', TWO.reply, err), true);
+  s.refused('a', 'r1', TWO.reply, err);
+  assert.strictEqual(s.view('a', 'r1').text, 'sent: ' + TWO.reply);
 });
 
 test('persist: the same request again by itself, at once when the connection is back, and then no more', async () => {

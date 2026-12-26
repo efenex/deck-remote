@@ -10,14 +10,15 @@ import (
 )
 
 // One-tap answers for tower asks. An ask in the overview may carry `choices`
-// ([{reply,label,advice,confirm}], checked by tower's journal.py) and `choices_rev`, a
+// ([{reply,label,advice,confirm,heavy}], checked by tower's journal.py) and `choices_rev`, a
 // fingerprint of what the operator was asked (tower's overview.py). A tap posts the reply
 // over the ordinary reply endpoint with `choice_rev`; the checks here apply only to that
-// field, so a typed reply behaves as it always has.
+// field; a typed reply is only refused as the typed form of a heavy answer (tower_heavy.go).
 //
-// One accepted tap per ask revision: a double tap, a retry after a lost response, a second
-// phone or a reload all find the record and send nothing. The record is dropped from the
-// "blocked" state only when agent-deck says the text never landed.
+// One accepted tap per ask revision, and one more per "Answer again" (a heavy answer with its own
+// Face ID, tied to the send that the phone showed: choiceTakenLocked). Otherwise a double tap, a
+// retry after a lost response, a second phone or a reload all find the record and send nothing.
+// The record is dropped from the "blocked" state only when agent-deck says the text never landed.
 
 const (
 	choiceSending = "sending" // accepted, queued or being delivered

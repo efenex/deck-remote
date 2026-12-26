@@ -35,15 +35,23 @@
   function createStore() {
     // ask id -> {rev, reply, phase: sending|waiting|sent|unknown|failed|stale, error, n, after, prior, again, lost}
     //   n      the server's count of sends for this revision    after  the n that this answer follows ("Answer again")
-    //   prior  the record before it    again  no connection, being sent again    lost  one tap may send it again
+    //   prior  the record before it    again  no connection, being sent again    mine  tapped and confirmed on this phone since the app was loaded
+    //   lost   one tap may send it again: only one that is mine
     const sends = new Map();
     const reopened = new Map(); // ask id -> the record after which the operator wants to answer again
     let armed = null;        // {id, rev, reply, at}: a confirm choice after its first tap
     const same = (a, b) => !!a && !!b && a.rev === b.rev && a.n === b.n;
     const isOpen = (id, r) => !!r && (r.phase === 'sent' || r.phase === 'unknown') && same(reopened.get(id), r);
     const fromServer = (c) => c && typeof c.rev === 'string' && typeof c.reply === 'string' && {
-      rev: c.rev, reply: c.reply, error: c.error || '', n: c.n || 0, lost: c.state === 'failed',
+      rev: c.rev, reply: c.reply, error: c.error || '', n: c.n || 0,
       phase: ['failed', 'unknown', 'sent'].includes(c.state) ? c.state : 'waiting', // accepted, not delivered yet
+    };
+    // The server's record; what this phone confirmed itself stays known as such.
+    const take = (id, next) => {
+      const r = sends.get(id);
+      next.mine = !!r && !!r.mine && r.reply === next.reply && same(r, next);
+      next.lost = next.mine && next.phase === 'failed';
+      sends.set(id, next);
     };
     const store = {
       supported: false, // true once the server has shown it checks taps
@@ -61,7 +69,7 @@
         }
         armed = null;
         const after = !r || r.rev !== rev ? undefined : r.phase === 'failed' ? r.after : r.n;
-        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
+        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', mine: true, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
         return 'send';
       },
       // What the request must carry besides the answer: {after} when it follows an earlier one.
@@ -80,15 +88,19 @@
         const r = sends.get(id);
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.phase = 'waiting';
       },
-      // already_sent, and what the server has is this very answer.
+      // already_sent, and what the server has is this very answer. Its verdict can be here already.
       isMine(id, rev, reply, err) {
         const r = sends.get(id), c = err && err.data && err.data.code === 'already_sent' && fromServer(err.data.choice);
-        return !!r && !!c && r.phase === 'sending' && c.rev === rev && c.reply === reply && r.reply === reply && c.n === r.n;
+        return !!r && !!c && r.mine && c.rev === rev && c.reply === reply && r.reply === reply && c.n === r.n;
       },
       // The POST was not accepted.
       refused(id, rev, reply, err) {
         const data = (err && err.data) || {};
-        if (data.code === 'already_sent' && fromServer(data.choice)) { sends.set(id, fromServer(data.choice)); return; }
+        if (data.code === 'already_sent' && fromServer(data.choice)) {
+          const next = fromServer(data.choice), was = sends.get(id);
+          if (!(was && was.final && next.phase === 'waiting' && same(was, next) && was.reply === next.reply)) take(id, next);
+          return;
+        }
         const r = sends.get(id);
         if (!r || r.phase !== 'sending' || r.rev !== rev || r.reply !== reply) return;
         const msg = (err && err.message) || 'request failed';
@@ -106,7 +118,7 @@
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) { if (r.prior) sends.set(id, r.prior); else sends.delete(id); }
       },
       // The delivery verdict (SSE).
-      verdict(id, c) { const next = fromServer(c); if (next) sends.set(id, Object.assign(next, { final: true })); },
+      verdict(id, c) { const next = fromServer(c); if (next) take(id, Object.assign(next, { final: true })); },
       // The server's records as of an overview read. A POST of our own in flight stays.
       sync(map) {
         Object.keys(map || {}).forEach((id) => {
@@ -115,7 +127,7 @@
           // a read that left before the verdict arrived after it
           if (r && r.final && next.phase === 'waiting' && r.rev === next.rev && r.reply === next.reply && r.n === next.n) return;
           if (r && r.rev === next.rev && r.n > next.n && r.phase !== 'failed') return; // from before "Answer again"
-          sends.set(id, next);
+          take(id, next);
         });
       },
       // What became of an answer to this very revision: 'answered' (on its way, waiting for tower, or
