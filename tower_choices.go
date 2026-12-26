@@ -32,7 +32,7 @@ type choiceSend struct {
 	Reply string `json:"reply"`
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
-	N     int    `json:"n,omitempty"` // counts the sends for one revision: 0, then one more per "Answer again"
+	N     int    `json:"n,omitempty"` // counts the sends for one revision that may have landed: 0, then one more per "Answer again"
 }
 
 // choiceOffered reports whether the open ask still is the revision the button was drawn
@@ -148,7 +148,10 @@ func (s *server) reserveChoice(ask, rev, reply string, after *int) (rec choiceSe
 	prior, had := s.choices[ask]
 	rec = choiceSend{Rev: rev, Reply: reply, State: choiceSending}
 	if had && prior.Rev == rev {
-		rec.N = prior.N + 1
+		rec.N = prior.N
+		if prior.State != choiceFailed { // that one never reached tower: this one takes its place
+			rec.N++
+		}
 	}
 	s.choices[ask] = rec
 	s.saveChoicesLocked()

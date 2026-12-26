@@ -36,7 +36,7 @@
     // ask id -> {rev, reply, phase: sending|waiting|sent|unknown|failed|stale, error, n, after, prior, again, lost}
     //   n      the server's count of sends for this revision    after  the n that this answer follows ("Answer again")
     //   prior  the record before it    again  no connection, being sent again    mine  tapped and confirmed on this phone since the app was loaded
-    //   lost   one tap may send it again: only one that is mine
+    //   lost   one tap may send it again: only one that is mine    maybe  a request with it got no answer: it may be there
     const sends = new Map();
     const reopened = new Map(); // ask id -> the record after which the operator wants to answer again
     let armed = null;        // {id, rev, reply, at}: a confirm choice after its first tap
@@ -69,7 +69,7 @@
         }
         armed = null;
         const after = !r || r.rev !== rev ? undefined : r.phase === 'failed' ? r.after : r.n;
-        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', mine: true, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
+        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', mine: true, maybe: !!r && r.phase === 'failed' && r.rev === rev && r.reply === choice.reply && !!r.maybe, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
         return 'send';
       },
       // What the request must carry besides the answer: {after} when it follows an earlier one.
@@ -107,8 +107,11 @@
         if (data.code === 'ask_closed' || data.code === 'ask_changed') { r.phase = 'stale'; r.error = msg; return; }
         r.phase = 'failed';
         r.again = false;
-        r.lost = !(err && err.status) || err.unsure === true;
-        r.error = err && !err.unsure ? 'Not sent: ' + msg
+        // its own no: it looks for an earlier one first. A lost Face ID request says nothing about that one.
+        const no = !!err && (err.status < 500 || typeof data.error === 'string');
+        r.maybe = (!!err && err.unsure === true) || (r.maybe && !no);
+        r.lost = !(err && err.status) || r.maybe;
+        r.error = err && !r.maybe ? 'Not sent: ' + msg
           : 'Not confirmed: ' + msg + '. It is never sent twice.';
       },
       // The operator said no to the HOLD question, or only the card was out of date (thumbcard.js):
@@ -250,18 +253,27 @@
   // times within AGAIN_FOR_MS and as soon as the connection is back. Only for a request that the server
   // recognises when it comes twice (a tap: ask revision; a typed answer: its client_id).
   //   post(timeout)   the request. An error with a status that is the server's own answer ends it.
-  //   o.onAgain()     before each repeat; it may look first, and throws to stop
+  //   o.onAgain()     before each repeat; it may look first, and throws to stop. A look that fails
+  //                   says nothing about the answer: that stays not confirmed
+  //   o.look          also before the first one: "Send again" of an answer that got lost before
   //   o.back          a set of functions that the page calls when the connection is back
   const isLost = (e) => !!e && !e.local && (e.unsure === true || !e.status);
   async function persist(post, o) {
     const now = o.now || Date.now;
     let until = 0;
     for (let n = 0; ; n++) {
+      let stop = false;
       try {
-        if (n) await o.onAgain();
+        if (n || o.look) {
+          try { await o.onAgain(); } catch (e) {
+            stop = e.local || (e.status > 0 && e.status < 500); // it has to stop, or the server refuses to be looked at
+            e.unsure = true;
+            throw e;
+          }
+        }
         return await post(n ? 8000 : undefined);
       } catch (e) {
-        if (!isLost(e)) throw e;
+        if (stop || !isLost(e)) throw e;
         if (!until) { until = now() + (o.forMs || AGAIN_FOR_MS); if (o.onLost) o.onLost(); }
         const pause = (o.waits || AGAIN_WAIT_MS)[Math.min(n, AGAIN_WAIT_MS.length - 1)];
         if (now() + pause > until) throw e;

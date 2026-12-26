@@ -300,6 +300,42 @@ test('persist: the same request again by itself, at once when the connection is 
   assert.ok(Date.now() - t0 < 800, 'it waited for its timer');
 });
 
+test('persist: a look that fails says nothing about the answer: not confirmed, and only a no to the answer is a no', async () => {
+  const GET = (more) => Object.assign(new Error('look failed'), { unsure: false }, more); // what api('GET') throws
+  const run = async (look, more) => {
+    let now = 0, posts = 0, looks = 0;
+    const end = await C.persist(async () => { posts++; throw LOST(); }, { waits: [1, 1, 1, 1, 1], now: () => (now += 1000), onAgain: async () => { looks++; throw look; }, ...more }).catch((e) => e);
+    return { end, posts, looks };
+  };
+  let r = await run(GET());
+  assert.strictEqual(r.end.unsure, true, 'no connection');
+  assert.ok(r.posts === 1 && r.looks > 2, 'it looks again: ' + r.looks);
+  r = await run(GET({ status: 502, data: { raw: 'Bad gateway' } }));
+  assert.ok(r.end.unsure === true && r.looks > 2, 'a proxy or a server in trouble');
+  r = await run(GET({ status: 401 }));
+  assert.deepStrictEqual([r.end.unsure, r.posts, r.looks], [true, 1, 1], 'the server refused the look, not the answer');
+  r = await run(GET(), { look: true });
+  assert.deepStrictEqual([r.end.unsure, r.posts], [true, 0], 'Send again looks before it sends');
+  const no = Object.assign(new Error('no'), { status: 403, unsure: false });
+  const end = await C.persist(async () => { throw no; }, { onAgain() {} }).catch((e) => e);
+  assert.deepStrictEqual([end, end.unsure], [no, false]);
+});
+
+test('Send again whose Face ID request gets lost: the answer before it may still have arrived', () => {
+  const s = C.createStore(), c = Object.assign({}, DEL, { confirm: false });
+  s.tap('a', 'r1', c, 0); s.refused('a', 'r1', DEL.reply, LOST());
+  for (const e of [new Error('Load failed'), Object.assign(new Error('Face ID was cancelled'), { local: true })]) {
+    assert.strictEqual(s.tap('a', 'r1', c, 0), 'send');
+    s.refused('a', 'r1', DEL.reply, Object.assign(e, { unsure: false }));
+    assert.match(s.view('a', 'r1').text, /^Not confirmed: /);
+    assert.strictEqual(s.resend('a', 'r1'), DEL.reply);
+  }
+  // the server looks for the earlier one first: its own no means that there is none
+  s.tap('a', 'r1', c, 0);
+  s.refused('a', 'r1', DEL.reply, Object.assign(new Error('too many'), { status: 429, unsure: false, data: { code: 'too_many', error: 'too many' } }));
+  assert.match(s.view('a', 'r1').text, /^Not sent: too many/);
+});
+
 test('choices.js is loaded before app.js and cached by the service worker', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
