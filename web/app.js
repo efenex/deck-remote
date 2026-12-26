@@ -687,7 +687,7 @@
       paintTyped();
     } finally {
       tower.replyInFlight = false;
-      if (changed) loadTower(); // he sees the question as it is now; "Send again" then asks first
+      if (changed) loadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
       towerFlush();
     }
   }

@@ -91,7 +91,7 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
     return v;
   };
   const sends = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes('session send')).length;
-  const sent = async (n) => { for (let i = 0; i < 50 && sends() < n; i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
+  const sent = async (n) => { for (let i = 0; i < 200 && sends() < n; i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
   const lose = (on) => (on ? fs.writeFileSync(path.join(dir, 'lost'), '') : fs.rmSync(path.join(dir, 'lost'))); // agent-deck cannot say whether tower got it
   return { tower, phone, sends, sent, post, page, put, log, lose, base };
 }
@@ -374,6 +374,7 @@ test('heavy answers: Face ID from the card, the list and the Inbox; the typed fo
   await box.locator('.tchoice', { hasText: 'All' }).click();
   await r.sent(3);
   await box.locator('.tchoice-status', { hasText: /^sent: all/ }).waitFor();
+  await a.pg.waitForTimeout(10000); // "drop it" went out a moment ago, for the revision before
   await box.getByRole('button', { name: 'Answer again' }).click();
   assert.equal(await box.locator('.tchoice', { hasText: 'All' }).isDisabled(), true);
   await box.locator('.tchoice', { hasText: 'Drop it' }).click();

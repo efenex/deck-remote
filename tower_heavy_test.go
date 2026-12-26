@@ -164,7 +164,8 @@ func TestHeavyAnswerNeedsItsOwnFaceID(t *testing.T) {
 
 func TestUsedFaceIDIsSpent(t *testing.T) {
 	h := newHeavyEnv(t)
-	as := h.faceID(t, h.tok, h.a, tap("card heavy"))
+	// the iPhone's passkey never counts, so its counter does not catch a second use either
+	as := h.a.get(t, h.pk.options(h.pk.req("POST", "/api/rc/tower/reply/challenge", h.tok, tap("card heavy"))))
 	if code, out := h.post(h.tok, tap("card heavy", m{"assertion": as})); code != 202 {
 		t.Fatalf("%d %v", code, out)
 	}
