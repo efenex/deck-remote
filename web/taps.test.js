@@ -25,8 +25,13 @@ test('a fold is there at once, two side by side, and a refused one is put back w
   assert.equal(f.folded('ask:a', true), false);
   waits[0].ok(); await tick();
   assert.equal(f.running(), false);
-  f.set('ask:b', false);
-  assert.equal(f.note('ask:b'), '', 'a new try takes the old reason away');
+  f.retry('ask:b');
+  assert.deepEqual([f.note('ask:b'), f.folded('ask:b', true), calls.length], ['', false, 3], 'one way to try again, and the old reason goes');
+  waits[2].no(new Error('still not')); await tick();
+  f.read(200, () => true);
+  assert.equal(f.note('ask:b'), 'Not opened: still not');
+  f.read(300, () => false);
+  assert.equal(f.note('ask:b'), '', 'opened elsewhere meanwhile: no longer news');
 });
 
 test('a list asked for before the server had the fold does not undo it; a later one is the truth', async () => {

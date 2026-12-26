@@ -20,16 +20,16 @@ async function rig(t) {
       document.addEventListener('pointerdown', () => { t0 = performance.now(); window.felt = null; }, true);
       new MutationObserver((list) => {
         if (!t0 || window.felt) return;
-        const m = list.find((x) => !(x.target.closest && x.target.closest('#connText,#listFreshness,#towerAsOf')));
+        const m = list.find((x) => !(x.target.closest && x.target.closest('#connStrip,#connText,#sheetConnection,.title-led,#listFreshness,#towerAsOf')));
         if (m) window.felt = { ms: Math.round(performance.now() - t0), on: (m.target.className || m.target.id || m.target.nodeName).toString().slice(0, 60) };
       }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
       window.sinceTap = () => Math.round(performance.now() - t0);
     });
   });
-  const s = { page, slow: 0, dead: false, acts: [], replies: [], refuse: null, running: 0, most: 0, more: '',
+  const s = { page, slow: 0, dead: false, acts: [], replies: [], refuse: null, trim: new Set(), noModel: false, running: 0, most: 0, more: '',
     folded: new Set(['one', 'two', 'four']), closed: new Set(), sections: new Set() };
   const ask = (id, i) => ({ kind: 'ask', id, key: 'ask:' + id, status: 'waiting', fold_ok: true, confirm_ok: true, summary: 'Summary of ' + id, head: id, folded: s.folded.has(id) ? { since: '2026-12-26T21:00:00Z' } : null,
-    blocks: [{ k: 'p', t: 'The question of ' + id + (id === 'three' ? s.more : '') }, { k: 'p', t: 'see reports/' + id + '.md' }, ...Array.from({ length: 6 }, (_, n) => ({ k: 'p', t: `line ${n} of ${id}` }))],
+    blocks: s.trim.has(id) && (s.folded.has(id) || s.trim.has('always')) ? [] : [{ k: 'p', t: 'The question of ' + id + (id === 'three' ? s.more : '') }, { k: 'p', t: 'see reports/' + id + '.md' }, ...Array.from({ length: 6 }, (_, n) => ({ k: 'p', t: `line ${n} of ${id}` }))],
     ...(id === 'three' ? { choices: [{ reply: 'yes', label: 'Yes', heavy: false }], choices_rev: 'r1' } : {}) });
   const model = () => ({ header: 'Fixture', generated_at: new Date().toISOString(), sections: [
     { id: 'waiting', title: 'WAITING', count: 6, folded: null, items: ['one', 'two', 'three', 'four', 'five', 'six'].filter((x) => !s.closed.has(x)).map(ask) },
@@ -50,7 +50,7 @@ async function rig(t) {
     }
     if (p.endsWith('/reply')) { s.replies.push(body); return json({ requestId: 'r' + s.replies.length }, 202); }
     if (p.endsWith('/whoami')) return json({ actions_enabled: true, act: true, host: 'griffin' });
-    if (p.endsWith('/model')) return json({ model: model() });
+    if (p.endsWith('/model')) return s.noModel ? r.abort() : json({ model: model() });
     if (p.endsWith('/doc')) return json({ path: '/x/reports/one.md', size: 9, content: '# A page\n', sha256: 'x' });
     if (p.endsWith('/tower')) return json({ enabled: true, choice_sends: {}, overview: { generated_at: new Date().toISOString(), counts: { waiting: 6 } } });
     return json({});
@@ -95,6 +95,45 @@ test('a slow server: a fold is drawn at once, a second tap counts too, a refused
   assert.equal(await s.isOpen('four'), true);
   await s.card('four').getByText('Not opened: not a foldable open ask').waitFor();
   assert.equal(await s.isOpen('four'), false, 'refused, and still open');
+  s.refuse = null;
+  await s.card('four').getByRole('button', { name: 'Try again' }).tap();
+  assert.equal(await s.isOpen('four'), true);
+  await s.page.waitForTimeout(1200);
+  assert.deepEqual([await s.isOpen('four'), await s.card('four').locator('.tap-note:visible').count(), s.folded.has('four')], [true, 0, false]);
+});
+
+test('the text of an ask that the list had only the head of: it comes, or it says so and can be asked for again', { timeout: 60e3 }, async (t) => {
+  const s = await rig(t);
+  s.trim = new Set(['one', 'two']);
+  await s.reload(); await s.page.waitForTimeout(400);
+  s.slow = 500;
+  await s.head('one').tap();
+  await s.card('one').getByText('Loading the text…').waitFor({ timeout: 400 });
+  await s.card('one').getByText('The question of one').waitFor({ timeout: 5000 });
+  assert.equal(await s.card('one').getByText('Loading the text').count(), 0);
+  s.slow = 0; s.noModel = true;
+  await s.head('two').tap();
+  await s.card('two').getByText(/^The text did not come: /).waitFor({ timeout: 5000 });
+  assert.equal(await s.isOpen('two'), true);
+  s.slow = 500;
+  await s.card('two').getByRole('button', { name: 'Try again' }).tap();
+  await s.card('two').getByText('Loading the text…').waitFor({ timeout: 400 });
+  await s.card('two').getByText(/^The text did not come: /).waitFor({ timeout: 5000 });
+  s.slow = 0; s.noModel = false;
+  await s.card('two').getByRole('button', { name: 'Try again' }).tap({ timeout: 3000 }).catch(() => {}); // it may have come by itself
+  await s.card('two').getByText('The question of two').waitFor({ timeout: 5000 });
+  s.trim = new Set(['four', 'always']); // tower has no text for it at all
+  await s.reload(); await s.page.waitForTimeout(400);
+  await s.head('four').tap();
+  await s.card('four').getByText(/^The text did not come: tower’s list has none/).waitFor({ timeout: 5000 });
+});
+
+test('two actions, one right after the other: both reach the server', { timeout: 60e3 }, async (t) => {
+  const s = await rig(t);
+  s.slow = 1000;
+  for (const id of ['five', 'six']) await s.card(id).locator('button', { hasText: 'Close' }).tap();
+  await s.page.waitForTimeout(7000);
+  assert.deepEqual(s.acts, [['close', 'five'], ['close', 'six']]);
 });
 
 test('an action that must wait says so on its button; a double tap on an answer sends once', { timeout: 120e3 }, async (t) => {
@@ -176,7 +215,7 @@ test('every kind of thing that can be tapped has a pressed look, and it goes aga
 
 if (process.env.MEASURE) test('measured: from the tap to the first change, and to the result', { timeout: 180e3 }, async (t) => {
   const rows = [];
-  for (const [net, slow] of [['3 s per request', SLOW], ['no network', -1]]) {
+  const part = async ([net, slow], half) => {
     const things = {
       'folded ask': async (s) => { await s.head('one').tap(); return () => s.isOpen('one'); },
       'section head': async (s) => { const h = s.page.locator('.tsechead', { hasText: 'IN FLIGHT' }); await h.tap(); return async () => (await h.innerText()).includes('▸'); },
@@ -188,7 +227,7 @@ if (process.env.MEASURE) test('measured: from the tap to the first change, and t
       'Inbox tab': async (s) => { await s.page.locator('.tab[data-tab="inbox"]').tap(); return () => s.page.locator('#screenInbox').isVisible(); },
     };
     const s = await rig(t);
-    for (const [name, go] of Object.entries(things)) {
+    for (const [name, go] of Object.entries(things).filter((_, i) => i % 2 === half)) {
       s.slow = 0; s.dead = false; s.folded = new Set(['one', 'two', 'four']); s.closed.clear(); s.sections.clear();
       await s.page.reload(); await s.page.locator('#tabTower').tap(); await s.card('six').waitFor(); await s.page.waitForTimeout(500);
       if (slow < 0) s.dead = true; else s.slow = slow;
@@ -198,6 +237,8 @@ if (process.env.MEASURE) test('measured: from the tap to the first change, and t
       const f = await s.felt();
       rows.push([net, name, f.ms === Infinity ? 'nothing in 6 s' : f.ms + ' ms', end == null ? 'not within 7 s' : end + ' ms', f.on]);
     }
-  }
+  };
+  await Promise.all([['3 s per request', SLOW], ['no network', -1]].flatMap((net) => [part(net, 0), part(net, 1)]));
+  rows.sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1]));
   console.log(rows.map((r) => 'MEASURED | ' + r.join(' | ')).join('\n'));
 });

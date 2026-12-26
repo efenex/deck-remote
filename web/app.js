@@ -579,10 +579,45 @@
 
   tower.work = DeckTaps.createWork({ changed: () => paintTaps() });
   tower.folds = DeckTaps.createFolds({
-    changed: (key, redraw) => { if (redraw) redrawFold(key); else paintTaps(); },
+    changed: (key, redraw) => {
+      if (redraw) redrawFold(key); else paintTaps();
+      const f = tower.folds.get(key);
+      if (f && f.state === 'sent' && !f.want && lacksText(key)) loadText(key);
+    },
     // folding twice is the same as once, so a lost request goes again by itself (choices.js persist)
     send: (key, folded, lost) => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/act', { op: folded ? 'fold' : 'unfold', id: key.startsWith('section:') ? key : key.slice(key.indexOf(':') + 1) }, false, ms), { back: connectionBack, onLost: lost, onAgain: () => {} }),
   });
+
+  // The parts of the list that fold: an ask, a request or a suggestion by its key, a section by section:<id>.
+  function foldItem(key) {
+    const secs = (tower.model && tower.model.sections) || [];
+    return key.startsWith('section:') ? secs.find((x) => 'section:' + x.id === key) : secs.flatMap((x) => x.items || []).find((x) => x.key === key);
+  }
+  // Tower trims what is folded when its list gets too long. The text is asked for when tower knows that
+  // it is open; it comes, or it says that it did not, with one way to try again.
+  const texts = new Map(); // key -> 'loading', or why it did not come
+  function lacksText(key) {
+    const x = foldItem(key);
+    if (!x) return false;
+    return key.startsWith('section:') ? Number(x.count) > 0 && !(x.items || []).length : x.kind === 'ask' && !(x.blocks || []).length;
+  }
+  async function loadText(key) {
+    if (texts.get(key) === 'loading') return;
+    texts.set(key, 'loading');
+    redrawFold(key);
+    let why = '';
+    try { await loadTower(true); } catch (e) { why = e.message || String(e); }
+    if (lacksText(key)) texts.set(key, why || 'tower’s list has none'); else texts.delete(key);
+    redrawFold(key);
+  }
+  function textNote(key) {
+    const why = texts.get(key);
+    if (!lacksText(key) || (!why && !tower.folds.get(key))) return null;
+    if (!why || why === 'loading') return el('div', 'thint', 'Loading the text…');
+    const n = el('div', 'thint', 'The text did not come: ' + why + ' ');
+    n.append(towerBtn('Try again', '', () => loadText(key)));
+    return n;
+  }
 
   async function initTower() {
     // The overview (counts for the badge) and whoami load concurrently; the badge
@@ -627,7 +662,7 @@
     const mdP = api('GET', '/api/rc/tower/model').then((r) => {
       tower.model = (r && r.model) || null;
       tower.modelError = tower.model ? '' : ((r && r.error) || 'model unavailable');
-      if (tower.model) { tower.folds.read(askedAt); tower.work.clear(); }
+      if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP]);
     if (tower.loaded) renderTower();
@@ -1500,13 +1535,15 @@
     return b;
   }
   // One line under what was tapped: what it waits for, or why it did not work.
-  function tapNote(parent, node, text, kind) {
+  function tapNote(parent, node, text, kind, again) {
     let n = node.tapNote;
     if (!text) { if (n) n.hidden = true; return; }
     if (!n) { n = node.tapNote = el('div', 'tap-note'); n.setAttribute('role', 'status'); parent.append(n); }
     n.hidden = false;
     n.className = 'tap-note' + (kind ? ' ' + kind : '');
-    if (n.textContent !== text) n.textContent = text;
+    if (n.said === text) return;
+    n.said = n.textContent = text;
+    if (again) n.append(' ', towerBtn('Try again', '', again));
   }
   function paintWork(b) {
     const w = tower.work.get(b.dataset.work), label = b.dataset.label;
@@ -1525,7 +1562,10 @@
     if (f.state === 'again') return ['No connection, trying again. Tower does not know this yet.', ''];
     return [Date.now() - f.at >= DeckTaps.SLOW_MS ? waitWord('send') : '', ''];
   }
-  function paintFold(node) { const [text, kind] = foldNote(node.dataset.key); tapNote(node, node, text, kind); }
+  function paintFold(node) {
+    const key = node.dataset.key, [text, kind] = foldNote(key);
+    tapNote(node, node, text, kind, kind === 'err' ? () => tower.folds.retry(key) : null);
+  }
   let tapsTimer = null;
   function paintTaps() {
     $$('#towerList [data-work]').forEach(paintWork);
@@ -1538,13 +1578,14 @@
   // act folds for itself only.
   function towerFold(key, want) {
     tower.localFold.delete(key);
+    if (texts.get(key) !== 'loading') texts.delete(key);
     if (tower.act) tower.folds.set(key, want);
     else { tower.localFold.set(key, want); redrawFold(key); }
   }
   function redrawFold(key) {
     const old = $$('#towerList [data-key]').find((n) => n.dataset.key === key);
-    const it = tower.model && (tower.model.sections || []).flatMap((x) => x.items || []).find((x) => x.key === key);
-    if (!old || !old.replaceWith || !it || it.kind === 'suggest') { renderTower(true); return; }
+    const it = foldItem(key);
+    if (!old || !old.replaceWith || !it || it.kind === 'suggest' || key.startsWith('section:')) { renderTower(true); return; }
     const card = towerItemCard(it);
     old.replaceWith(card);
     // folded from the button at its end: what is left of it stays in sight
@@ -1647,7 +1688,8 @@
       if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + DeckMarkdown.unmarked(it.hold)), 'st_hold'));
       if ((it.waits || []).length) card.append(towerStyle(el('div', 'twaits', towerWaits(it.waits)), 'warn'));
       card.append(towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
-      if (!(it.blocks || []).length && tower.folds.get(it.key)) card.append(el('div', 'thint', 'Loading the text…')); // the list had only the head
+      const noText = textNote(it.key); // the list had only the head
+      if (noText) card.append(noText);
       const choices = towerChoiceBox(it.id, it);
       if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));
@@ -1708,7 +1750,7 @@
       const sugFolded = sec.items.filter((it) => it.kind === 'suggest' && towerFoldedNow(it));
       const shown = sec.items.filter((it) => !(it.kind === 'suggest' && towerFoldedNow(it)));
       const nSugFolded = sugFolded.length || (sec.id === 'suggested' && m.counts && Number(m.counts.suggested_folded)) || 0;
-      if (!shown.length && !nSugFolded) { list.append(el('div', 'thint', Number(sec.count) > 0 && tower.folds.get(key) ? 'Loading…' : '(nothing)')); return; }
+      if (!shown.length && !nSugFolded) { list.append(textNote(key) || el('div', 'thint', '(nothing)')); return; }
       let grp = null;
       shown.forEach((it) => {
         if (it.group && it.group !== grp) { grp = it.group; list.append(towerStyle(el('div', 'tgroup', '── ' + grp + ' ──'), 'dim')); }

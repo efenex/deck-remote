@@ -80,7 +80,7 @@
   function createFolds(o) {
     const now = o.now || Date.now, changed = o.changed || (() => {});
     const all = new Map(); // key -> {want, base, state: sending|again|sent, at}
-    const notes = new Map(); // key -> why the last one was put back
+    const notes = new Map(); // key -> {text, want}: why the last one was put back
     async function push(key) {
       const f = all.get(key);
       for (;;) {
@@ -88,7 +88,7 @@
         try { await o.send(key, sent, () => { f.state = 'again'; changed(key, false); }); } catch (e) {
           if (f.want !== sent) { f.state = 'sending'; continue; } // tapped again meanwhile: that one counts
           all.delete(key);
-          notes.set(key, (sent ? 'Not folded' : 'Not opened') + ': ' + ((e && e.message) || e));
+          notes.set(key, { text: (sent ? 'Not folded' : 'Not opened') + ': ' + ((e && e.message) || e), want: sent });
           changed(key, true);
           return;
         }
@@ -97,11 +97,13 @@
         f.state = 'sending';
       }
     }
-    return {
+    const folds = {
       // what to draw, given what tower's list says
       folded: (key, says) => { const f = all.get(key); return f ? f.want : !!says; },
       get: (key) => all.get(key) || null,
-      note: (key) => notes.get(key) || '',
+      note: (key) => (notes.get(key) || { text: '' }).text,
+      // the one that was put back, once more
+      retry(key) { const n = notes.get(key); return n ? folds.set(key, n.want) : Promise.resolve(); },
       set(key, want) {
         notes.delete(key);
         const f = all.get(key);
@@ -111,9 +113,14 @@
         return push(key);
       },
       // A list that was asked for after the server had the fold is the truth; an older one is not.
-      read(askedAt) { [...all].forEach(([k, f]) => { if (f.state === 'sent' && f.at <= askedAt) all.delete(k); }); },
+      // says(key): folded in that list? A failure is no news once the list shows what was wanted.
+      read(askedAt, says) {
+        [...all].forEach(([k, f]) => { if (f.state === 'sent' && f.at <= askedAt) all.delete(k); });
+        if (says) [...notes].forEach(([k, n]) => { if (says(k) === n.want) notes.delete(k); });
+      },
       running: () => [...all.values()].some((f) => f.state !== 'sent'),
     };
+    return folds;
   }
 
   // --- one button or link that starts a request and is not drawn again meanwhile -------------------
