@@ -241,7 +241,7 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 // after deploy, that `tailscale serve` really stamps the login (and overrides a
 // forged one): curl it with and without a fake header.
 func (s *server) handleTowerWhoami(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"login": tsLogin(r), "operator_set": s.cfg.towerOperator != "", "actions_enabled": s.tower != nil && s.cfg.towerOperator != ""}
+	out := map[string]any{"host": sentHost(), "login": tsLogin(r), "operator_set": s.cfg.towerOperator != "", "actions_enabled": s.tower != nil && s.cfg.towerOperator != ""}
 	tok := bearerHeaderOnly(r)
 	if dt, ok := s.tokens.find(tok); ok {
 		out["device"] = dt.Name

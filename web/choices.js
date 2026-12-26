@@ -69,9 +69,11 @@
         }
         armed = null;
         const after = !r || r.rev !== rev ? undefined : r.phase === 'failed' ? r.after : r.n;
-        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', mine: true, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
+        sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', at: now, mine: true, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
         return 'send';
       },
+      // under way for two seconds or more, and not for want of a connection
+      slow(id, now) { const r = sends.get(id); return !!r && r.phase === 'sending' && !r.again && now - r.at >= 2000; },
       // What the request must carry besides the answer: {after} when it follows an earlier one.
       extra(id) { const r = sends.get(id); return r && r.after !== undefined ? { after: r.after } : {}; },
       // "Answer again": the heavy buttons of a revision that has an answer already (their typed form is
@@ -161,8 +163,8 @@
     return store;
   }
 
-  // The buttons of one ask, or null. send(id, rev, choice) posts; changed() repaints every box.
-  function box(doc, id, ask, store, send, changed) {
+  // The buttons of one ask, or null. word() says what a slow send waits for. send(id, rev, choice) posts; changed() repaints every box.
+  function box(doc, id, ask, store, send, changed, word) {
     const data = read(ask);
     if (!data) return null;
     const node = (tag, cls) => { const n = doc.createElement(tag); n.className = cls; return n; };
@@ -217,7 +219,7 @@
         if (c.advice) tag('tower\u2019s advice');
         if (c.heavy) tag(confirming ? 'then Face ID' : 'Face ID');
       });
-      status.textContent = v.text;
+      status.textContent = v.text + (word && store.slow(id, now) ? ' · ' + word() : '');
       status.className = 'tchoice-status' + (v.kind ? ' ' + v.kind : '');
       status.hidden = !v.text;
     };

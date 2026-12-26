@@ -45,7 +45,7 @@ function makeEnv(notifs, seenAt, routes) {
     navigator: { serviceWorker: { addEventListener() {}, register: async () => ({}), ready: new Promise(() => {}) }, clipboard: {} }, location: { href: 'http://x/', origin: 'http://x', search: '', hash: '', pathname: '/' },
     history: { replaceState() {} }, fetch, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     URL, URLSearchParams, EventSource: function () { this.readyState = 1; this.close = () => { this.readyState = 2; }; Promise.resolve().then(() => { if (this.readyState === 1 && this.onopen) this.onopen(); }); }, WebSocket: function () { this.close = () => {}; },
-    DeckRecovery: require('./recovery.js'), DeckNetwork: require('./network.js'), DeckGestures: { wireSwipeDismiss: () => () => {} }, DeckMarkdown: Object.assign({}, require('./markdown.js'), { render: (s) => String(s) }), DeckThread: {}, DeckPulse: require('./pulse.js'), DeckPair: require('./pair.js'), DeckVersion: require('./version.js'), DeckDrafts: require('./towerdraft.js'), Notification: { permission: 'default' },
+    DeckRecovery: require('./recovery.js'), DeckNetwork: require('./network.js'), DeckGestures: { wireSwipeDismiss: () => () => {} }, DeckMarkdown: Object.assign({}, require('./markdown.js'), { render: (s) => String(s) }), DeckThread: {}, DeckPulse: require('./pulse.js'), DeckPair: require('./pair.js'), DeckVersion: require('./version.js'), DeckDrafts: require('./towerdraft.js'), DeckTaps: require('./taps.js'), DeckChoices: require('./choices.js'), Notification: { permission: 'default' },
     confirm: () => true, requestAnimationFrame: (f) => f(), AbortController, Date, Promise, JSON, Math, Set, Map, Array, Object, String, Number, Error,
   };
   ctx.window = Object.assign(win, ctx);
@@ -439,7 +439,8 @@ test('Tower tab suggestions: folded ones hide behind "N folded"; Fold posts the 
   const fold = t.find((n) => /\btbtn\b/.test(n.className || '') && n.textContent === 'Fold')[0];
   await t.click(fold);
   assert.deepStrictEqual(t.posts, [{ op: 'fold', id: 'sg-a' }]);
-  const unfold = t.find((n) => /\btbtn\b/.test(n.className || '') && n.textContent === 'Unfold')[0];
+  assert.match(t.text(t.find((n) => /\btsugfolded\b/.test(n.className || ''))[0]), /^2 folded/, 'drawn at once');
+  const unfold = t.find((n) => /\btbtn\b/.test(n.className || '') && n.textContent === 'Unfold').pop(); // sg-b, the one that was folded
   await t.click(unfold);
   assert.deepStrictEqual(t.posts[1], { op: 'unfold', id: 'sg-b' });
 });

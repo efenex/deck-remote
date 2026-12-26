@@ -104,9 +104,9 @@
       // The answer to post. The same text again, while nobody knows about the first, is the same answer.
       begin(ask, text) {
         const r = mine.get(ask);
-        if (open(r) && r.text === text) { settle(r, 'posting'); save(); return r.client; }
+        if (open(r) && r.text === text) { settle(r, 'posting'); r.postedAt = now(); save(); return r.client; }
         const client = newId();
-        mine.set(ask, { client, text, phase: 'posting', id: '', error: '', at: now() });
+        mine.set(ask, { client, text, phase: 'posting', id: '', error: '', at: now(), postedAt: now() });
         save();
         return client;
       },
@@ -164,7 +164,7 @@
         if (!r) return null;
         const q = r.text ? ': “' + r.text + '”' : '';
         switch (r.phase) {
-          case 'posting': return { kind: 'warn', text: r.again ? 'No connection, sending again' + q : 'Sending…' };
+          case 'posting': return { kind: 'warn', text: r.again ? 'No connection, sending again' + q : 'Sending…', since: r.again ? 0 : r.postedAt };
           case 'waiting': return { kind: 'warn', text: 'Waiting for tower' + q };
           case 'sent': return { kind: 'sent', text: 'Delivered to tower' + q };
           case 'failed': return { kind: 'err', text: 'Not delivered (' + (r.error || 'no reason given') + ')' + q, restore: r.text, resend: r === mine.get(ask) && !r.no ? r.text : '' };
