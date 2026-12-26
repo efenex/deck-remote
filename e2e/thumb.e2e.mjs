@@ -90,8 +90,9 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
     v.open = async () => { await openApp(pg, (faceID ? origin : base) + '/', '#tabTower', 'visible'); await pg.locator('#tabTower').click(); await v.thumb.waitFor(); };
     return v;
   };
-  const sends = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes('session send')).length;
-  const sent = async (n) => { for (let i = 0; i < 200 && sends() < n; i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
+  const lines = (what) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes(what)).length;
+  const sends = () => lines('session send');
+  const sent = async (n) => { for (let i = 0; i < 200 && (sends() < n || lines('stdin: (answered by') < n); i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
   const lose = (on) => (on ? fs.writeFileSync(path.join(dir, 'lost'), '') : fs.rmSync(path.join(dir, 'lost'))); // agent-deck cannot say whether tower got it
   return { tower, phone, sends, sent, post, page, put, log, lose, base };
 }
