@@ -103,6 +103,12 @@ func heavyTyped(ask map[string]any, text string) string {
 	return ""
 }
 
+// looksConfirmed: a typed text that could pass for the line which deck-remote itself writes to tower.
+func looksConfirmed(text string) bool {
+	f := foldAnswer(text)
+	return strings.Contains(f, "deck remote reply") || strings.Contains(f, "confirmed with face id")
+}
+
 // heavyNote is what the line to tower says about it.
 func heavyNote(ask map[string]any, rev string, faceID passkeyReceipt, rec choiceSend) string {
 	if faceID.Method != "" {

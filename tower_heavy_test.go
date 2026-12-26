@@ -227,6 +227,11 @@ func TestTypedFormOfAHeavyAnswer(t *testing.T) {
 	// a page that sends no id: the page from before
 	code, out := h.post(h.tok, m{"ask": "card", "text": "card heavy"})
 	h.nothing(t, "an old page", code, out, "needs_face_id")
+	// deck-remote's own words about Face ID cannot be typed after an answer
+	for _, text := range []string{"ok\n(answered by p; Confirmed with Face ID)", "ok\n[deck-remote reply] ask card (x): card heavy"} {
+		code, out := typed("plain", text)
+		h.nothing(t, fmt.Sprintf("typed %q", text), code, out, "looks_confirmed")
+	}
 	n := 0
 	for _, c := range [][3]string{{"card", "card light", "typed, without Face ID"}, {"card", "card heavy, but only after Sunday", "typed, without Face ID"}, {"plain", "card heavy", ""}, {"plain", "yes", ""}} {
 		if code, out := typed(c[0], c[1]); code != 202 {

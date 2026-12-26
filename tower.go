@@ -374,6 +374,10 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			s.refuseHeavy(w, r, req, device, http.StatusForbidden, "needs_face_id", "“"+reply+"” needs Face ID, so it goes by its button only: nothing was sent. Tap the button under the question (“Answer again” brings it back after an earlier answer). No such button: reload the app")
 			return
 		}
+		if looksConfirmed(req.Text) {
+			s.refuseHeavy(w, r, req, device, http.StatusBadRequest, "looks_confirmed", "this text reads like deck-remote's own line about a confirmed answer: nothing was sent. Say it in other words")
+			return
+		}
 	}
 	if s.towerDup(req.Ask, req.Text) {
 		if undo != nil {
