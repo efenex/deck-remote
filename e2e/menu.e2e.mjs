@@ -71,8 +71,9 @@ test('two answers entered: same request becomes a review with reachable Submit; 
   assert.deepEqual(posts[0].answers, [{ id: 'q0', answer: 'Two' }, { id: 'q1', answer: 'One' }]);
   // A fast host can send delivery progress before the POST receipt arrives.
   await page.route('**/api/rc/ask?*', async r => {
-    await page.evaluate(() => window.menuEvents.onmessage({ data: JSON.stringify({ type: 'ask-state', sessionId: 's1', requestId: 'r-follow', sendId: 's-follow', state: 'delivered' }) }));
-    await r.fulfill({ status: 202, json: { requestId: 'r-follow' } });
+    const { requestId } = r.request().postDataJSON(); // made by the page, echoed by the server
+    await page.evaluate(id => window.menuEvents.onmessage({ data: JSON.stringify({ type: 'ask-state', sessionId: 's1', requestId: id, sendId: 's-follow', state: 'delivered' }) }), requestId);
+    await r.fulfill({ status: 202, json: { requestId } });
   });
   const sent = page.waitForRequest(r => new URL(r.url()).pathname === '/api/rc/ask' && r.method() === 'POST');
   await page.locator('#composerInput').fill('follow up'); await page.locator('.send-btn').tap();

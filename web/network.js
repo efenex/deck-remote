@@ -21,6 +21,16 @@
   function answerBudget(questions) {
     return Math.min(120000, 20000 + 15000 * Math.max(1, questions | 0));
   }
+  // May a failed request have done its work all the same? Yes when no answer came, when the answer is
+  // not the server's own (a proxy's 502/504), or when the server says so itself (`unknown`). Every
+  // other error of the server means that nothing was started or sent. A read, or the request for a
+  // Face ID challenge, does nothing.
+  function unsure(method, path, status, data) {
+    if (method === 'GET' || /\/challenge(\?|$)/.test(path)) return false;
+    if (!status) return true;
+    if (data && data.unknown === true) return true;
+    return status >= 500 && !(data && typeof data.error === 'string');
+  }
   function retryDelay(failures) { return Math.min(30000, 1000 * Math.pow(2, Math.min(failures, 5))); }
   function feedback(s, now = Date.now()) {
     const contact = s.lastContact ? new Date(s.lastContact).toISOString() : 'never';
@@ -29,7 +39,7 @@
       ' · last error: ' + (s.error || 'connection lost') + ' · last contact: ' + contact +
       ' · cached data may be stale' + (s.failures >= 3 ? ' · Host may be asleep.' : '');
   }
-  const api = { request, answerBudget, retryDelay, feedback };
+  const api = { request, unsure, answerBudget, retryDelay, feedback };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckNetwork = api;
 })(typeof window !== 'undefined' ? window : globalThis);

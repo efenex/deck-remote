@@ -225,7 +225,7 @@ func (d *ptDeck) key(se *ptSession, kind, v string) {
 	d.log = append(d.log, map[string]any{"t": time.Now().UnixMilli(), "session": se.ID, "op": "key", "kind": kind, "value": v})
 	switch se.Kind {
 	case "approval":
-		if kind == "enter" {
+		if kind == "text" && v == "1" {
 			se.Kind = "idle"
 		}
 	case "static":

@@ -116,6 +116,7 @@
         return data;
       }, timeoutMs || (multipart ? 60000 : 12000));
     } catch (e) {
+      e.unsure = DeckNetwork.unsure(method, path, e.status, e.data);
       if (!e.status && e.message !== 'unauthorized') {
         connection.error = e.message || 'Network request failed';
         connection.offline = true;
@@ -161,7 +162,7 @@
     // permission prompt) + stall (a frozen/hung spinner) + error ON; finished
     // (every completed turn) and idle OFF — turn-completion pings are opt-in.
     // sortGroupsByActivity ON by default (most-recent/working groups float up).
-    return Object.assign({ approve: true, finished: false, stall: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
+    return Object.assign({ approve: true, finished: false, stall: true, files: true, error: true, idle: false, quietOn: false, quietStart: '22:00', quietEnd: '07:00', sortGroupsByActivity: true }, p);
   }
   // The app's own storage writes (token, prefs): a sent file's stores share the
   // origin quota, so a full quota drops those first (sentfile.js safeSet).
@@ -560,6 +561,7 @@
     // towerdraft.js): per ask id, persisted. renderPending: a refresh deferred while the operator
     // is typing / mid-tap / sending; replyInFlight: a reply is being confirmed or posted.
     backlogDeferDate: '', drafts: window.DeckDrafts.createStore((() => { try { return localStorage; } catch (_) { return null; } })()),
+    sends: window.DeckDrafts.createSends((() => { try { return localStorage; } catch (_) { return null; } })()),
     renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0 };
 
   async function initTower() {
@@ -645,28 +647,40 @@
     tower.replyInFlight = true; // no rebuild between the confirm and the answer: ta / btn stay live
     try {
       if (!confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
-      btn.disabled = true;
+      const client = tower.sends.begin(askId, text);
+      paintTyped();
       try {
-        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text });
-        toast('Reply sent', 'tower will journal ask ' + askId + ' as answered (' + ((r && r.requestId) || '') + ')');
-        // the draft goes only now, and only if it is still what was sent (more typed meanwhile stays)
-        // (the store, not ta, is the truth: the operator's own fold tap during the POST may have replaced the box)
-        if (tower.drafts.get(askId).trim() === text) tower.drafts.clear(askId);
-        if ((ta.value || '').trim() === text) ta.value = '';
-        $$('#towerList textarea').forEach((t) => { if (t.dataset.ask === askId && (t.value || '').trim() === text) t.value = ''; });
+        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client });
+        tower.sends.accepted(askId, client, r); // the draft stays until tower has it
       } catch (e) {
-        toast('Reply refused', e.message || String(e)); // the draft stays
-      } finally { btn.disabled = false; }
+        const sure = !e.unsure;
+        tower.sends.refused(askId, client, sure, e.message || String(e));
+        toast(sure ? 'Reply refused' : 'No answer', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
+      }
+      paintTyped();
     } finally {
       tower.replyInFlight = false;
       towerFlush();
     }
   }
 
+  // Shows what became of typed answers, and drops a draft only once tower has that very text
+  // (more typed meanwhile stays).
+  function paintTyped() {
+    tower.sends.asks().forEach((askId) => {
+      const text = tower.sends.takeDelivered(askId);
+      if (text == null) return;
+      if (tower.drafts.get(askId).trim() === text) tower.drafts.clear(askId);
+      $$('#towerList textarea').forEach((t) => { if (t.dataset.ask === askId && (t.value || '').trim() === text) t.value = ''; });
+    });
+    $$('.treplywrap').forEach((b) => { if (b.paint) b.paint(); });
+  }
+
   // One-tap answers (choices.js): the same road as a typed reply, plus the ask revision tapped.
   const choiceStore = window.DeckChoices ? window.DeckChoices.createStore() : null;
   // Every tower read carries the server's send records; an older server has none and gets no buttons.
   function takeChoiceSends(r) {
+    if (r && r.typed_sends) { tower.sends.sync(r.typed_sends); paintTyped(); }
     if (!choiceStore || !r || !r.overview) return;
     choiceStore.supported = !!r.choice_sends;
     choiceStore.sync(r.choice_sends);
@@ -702,7 +716,7 @@
       choiceStore.refused(askId, rev, choice.reply, e);
       paintChoices();
       const code = e.data && e.data.code;
-      toast(code === 'already_sent' ? 'Already answered' : 'Reply refused', e.message || String(e));
+      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : 'Reply refused', e.message || String(e));
       if (code === 'ask_closed' || code === 'ask_changed') {
         if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
       }
@@ -715,13 +729,32 @@
     const ta = document.createElement('textarea'); ta.placeholder = 'Answer this ask… (goes to tower)';
     ta.dataset.ask = askId;
     ta.value = tower.drafts.get(askId);
-    ta.addEventListener('input', () => tower.drafts.set(askId, ta.value));
+    ta.addEventListener('input', () => { tower.drafts.set(askId, ta.value); wrap.paint(); });
     const rb = el('button', '', 'Reply');
     // a tap on Reply must not blur the box first (the blur would let a pending refresh rebuild it)
     rb.addEventListener('mousedown', (e) => e.preventDefault());
     rb.addEventListener('click', () => towerReply(askId, ta, rb));
     rr.append(ta, rb);
-    return rr;
+    const wrap = el('div', 'treplywrap');
+    const line = el('div', 'tchoice-status');
+    line.setAttribute('role', 'status');
+    const back = towerBtn('Use this text again', '', () => {
+      const v = tower.sends.view(askId);
+      ta.value = (v && v.restore) || '';
+      tower.drafts.set(askId, ta.value);
+      wrap.paint();
+    });
+    wrap.paint = () => {
+      const v = tower.sends.view(askId), text = (ta.value || '').trim();
+      line.hidden = !v;
+      line.textContent = v ? v.text : '';
+      line.className = 'tchoice-status' + (v ? ' ' + v.kind : '');
+      back.hidden = !(v && v.restore && !text);
+      rb.disabled = tower.sends.busy(askId, text);
+    };
+    wrap.append(rr, line, back);
+    wrap.paint();
+    return wrap;
   }
 
   // A draft whose ask is gone (closed, or answered elsewhere) is never dropped silently: it shows
@@ -920,7 +953,41 @@
     run.disabled = false;
     if (m.passkey) run.textContent = 'Run with Face ID';
     const label = run.textContent;
+    const started = (id, what) => {
+      run.hidden = true;
+      cancel.textContent = 'Close';
+      note.textContent = what;
+      out.hidden = false;
+      status.textContent = '⏳ running…';
+      btns.append(runLogButton(id));
+      streamRun(sh, askId, rb, id, out, status, () => {
+        // rc=0: nothing more to do with this line here: drop Copy now, close the sheet once the ✓ was seen
+        copy.hidden = true;
+        setTimeout(close, RUN_OK_CLOSE_MS);
+      });
+    };
+    // The start may have happened without an answer: ask the runner before offering Run again.
+    let unsure = '';
+    const recheck = async () => {
+      run.disabled = true;
+      run.textContent = 'Checking…';
+      note.textContent = 'Not confirmed: ' + unsure + '\nThe line may have started. Checking…';
+      try {
+        const t = await api('GET', '/api/rc/tower/run/verify?ask=' + encodeURIComponent(askId));
+        const now = (t.items || []).find((x) => x.index === rb.index);
+        if (!now) throw new Error('the line is no longer in the open ask');
+        if (now.run && now.run.id && now.run.id !== (v.run && v.run.id)) { started(now.run.id, 'It did start: ' + now.run.id); return; }
+        note.textContent = 'Not confirmed: ' + unsure + '\nNo new run of this line is listed.';
+        unsure = '';
+        run.textContent = label;
+      } catch (e) {
+        note.textContent = 'Not confirmed: ' + unsure + '\nThe line may have started, and the check failed: ' + (e.message || e);
+        run.textContent = 'Check again';
+      }
+      run.disabled = false;
+    };
     run.addEventListener('click', async () => {
+      if (unsure) { recheck(); return; }
       run.disabled = true;
       run.textContent = '…';
       const body = { ask: askId, item: rb.index, sha256: sha };
@@ -929,23 +996,14 @@
         if (m.passkey) body.assertion = await passkeyAssert(askId, rb.index, sha);
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
       } catch (e) {
+        if (e.unsure) { unsure = e.message || String(e); await recheck(); return; }
         const resigned = e.status === 409 && /re-signed/.test(e.message || '');
         note.textContent = e.cancelled ? 'Not started: on HOLD.' : resigned ? 'Re-signed since this sheet opened: close it and try again.' : 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
         run.textContent = label;
         run.disabled = resigned;
         return;
       }
-      run.hidden = true;
-      cancel.textContent = 'Close';
-      note.textContent = 'started ' + res.id + ' (timeout ' + res.timeout + ' s)';
-      out.hidden = false;
-      status.textContent = '⏳ running…';
-      btns.append(runLogButton(res.id));
-      streamRun(sh, askId, rb, res.id, out, status, () => {
-        // rc=0: nothing more to do with this line here: drop Copy now, close the sheet once the ✓ was seen
-        copy.hidden = true;
-        setTimeout(close, RUN_OK_CLOSE_MS);
-      });
+      started(res.id, 'started ' + res.id + ' (timeout ' + res.timeout + ' s)');
     });
   }
 
@@ -1129,8 +1187,10 @@
         loadTower();
       } catch (e) {
         try { sessionStorage.removeItem(ARM_PENDING); } catch (_) { /* gone */ }
-        note.textContent = 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') + (resume ? '\nThe sign-in is spent: close and arm again.' : '');
-        go.textContent = 'Failed';
+        note.textContent = (e.unsure ? 'Not confirmed: ' : 'Refused: ') + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') +
+          (e.unsure ? '\nIt may be armed: close this and look at the ask before arming again.' : resume ? '\nThe sign-in is spent: close and arm again.' : '');
+        go.textContent = e.unsure ? 'Not confirmed' : 'Failed';
+        if (e.unsure) loadTower();
         if (e && e.network) runDiag('fail:' + (e.phase || 'vault'), cfg); // phase name only: the error text stays out of the report
       }
     });
@@ -1269,7 +1329,8 @@
       tower.localFold.clear();
       await loadTower();
     } catch (e) {
-      toast('Refused', e.message || String(e));
+      toast(e.unsure ? 'Not confirmed' : 'Refused', (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : ''));
+      if (e.unsure) await loadTower();
       if (btn) { btn.disabled = false; btn.textContent = label; }
     } finally { tower.busy = false; }
   }
@@ -1747,7 +1808,7 @@
   const INBOX_KIND = {
     approval: ['Approval', 'k-needs'], question: ['Question', 'k-needs'], stall: ['Stalled', 'k-stall'],
     reply: ['Reply', 'k-reply'], error: ['Error', 'k-err'], test: ['Test', ''],
-    file: ['File', 'k-reply'],
+    file: ['File', 'k-reply'], tower: ['Tower', 'k-err'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
   const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
@@ -3628,26 +3689,50 @@
   // ----- ask / slash -----
   async function doSend(id, text, slash, delivery) {
     const conv = ensureConvo(id);
-    const bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent' };
-    conv.push(bubble);
+    // The same text again after a send without an answer keeps its bubble and request id: the
+    // server then says what became of it and sends nothing twice.
+    let bubble = conv.filter((e) => e.role === 'me').pop();
+    const again = !!bubble && !!bubble.unanswered && bubble.content === text;
+    if (again) Object.assign(bubble, { queued: true, status: 'sent', error: '' });
+    else {
+      bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent', requestId: 'req-' + DeckDrafts.randomId() };
+      conv.push(bubble);
+    }
+    bubble.unanswered = false;
+    bubble.handover = true; // until the server says more than "accepted"
+    bubble.sending = true;
+    const requestId = bubble.requestId;
     // Non-blocking pending state shown immediately.
-    const pending = { ctx: slash ? text : 'thinking' };
+    const pending = { ctx: slash ? text : 'thinking', requestId };
     state.pending.set(id, pending);
     renderConvo(id, { stick: true }); // own send: show it
     renderDeck();
 
     try {
       const path = slash ? '/api/rc/slash' : '/api/rc/ask';
-      const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto' });
-      if (r && r.requestId) {
-        // SSE can settle a fast follow-up before its HTTP receipt. Tag only
-        // this send; never recreate a finished spinner or tag a newer turn.
-        pending.requestId = r.requestId;
-        if (!bubble.requestId) bubble.requestId = r.requestId;
+      const r = await api('POST', path, { sessionId: id, text, profile: CURRENT_PROFILE, delivery: delivery || 'auto', requestId });
+      bubble.sending = false;
+      if (r && r.repeat) {
+        state.pending.delete(id);
+        DeckThread.applyAskState(conv, r);
+        renderConvo(id);
+        renderDeck();
+        return r.state !== 'failed' && r.state !== 'unconfirmed';
       }
       return true;
     } catch (e) {
       state.pending.delete(id);
+      bubble.sending = bubble.handover = false;
+      if (e.unsure) {
+        // An event may have settled this bubble while the request hung.
+        if (bubble.status && bubble.status !== 'sent') { renderConvo(id); renderDeck(); return bubble.status !== 'failed' && bubble.status !== 'unconfirmed'; }
+        bubble.queued = false; bubble.status = 'unconfirmed'; bubble.error = '';
+        bubble.unanswered = !(e.data && e.data.unknown); // nobody told us yet: the same text asks again
+        toast('Not confirmed', bubble.unanswered ? 'It may have arrived. Send the same text again to check: it is not sent twice.' : e.message + ' — look at the session before sending again.');
+        renderConvo(id);
+        renderDeck();
+        return false;
+      }
       // 403 = the typed-input gate (typed.go): this token cannot type into sessions.
       if (e.status === 403) toast('Not sent', e.message);
       bubble.queued = false; bubble.status = 'failed'; bubble.error = 'Send failed: ' + e.message; bubble.retryable = e.status !== 403;
@@ -3655,6 +3740,19 @@
       renderDeck();
       return false;
     }
+  }
+
+  // The first news of a send that got no answer. When it arrived after all, its text leaves the
+  // message box, or the next tap would send it a second time.
+  function settleUnanswered(id, ev) {
+    const bubble = ensureConvo(id).find((e) => e.unanswered && e.requestId === ev.requestId);
+    if (!bubble) return;
+    bubble.unanswered = false;
+    const ta = $('#composerInput');
+    if (ev.state === 'failed' || ev.state === 'unconfirmed' || state.openSheetId !== id || !ta || ta.value.trim() !== bubble.content) return;
+    ta.value = '';
+    ta.style.height = '';
+    ta.dispatchEvent(new Event('input'));
   }
 
   async function sendPhotos(id, caption, photos) {
@@ -3672,7 +3770,7 @@
       toast('Photos queued', 'Delivery status appears below the message.');
       renderConvo(id); return true;
     } catch (e) {
-      const uncertain = !e.status || e.status >= 500;
+      const uncertain = e.unsure || !e.status; // no status here also means: no queue receipt
       bubble.queued = false; bubble.status = uncertain ? 'unconfirmed' : 'failed';
       bubble.error = uncertain ? 'Delivery unconfirmed. Check the session before sending again.' : e.message;
       toast(uncertain ? 'Photo delivery unconfirmed' : 'Photos not sent', bubble.error);
@@ -3712,16 +3810,28 @@
   function refreshDeliveryStates(id) {
     ensureConvo(id).forEach(async entry => {
       // Read-only recovery, including failed sends reopened by another client.
-      if (!DeckThread.canRetry(entry) || entry.checkingDelivery ||
+      const noReceipt = DeckThread.awaitsOutcome(entry);
+      if (!(noReceipt || DeckThread.canRetry(entry)) || entry.checkingDelivery ||
           (entry.checkedAt && Date.now() - entry.checkedAt < 30000)) return;
       entry.checkingDelivery = true;
       entry.checkedAt = Date.now();
       try {
-        const query = new URLSearchParams({ sessionId: id, requestId: entry.requestId, sendId: entry.sendId });
+        const query = new URLSearchParams(noReceipt ? { sessionId: id, requestId: entry.requestId } : { sessionId: id, requestId: entry.requestId, sendId: entry.sendId });
         const event = await api('GET', '/api/rc/ask/status?' + query);
+        settleUnanswered(id, event);
         DeckThread.applyAskState(ensureConvo(id), event);
+        const pend = state.pending.get(id);
+        if (pend && pend.requestId === entry.requestId && event.state !== 'sent') { state.pending.delete(id); renderDeck(); }
+        if (event.handover) setTimeout(() => refreshDeliveryStates(id), 31000);
       } catch (err) {
-        entry.redeliveryReason = 'Delivery status unavailable: ' + err.message;
+        if (noReceipt && err.status === 404) {
+          // Its request is long over (12 s): the server never took this message.
+          entry.unanswered = entry.handover = entry.queued = false;
+          entry.status = 'failed';
+          entry.error = 'the server has no record of it. Send it again.';
+          const pend = state.pending.get(id);
+          if (pend && pend.requestId === entry.requestId) { state.pending.delete(id); renderDeck(); }
+        } else if (!noReceipt) entry.redeliveryReason = 'Delivery status unavailable: ' + err.message;
       } finally {
         entry.checkingDelivery = false;
         renderConvo(id);
@@ -3829,8 +3939,9 @@
       '</div></div>' +
       '<div class="approve-body"><pre class="perm-text" id="permText"></pre></div>' +
       (info.expiresAt ? '<div class="approve-deadline" id="approveDeadline"></div>' : '') +
+      (info.readOnlyReason ? '<div class="approve-deadline" id="approvePartial">' + esc(info.readOnlyReason) + '</div>' : '') +
       '<div class="approval-actions" id="approvalActions"></div>' +
-      '<div class="approve-foot" id="approveFoot">The live dialog is re-checked before any key is sent.</div>';
+      '<div class="approve-foot" id="approveFoot">' + (info.readOnly ? 'This request cannot be approved from here.' : 'The live dialog is re-checked before any key is sent.') + '</div>';
     mount.innerHTML = '';
     mount.appendChild(wrap);
     // Set the real text as textContent so line breaks/monospace are preserved
@@ -4078,7 +4189,7 @@
           await checkAttention(s, false, true);
         }
         const secs = ((Date.now() - attnSend.t0) / 1000).toFixed(1);
-        const label = !r.cleared ? 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
+        const label = !r.cleared ? r.reason || 'Response sent; menu closure not confirmed' : action === 'dismiss' ? '✓ menu dismissed' :
           ['answer', 'submit'].includes(action) ? '✓ answers submitted' : '✓ response sent';
         ensureConvo(s.id).push({ role: 'note', content: label + ' · ' + secs + ' s', ts: Date.now() / 1000 });
         renderConvo(s.id); renderDeck();
@@ -4203,6 +4314,9 @@
       const open = state.sessions.get(state.openSheetId);
       if (open) checkAttention(open, false);
     }
+    state.convos.forEach((conv, id) => {
+      if (id !== state.openSheetId && conv.some(DeckThread.awaitsOutcome)) refreshDeliveryStates(id);
+    });
     return list;
   }
 
@@ -4227,13 +4341,18 @@
     }
     if (ev.type === 'tower-reply-result') {
       if (ev.choice && choiceStore) { choiceStore.verdict(ev.ask, ev.choice); paintChoices(); }
-      if (ev.error) toast('Tower reply failed', ev.error); else toast('Delivered to tower', 'ask ' + (ev.ask || '') + ' answered');
+      const st = ev.state || (ev.error ? 'unknown' : 'sent');
+      if (!ev.choice) { tower.sends.verdict(ev.ask, ev.requestId, st, ev.error); paintTyped(); }
+      if (st === 'sent') toast('Delivered to tower', 'ask ' + (ev.ask || '') + ' answered');
+      else if (st === 'unknown') toast('Not confirmed', 'Tower may or may not have your answer to ' + (ev.ask || '') + ': ' + (ev.error || ''));
+      else toast('Not delivered to tower', ev.error || '');
       return;
     }
     const id = ev.sessionId;
     if (ev.operationId && ev.profile !== undefined && ev.profile !== CURRENT_PROFILE) return;
     if (ev.type === 'ask-state' && ((ev.state === 'sent' && !ev.sendId) || ev.state === 'steered')) {
       // already reflected locally on send; ensure pending exists
+      settleUnanswered(id, ev);
       if (ev.state === 'sent') DeckThread.applyAskState(ensureConvo(id), ev);
       if (id && !state.pending.has(id)) state.pending.set(id, { ctx: 'thinking', requestId: ev.requestId });
       renderConvo(id);
@@ -4244,6 +4363,7 @@
       // a per-request "reply" event, so drop the per-message "thinking"
       // spinner; the bubble itself carries the status (queued (n) / delivered
       // / failed + Retry).
+      settleUnanswered(id, ev);
       const bubble = DeckThread.applyAskState(ensureConvo(id), ev);
       if (bubble && ev.operationId && ev.redeliveryOutcome && ev.profile === CURRENT_PROFILE) {
         try {
@@ -4278,7 +4398,7 @@
       // Slash commands produce no reply — show a subtle confirmation, not a bubble.
       const conv = ensureConvo(id);
       state.pending.delete(id);
-      conv.forEach((e) => { if (e.role === 'me') e.queued = false; });
+      conv.forEach((e) => { if (e.role === 'me') { e.queued = false; if (e.requestId === ev.requestId) e.handover = e.unanswered = false; } });
       if (ev.error) {
         conv.push({ role: 'error', content: (ev.command || 'command') + ' failed: ' + ev.error, ts: ev.ts });
       } else if (ev.output) {
@@ -4348,7 +4468,7 @@
       await fetch('/api/rc/push/presence', {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ focused }),
+        body: JSON.stringify({ focused, endpoint: state.pushEndpoint || '' }), // only this device is held back
         keepalive: true, // allow delivery during page-hide
       });
     } catch (_) { /* best-effort */ }
@@ -4415,12 +4535,7 @@
       }
     }
 
-    // Quiet-hours row visibility + values follow the prefs.
-    const qr = $('#quietRow');
-    if (qr) qr.hidden = !prefs.quietOn;
-    const qs = $('#quietStart'), qe = $('#quietEnd');
-    if (qs && prefs.quietStart) qs.value = prefs.quietStart;
-    if (qe && prefs.quietEnd) qe.value = prefs.quietEnd;
+    loadServerPrefs();
 
     // fetch config (graceful enabled:false)
     if (!state.pushConfig) {
@@ -4440,11 +4555,18 @@
       } catch (_) {}
     }
 
-    // Re-sync client prefs to the server whenever we're already subscribed. The
-    // persisted server prefs file predates any newly-added pref (e.g. `stall`),
-    // which JSON-decodes to false; pushing the current client prefs on load makes
-    // new defaults take effect without requiring a manual toggle.
-    if (existing) pushPrefsToServer();
+    // The server has to hold this device's subscription, under this device: post it again at
+    // every start. Only its yes counts as "enabled".
+    let held = false, heldErr = '';
+    if (existing && cfg && cfg.enabled) {
+      try { await api('POST', '/api/rc/push/subscribe', existing.toJSON()); held = true; }
+      catch (e) { heldErr = e.message; }
+    }
+    const endpoint = held ? existing.toJSON().endpoint : '';
+    if (endpoint !== (state.pushEndpoint || '')) { // the first presence went out before this was known
+      state.pushEndpoint = endpoint;
+      postPresence(document.visibilityState === 'visible');
+    }
 
     // iOS exposes PushManager ONLY in an installed (home-screen) PWA, so on iOS
     // a Safari/Brave TAB always fails pushSupported(). Check install state FIRST
@@ -4458,6 +4580,9 @@
     } else if (!cfg || !cfg.enabled) {
       btn.disabled = true; btn.textContent = 'Push disabled on server';
       setSub(sub, subText, 'off', 'The server is running <b>without --push</b>. Restart deck-remote with push to enable.');
+    } else if (existing && !held) {
+      btn.disabled = false; btn.textContent = 'Enable notifications';
+      setSub(sub, subText, 'off', 'The server did <b>not confirm</b> this device: you may get no notifications. ' + esc(heldErr));
     } else if (existing) {
       btn.disabled = false; btn.textContent = 'Notifications enabled ✓';
       setSub(sub, subText, 'ok', 'Push <b>enabled</b> on this device.');
@@ -4478,22 +4603,51 @@
     subText.innerHTML = html;
   }
 
-  // Push the server-honored prefs (per-event approve/finished + quiet-hours) to
-  // the daemon. Times are sent as minutes-from-midnight (local). Best-effort.
-  async function pushPrefsToServer() {
-    const [sh, sm] = (prefs.quietStart || '22:00').split(':').map(Number);
-    const [eh, em] = (prefs.quietEnd || '07:00').split(':').map(Number);
-    try {
-      await api('POST', '/api/rc/push/prefs', {
-        approve: !!prefs.approve,
-        finished: !!prefs.finished,
-        stall: !!prefs.stall,
-        quietOn: !!prefs.quietOn,
-        quietStart: sh * 60 + sm,
-        quietEnd: eh * 60 + em,
-      });
-    } catch (_) {}
+  // These settings live on the server, one set for all devices. This page shows them and changes
+  // one when its switch is tapped; it never writes its own copy over them.
+  const SERVER_PREFS = ['approve', 'finished', 'stall', 'files', 'quietOn'];
+  const minutes = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  const clock = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+
+  function showServerPrefs(p) {
+    if (!p) return;
+    SERVER_PREFS.forEach((k) => { if (typeof p[k] === 'boolean') prefs[k] = p[k]; });
+    ['quietStart', 'quietEnd'].forEach((k) => { if (p[k] >= 0 && p[k] < 1440) prefs[k] = clock(p[k]); });
+    savePrefs(prefs);
+    paintPrefs();
   }
+  function paintPrefs() {
+    $$('.toggle[data-pref]').forEach((tg) => tg.classList.toggle('on', !!prefs[tg.dataset.pref]));
+    const qr = $('#quietRow');
+    if (qr) qr.hidden = !prefs.quietOn;
+    const qs = $('#quietStart'), qe = $('#quietEnd');
+    if (qs && prefs.quietStart) qs.value = prefs.quietStart;
+    if (qe && prefs.quietEnd) qe.value = prefs.quietEnd;
+  }
+  let prefsRead = 0; // a read that was under way when a switch was tapped is old news
+  async function loadServerPrefs() {
+    paintPrefs();
+    const mine = ++prefsRead;
+    try {
+      const p = await api('GET', '/api/rc/push/prefs');
+      if (mine === prefsRead) showServerPrefs(p);
+    } catch (_) { /* the last known settings stay on screen */ }
+  }
+  // change: only what was tapped. Quiet hours go with their times, which the server may not have yet.
+  async function changeServerPrefs(change, before) {
+    const mine = ++prefsRead;
+    try {
+      const p = await api('POST', '/api/rc/push/prefs', change);
+      if (mine === prefsRead) showServerPrefs(p);
+    } catch (e) {
+      toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
+      if (mine !== prefsRead) return;
+      Object.assign(prefs, before);
+      savePrefs(prefs);
+      loadServerPrefs();
+    }
+  }
+  const quietTimes = () => ({ quietStart: minutes(prefs.quietStart || '22:00'), quietEnd: minutes(prefs.quietEnd || '07:00') });
 
   async function enablePush() {
     if (!pushSupported()) return;
@@ -4517,7 +4671,6 @@
         applicationServerKey: urlBase64ToUint8Array((cfg.vapidPublicKey || cfg.publicKey)),
       });
       await api('POST', '/api/rc/push/subscribe', sub.toJSON());
-      await pushPrefsToServer();
       toast('Notifications on', 'You\'ll get pushed when a session needs you.');
     } catch (e) {
       toast('Could not enable push', e.message);
@@ -4537,13 +4690,13 @@
     }
     tg.addEventListener('click', () => {
       const key = tg.dataset.pref;
+      const before = { [key]: !!prefs[key] };
       prefs[key] = !prefs[key];
       tg.classList.toggle('on', prefs[key]);
       savePrefs(prefs);
       if (key === 'quietOn') { const qr = $('#quietRow'); if (qr) qr.hidden = !prefs.quietOn; }
       if (key === 'debugLayout') layoutDebug(prefs.debugLayout);
-      // Sync the server-honored prefs (cheap; harmless before any subscription).
-      if (key === 'approve' || key === 'finished' || key === 'stall' || key === 'quietOn') pushPrefsToServer();
+      if (SERVER_PREFS.includes(key)) changeServerPrefs(Object.assign({ [key]: prefs[key] }, key === 'quietOn' ? quietTimes() : {}), before);
     });
   });
   // Quiet-hours time inputs.
@@ -4551,10 +4704,12 @@
     const el = $(sel);
     if (!el) return;
     el.addEventListener('change', () => {
+      if (!el.value) { paintPrefs(); return; }
+      const before = { quietStart: prefs.quietStart, quietEnd: prefs.quietEnd };
       if (sel === '#quietStart') prefs.quietStart = el.value;
       else prefs.quietEnd = el.value;
       savePrefs(prefs);
-      pushPrefsToServer();
+      changeServerPrefs(quietTimes(), before);
     });
   });
   $('#btnEnablePush').addEventListener('click', enablePush);
@@ -5083,7 +5238,6 @@
       openSession(params.get('session'));
     }
     refreshPushUI();
-    pushPrefsToServer(); // sync server-honored prefs once on launch
   }
 
   // Entry point. A #pair= link (the QR opened outside the app) pairs right away in the home-screen

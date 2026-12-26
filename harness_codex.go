@@ -85,7 +85,12 @@ func codexAttention(snap harnessSnapshot, pane string, paneOK bool) attentionInf
 	info := snap.Attention
 	if paneOK && strings.TrimSpace(stripANSI(pane)) != "" {
 		if dialog, ok := parseCodexApprovalDialog(pane); ok {
-			return attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, answered: info.answered}
+			card := attentionInfo{Pending: true, Kind: "approval", ID: dialog.ID, Text: dialog.Text, Actions: availableCodexApprovalActions(dialog), frame: dialog.frame, answered: info.answered}
+			if dialog.Partial {
+				card = card.partial()
+				card.unanchored = true
+			}
+			return card
 		}
 		if info.Pending {
 			info.transcriptID = info.ID
@@ -152,16 +157,16 @@ func (a codexAdapter) Deliver(ctx context.Context, se sessionInfo, text, deliver
 		return deliveryResult{}, fmt.Errorf("delivery must be auto, queue, or steer")
 	}
 	if err := a.s.sendKeyText(ctx, se.ID, text); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if mode == "queue" {
 		if err := a.s.sendNamedKey(ctx, se.ID, "Tab"); err != nil {
-			return deliveryResult{}, err
+			return deliveryResult{}, &maybeTypedError{err}
 		}
 		return deliveryResult{State: "queued"}, nil
 	}
 	if err := a.s.sendKeyEnter(ctx, se.ID); err != nil {
-		return deliveryResult{}, err
+		return deliveryResult{}, &maybeTypedError{err}
 	}
 	if busy {
 		return deliveryResult{State: "steered"}, nil
@@ -222,6 +227,9 @@ func (a codexAdapter) RespondAttention(ctx context.Context, se sessionInfo, req 
 }
 
 func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req attentionResponseRequest, dialog codexDialog) (attentionResponseResult, error) {
+	if dialog.Partial {
+		return attentionResponseResult{}, errPartialRequest
+	}
 	target, err := codexApprovalTarget(dialog, req.Action)
 	if err != nil {
 		return attentionResponseResult{}, err
@@ -232,7 +240,7 @@ func (a codexAdapter) respondApproval(ctx context.Context, se sessionInfo, req a
 		return attentionResponseResult{}, err
 	}
 	cur, ok := parseCodexApprovalDialog(pane)
-	if !ok || cur.ID != req.AttentionID || cur.Text != dialog.Text {
+	if !ok || cur.ID != req.AttentionID || cur.Text != dialog.Text || cur.Partial {
 		return attentionResponseResult{}, fmt.Errorf("approval dialog changed or cleared")
 	}
 	target, err = codexApprovalTarget(cur, req.Action)

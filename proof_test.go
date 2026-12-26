@@ -263,8 +263,7 @@ func phone(t *testing.T, r *promptRig, next string, legacy, partial bool) {
 	r.s.cfg.bin, _ = fakeTmux(t, `cd "$PROMPT_DIR" || exit 1
 case "$*" in
  *approve*) cp next pane; echo '{"verified":true,"key_sent":true}';;
- *send-keys*--text*) cp next pane;;
- *send-keys*--enter*) test ! -f partial;;
+ *send-keys*--text*) cp next pane; test ! -f partial;;
  *) exit 1;; esac`)
 	if partial {
 		r.write("partial", "")

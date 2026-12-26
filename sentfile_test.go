@@ -799,7 +799,7 @@ func TestSentBodyPartialDelivery(t *testing.T) {
 
 func TestSentWatcherBaselinesThenPushes(t *testing.T) {
 	s, root, _, tp := sentServer(t)
-	s.push = &pushManager{notifPath: filepath.Join(s.cfg.homeDir, "notifs.json")}
+	s.push = &pushManager{notifPath: filepath.Join(s.cfg.homeDir, "notifs.json"), prefs: defaultPushPrefs()}
 	se := sessionInfo{ID: "sess-1", Title: "w", Tool: "claude", Path: filepath.Join(s.cfg.homeDir, "proj"), ClaudeSessionID: "cid-1"}
 	old := sufUse("toolu_1", "", filepath.Join(root, "a.png")) + sufResult("toolu_1", "", att{path: filepath.Join(root, "a.png"), size: 1, uuid: "u"})
 	appendFile(t, tp, old)

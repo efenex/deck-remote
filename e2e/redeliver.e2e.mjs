@@ -22,7 +22,8 @@ test('delivery diagnostics and same-ID re-delivery preserve bubble and composer'
   const asks = [], retries = [];
   await page.route('**/api/rc/ask*', r => {
     asks.push(r.request().postDataJSON());
-    return r.fulfill({ status: 202, json: { requestId: 'r1', sessionId: 's1', status: 'sent' } });
+    event.requestId = asks[0].requestId; // made by the page, echoed by the server
+    return r.fulfill({ status: 202, json: { requestId: event.requestId, sessionId: 's1', status: 'sent' } });
   });
   const ts = Math.floor(Date.now() / 1000);
   const event = { type: 'ask-state', sessionId: 's1', requestId: 'r1', sendId: 'send1', state: 'queued', reason: 'target busy / mid-turn', targetStatus: 'running', statusTs: ts, attempts: 1 };
@@ -54,7 +55,7 @@ test('delivery diagnostics and same-ID re-delivery preserve bubble and composer'
     throw err;
   });
   assert.equal(asks.length, 1, 'never enqueue a second message');
-  assert.deepEqual(retries, [{ sessionId: 's1', requestId: 'r1', sendId: 'send1', profile: asks[0].profile, operationId: retries[0].operationId }]);
+  assert.deepEqual(retries, [{ sessionId: 's1', requestId: asks[0].requestId, sendId: 'send1', profile: asks[0].profile, operationId: retries[0].operationId }]);
   assert.match(retries[0].operationId, /^[a-f0-9-]{36}$/);
   assert.equal(await page.locator('#composerInput').inputValue(), 'keep this draft');
   assert.equal(await page.locator('#convo .msg.me').count(), 1, 'original bubble retained');
@@ -104,7 +105,8 @@ test('reload recovery, corrupt storage, and explicit new checks preserve the ori
   let asks = 0;
   await page.route('**/api/rc/ask*', r => {
     asks++;
-    return r.fulfill({ status: 202, json: { requestId: 'r1', sessionId: 's1', status: 'sent' } });
+    event.requestId = r.request().postDataJSON().requestId; // made by the page, echoed by the server
+    return r.fulfill({ status: 202, json: { requestId: event.requestId, sessionId: 's1', status: 'sent' } });
   });
   const event = { type: 'ask-state', sessionId: 's1', requestId: 'r1', sendId: 'send1', state: 'failed', statusTs: Math.floor(Date.now()/1000), reason: 'target not running' };
   await page.route('**/api/rc/ask/status?*', r => r.fulfill({ json: event }));
@@ -162,7 +164,7 @@ test('reload recovery, corrupt storage, and explicit new checks preserve the ori
   await page.getByRole('button', { name: 'Start a new check', exact: true }).click();
   await page.getByRole('button', { name: 'Re-deliver', exact: true }).waitFor();
   assert.notEqual(taps[6].operationId, taps[5].operationId, 'explicit new check escapes a deterministic replay error');
-  assert.ok(taps.every(tap => tap.sendId === 'send1' && tap.requestId === 'r1'));
+  assert.ok(taps.every(tap => tap.sendId === 'send1' && tap.requestId === event.requestId));
   // A corrupt slot for this send is replaced durably on the next deliberate tap.
   await page.evaluate(profile => localStorage.setItem('deck.redelivery.' + JSON.stringify([profile, 's1', 'send1']), '{'), taps[0].profile);
   await page.getByRole('button', { name: 'Re-deliver', exact: true }).click();

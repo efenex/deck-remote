@@ -224,6 +224,10 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 	sends, _ := json.Marshal(s.choiceSends())
 	buf.WriteString(`,"choice_sends":`)
 	buf.Write(sends)
+	dt, _ := s.tokens.find(bearerHeaderOnly(r))
+	typed, _ := json.Marshal(s.typedSends(dt.hasCap("act")))
+	buf.WriteString(`,"typed_sends":`)
+	buf.Write(typed)
 	buf.WriteString(`,"overview":`)
 	buf.Write(bytes.TrimSpace(raw))
 	buf.WriteString("}")
@@ -259,6 +263,8 @@ type towerReplyReq struct {
 	ChoiceRev string `json:"choice_rev,omitempty"`
 	// On a button for an ask on HOLD: the hold text the operator confirmed (tower_hold.go).
 	HoldOK string `json:"hold_ok,omitempty"`
+	// Made by the page for one typed answer, so that a repeat after a lost response is recognised.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // POST /api/rc/tower/reply {ask, text[, choice_rev]} — the operator's answer to an open ask,
@@ -307,6 +313,16 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if rev == "" {
+		if len(req.ClientID) > 64 {
+			httpError(w, http.StatusBadRequest, "client_id too long")
+			return
+		}
+		if prior, found := s.priorTyped(req.ClientID, req.Ask, req.Text); found {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "repeat": true, "requestId": prior.ID, "ask": req.Ask, "state": prior.State, "error": prior.Error})
+			return
+		}
+	}
 	if s.towerDup(req.Ask, req.Text) {
 		if rev != "" {
 			s.releaseChoice(req.Ask, rev)
@@ -324,6 +340,13 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	msg := "[deck-remote reply] ask " + req.Ask + " (" + oneLineGo(askText, 80) + "): " + req.Text + "\n" +
 		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
+	if rev == "" {
+		if err := s.addTyped(typedReply{ID: reqID, Client: req.ClientID, Ask: req.Ask, Text: req.Text, State: typedWaiting, At: time.Now().UnixMilli()}); err != nil {
+			s.towerUndup(req.Ask, req.Text)
+			httpError(w, http.StatusInsufficientStorage, "nothing was sent: the answer could not be stored")
+			return
+		}
+	}
 	target := s.cfg.towerSession
 	logged := map[string]any{"action": "reply", "allowed": true, "device": device, "login": tsLogin(r), "ask": req.Ask, "target": target, "requestId": reqID, "bytes": len(req.Text)}
 	if rev != "" && req.HoldOK != "" { // a button on HOLD: the confirmed text, from the feed
@@ -335,20 +358,26 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	queued := s.queue.submit("tower:"+target, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 		defer cancel()
+		if rev == "" {
+			s.updateTyped(reqID, func(t *typedReply) bool { t.Started = true; return true })
+		}
 		// Same shape as tower's own sendq: socket text, defer while the target is
 		// mid-turn, no [agent-deck from:] envelope (the body says where it came from).
 		_, err := s.sendMessage(ctx, target, msg, "--defer-if-busy", "--defer-timeout", "5m", "--no-tag")
 		ev := map[string]any{"type": "tower-reply-result", "requestId": reqID, "ask": req.Ask, "ts": time.Now().Unix()}
-		if rev != "" {
-			state, msg := choiceSent, ""
-			if err != nil {
-				state, msg = choiceUnknown, err.Error()
-				if ctx.Err() == nil && nothingLanded(err) {
-					state = choiceFailed
-				}
+		state, msg := choiceSent, ""
+		if err != nil {
+			state, msg = choiceUnknown, err.Error()
+			if ctx.Err() == nil && nothingLanded(err) {
+				state = choiceFailed
 			}
+		}
+		ev["state"] = state
+		if rev != "" {
 			s.settleChoice(req.Ask, rev, req.Text, state, msg)
 			ev["choice"] = choiceSend{Rev: rev, Reply: req.Text, State: state, Error: msg}
+		} else {
+			s.updateTyped(reqID, func(t *typedReply) bool { t.State, t.Error = state, msg; return true })
 		}
 		if err != nil {
 			s.towerUndup(req.Ask, req.Text)
@@ -358,11 +387,14 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			log.Printf("tower: reply ask=%s req=%s delivered to %s", req.Ask, reqID, target)
 		}
 		s.hub.publish(ev)
+		s.notifyTowerSend(req.Ask, state)
 	})
 	if !queued {
 		s.towerUndup(req.Ask, req.Text) // nothing was sent: a retry must not read as a double tap
 		if rev != "" {
 			s.releaseChoice(req.Ask, rev)
+		} else {
+			s.updateTyped(reqID, func(*typedReply) bool { return false })
 		}
 		httpError(w, http.StatusServiceUnavailable, "tower reply queue is full")
 		return

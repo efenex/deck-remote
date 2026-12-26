@@ -336,13 +336,15 @@ func TestUnanchoredReplacementIsAnotherPrompt(t *testing.T) {
 	r.later(10 * time.Second)
 	r.want(1, "A was replaced")
 	r.wantCard(0, "unconfirmed", "", "A was replaced")
-	if code := r.respond(r.probe().ID, "approve-once"); code != 200 {
-		t.Fatalf("approve B: HTTP %d", code)
+	if code := r.respond(r.probe().ID, "approve-once"); code != 409 {
+		t.Fatalf("approve B without its edges: HTTP %d", code)
 	}
-	if len(mustLines(t, calls)) != 2 {
-		t.Fatal("no keys for B")
+	if b, _ := os.ReadFile(calls); len(b) != 0 {
+		t.Fatalf("keys for B: %s", b)
 	}
-	r.wantCard(0, "closed", "", "the phone answered B, not A")
+	r.write("pane", composer(t))
+	r.sweep()
+	r.wantCard(0, "closed", "", "nobody here answered A")
 }
 
 func TestRetryRespectsPhone(t *testing.T) {
@@ -357,7 +359,7 @@ func TestRetryRespectsPhone(t *testing.T) {
 			case "off":
 				r.s.push.setPrefs(pushPrefs{})
 			case "focused":
-				r.s.push.setFocus(true)
+				r.s.push.setFocus(r.apple.URL+"/a", true)
 			}
 			r.later(10 * time.Second)
 			r.want(1, mode)
@@ -400,7 +402,7 @@ func TestTransportErrorHidesEndpoint(t *testing.T) {
 func (r *retryRig) keys() string {
 	r.t.Helper()
 	r.write("answered", composer(r.t))
-	bin, calls := fakeTmux(r.t, `case "$*" in *--enter*) cp "$PROMPT_DIR/answered" "$PROMPT_DIR/pane";; esac
+	bin, calls := fakeTmux(r.t, `case "$*" in *--text*) cp "$PROMPT_DIR/answered" "$PROMPT_DIR/pane";; esac
 exit 0`)
 	r.s.cfg.bin = bin
 	return calls
@@ -427,8 +429,8 @@ func TestApproveAfterSecondTry(t *testing.T) {
 	if code := r.respond(card.AttentionID, "approve-once"); code != 200 {
 		t.Fatalf("approve: HTTP %d", code)
 	}
-	if got := mustLines(t, calls); len(got) != 2 || !strings.Contains(got[0], "--text 1") || !strings.Contains(got[1], "--enter") {
-		t.Fatalf("want 1 then Enter, got %q", got)
+	if got := mustLines(t, calls); len(got) != 1 || !strings.Contains(got[0], "--text 1") {
+		t.Fatalf("want 1 and no blind Enter, got %q", got)
 	}
 	r.wantCard(0, "closed", closedByPhone, "approved")
 	r.later(time.Hour)

@@ -965,7 +965,7 @@ func (s *server) watchSentFiles(ctx context.Context, se sessionInfo, sw *sessWat
 	}
 	for _, c := range stepSentWatch(sw, p, annotateSent(cards, s.sentCfg(), sentHost())) {
 		cc := c
-		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc})
+		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc, wire: fileWireBody})
 	}
 }
 
@@ -991,6 +991,9 @@ func stepSentWatch(sw *sessWatch, p string, cards []sentCard) []sentCard {
 	}
 	return out
 }
+
+// fileWireBody is all a lock screen gets: names and captions stay in the inbox.
+const fileWireBody = "Sent you a file — tap to open"
 
 func sentBody(c sentCard) string {
 	var parts []string
@@ -1206,6 +1209,9 @@ const (
 // request must also come through serve as the operator, as for /api/rc/doc.
 func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
+	if ok {
+		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
+	}
 	if !ok {
 		httpError(w, http.StatusGone, "link expired: open the file again from its card")
 		return

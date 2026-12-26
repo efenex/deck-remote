@@ -24,19 +24,22 @@ import (
 const defaultPushSubject = "https://github.com/efenex/deck-remote"
 
 // pushPrefs are the server-honored per-event + quiet-hours preferences. They are
-// global (single-user tailnet daemon) and pushed from the PWA via /push/prefs.
+// global (single-user tailnet daemon): the PWA shows them (GET /push/prefs) and changes one when
+// its switch is tapped (POST /push/prefs with that switch only).
 //
 // Kind/pref mapping (the watcher's server vocabulary differs from the client's):
 //   - server Kind "approval"/"question" <- client pref Approve (needs attention)
 //   - server Kind "reply"    <- client pref Finished  (a settled reply)
 //   - server Kind "stall"    <- client pref Stall      (a frozen/hung spinner)
+//   - server Kind "file"     <- client pref Files      (a file the agent sent)
 //
 // The client's error/idle toggles stay client-only; the server honors
-// approve + finished + stall + quiet-hours.
+// approve + finished + stall + files + quiet-hours.
 type pushPrefs struct {
 	Approve    bool `json:"approve"`    // false suppresses Kind=="approval"
 	Finished   bool `json:"finished"`   // false suppresses Kind=="reply"
 	Stall      bool `json:"stall"`      // false suppresses Kind=="stall"
+	Files      bool `json:"files"`      // false suppresses Kind=="file"
 	QuietOn    bool `json:"quietOn"`    // gate the quiet-hours window
 	QuietStart int  `json:"quietStart"` // minutes-from-midnight, local TZ; -1 = unset
 	QuietEnd   int  `json:"quietEnd"`   // minutes-from-midnight, local TZ; -1 = unset
@@ -46,7 +49,7 @@ func defaultPushPrefs() pushPrefs {
 	// Finished defaults OFF: by default only "needs you" events push — a permission
 	// dialog (Approve) and a frozen/hung spinner (Stall). Per-completed-turn pings
 	// are opt-in via the PWA "Turn completed" toggle.
-	return pushPrefs{Approve: true, Finished: false, Stall: true, QuietOn: false, QuietStart: -1, QuietEnd: -1}
+	return pushPrefs{Approve: true, Finished: false, Stall: true, Files: true, QuietOn: false, QuietStart: -1, QuietEnd: -1}
 }
 
 // pushManager owns deck-remote's OWN Web Push: a VAPID keypair, the set of
@@ -60,10 +63,11 @@ type pushManager struct {
 	vapidPriv string
 	subject   string
 	subs      map[string]*webpush.Subscription // endpoint -> subscription
+	owners    map[string]subOwner              // endpoint -> the device that posted it
 	subsPath  string
 	prefs     pushPrefs
 	prefsPath string
-	lastFocus time.Time // last time any client reported foreground (suppress window)
+	focus     map[string]time.Time // subKey -> the app is in front there until then
 	// Inbox (notifications.go).
 	notifPath string
 	notifs    []notification
@@ -73,6 +77,26 @@ type pushManager struct {
 	retries   []*pushRetry
 }
 
+// subOwner says whose subscription it is, so that a revoke can end it.
+type subOwner struct {
+	Device string `json:"device,omitempty"` // device-token id, or sharedOwner
+	Until  int64  `json:"until,omitempty"`  // no device known: dropped at this time (unix)
+}
+
+const (
+	sharedOwner = "shared" // subscribed with the shared token: no device to revoke
+	// ownerlessFor is how long a subscription from before owners were kept still gets
+	// notices. A phone gives its own a new owner when the app starts; any revoke drops the
+	// rest at once, because one of them can be the revoked device's.
+	ownerlessFor = 72 * time.Hour
+)
+
+// savedSub is a line of deck-remote-subs.json.
+type savedSub struct {
+	webpush.Subscription
+	subOwner
+}
+
 func newPushManager(dir, subject string) (*pushManager, error) {
 	if subject == "" {
 		subject = defaultPushSubject
@@ -80,6 +104,7 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 	pm := &pushManager{
 		subject:   subject,
 		subs:      map[string]*webpush.Subscription{},
+		owners:    map[string]subOwner{},
 		subsPath:  filepath.Join(dir, "deck-remote-subs.json"),
 		prefs:     defaultPushPrefs(),
 		prefsPath: filepath.Join(dir, "deck-remote-push-prefs.json"),
@@ -87,7 +112,8 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		retryPath: filepath.Join(dir, "deck-remote-push-retry.json"),
 	}
 	if b, err := os.ReadFile(pm.prefsPath); err == nil {
-		var p pushPrefs
+		// A setting that is newer than the file keeps its default instead of reading as off.
+		p := defaultPushPrefs()
 		if json.Unmarshal(b, &p) == nil {
 			pm.prefs = p
 		}
@@ -109,13 +135,18 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 		_ = os.WriteFile(vapidPath, b, 0o600)
 	}
 	if b, err := os.ReadFile(pm.subsPath); err == nil {
-		var arr []*webpush.Subscription
+		var arr []*savedSub
 		if json.Unmarshal(b, &arr) == nil {
 			for _, s := range arr {
 				if s != nil && s.Endpoint != "" {
-					pm.subs[s.Endpoint] = s
+					if s.Device == "" && s.Until == 0 {
+						s.Until = time.Now().Add(ownerlessFor).Unix()
+					}
+					pm.subs[s.Endpoint], pm.owners[s.Endpoint] = &s.Subscription, s.subOwner
 				}
 			}
+			pm.expireSubsLocked()
+			pm.saveSubsLocked()
 		}
 	}
 	pm.loadNotifs()
@@ -124,42 +155,80 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 }
 
 func (pm *pushManager) saveSubsLocked() {
-	arr := make([]*webpush.Subscription, 0, len(pm.subs))
-	for _, s := range pm.subs {
-		arr = append(arr, s)
+	arr := make([]savedSub, 0, len(pm.subs))
+	for ep, s := range pm.subs {
+		arr = append(arr, savedSub{*s, pm.owners[ep]})
 	}
 	b, _ := json.Marshal(arr)
 	_ = os.WriteFile(pm.subsPath, b, 0o600)
 }
 
-func (pm *pushManager) addSub(s *webpush.Subscription) {
+func (pm *pushManager) addSub(s *webpush.Subscription) { pm.addSubFor(sharedOwner, s) }
+
+// addSubFor stores a subscription for its device. The same phone paired again takes its
+// subscription along.
+func (pm *pushManager) addSubFor(device string, s *webpush.Subscription) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.subs[s.Endpoint] = s
+	pm.subs[s.Endpoint], pm.owners[s.Endpoint] = s, subOwner{Device: device}
 	pm.saveSubsLocked()
 }
 
-func (pm *pushManager) setFocus(focused bool) {
+// dropDevice removes a revoked device's subscriptions, and those of which nobody knows the device.
+func (pm *pushManager) dropDevice(device string) int {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	if focused {
-		pm.lastFocus = time.Now()
-	} else {
-		pm.lastFocus = time.Time{}
+	n := 0
+	for ep, o := range pm.owners {
+		if o.Device == device || o.Device == "" {
+			delete(pm.subs, ep)
+			delete(pm.owners, ep)
+			n++
+		}
+	}
+	pm.saveSubsLocked()
+	return n
+}
+
+func (pm *pushManager) expireSubsLocked() {
+	for ep, o := range pm.owners {
+		if o.Until != 0 && time.Now().Unix() >= o.Until {
+			log.Printf("push: dropping a subscription without a device endpoint=%s", shortEndpoint(ep))
+			delete(pm.subs, ep)
+			delete(pm.owners, ep)
+		}
 	}
 }
 
-// suppressed reports whether a client is currently foreground, in which case we
-// skip the push (the user is already looking).
-func (pm *pushManager) suppressed() bool {
+// focusWindow is how long after its last sign of life a device counts as looked at.
+const focusWindow = 30 * time.Second
+
+// setFocus notes that the app came to the front, or left it, on the device with this subscription.
+func (pm *pushManager) setFocus(endpoint string, focused bool) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	return !pm.lastFocus.IsZero() && time.Since(pm.lastFocus) < 30*time.Second
+	if focused && pm.subs[endpoint] != nil {
+		if pm.focus == nil {
+			pm.focus = map[string]time.Time{}
+		}
+		pm.focus[subKey(endpoint)] = time.Now().Add(focusWindow)
+	} else {
+		delete(pm.focus, subKey(endpoint))
+	}
+}
+
+// focusedUntil: until then the operator is looking at that very device (subKey), so it gets no
+// notice; the others do. Zero when it is not in front.
+func (pm *pushManager) focusedUntil(key string) time.Time {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return pm.focus[key]
 }
 
 func (pm *pushManager) hasSubs() bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	pm.expireSubsLocked() // the watcher asks before every sweep
 	return len(pm.subs) > 0
 }
 
@@ -173,6 +242,19 @@ func (pm *pushManager) setPrefs(p pushPrefs) {
 	defer pm.mu.Unlock()
 	pm.prefs = p
 	pm.savePrefsLocked()
+}
+
+// changePrefs lays the fields of a JSON object over the current settings.
+func (pm *pushManager) changePrefs(body []byte) error {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	p := pm.prefs
+	if err := json.Unmarshal(body, &p); err != nil {
+		return err
+	}
+	pm.prefs = p
+	pm.savePrefsLocked()
+	return nil
 }
 
 // inQuiet reports whether the minute-of-day `cur` falls inside the configured
@@ -210,6 +292,8 @@ func (pm *pushManager) allow(kind string) bool {
 		return p.Finished
 	case "stall":
 		return p.Stall
+	case "file":
+		return p.Files
 	default:
 		return true
 	}
@@ -249,7 +333,7 @@ type sendResult struct {
 	Err      string `json:"error,omitempty"`
 }
 
-// send delivers a payload to every subscription, applying foreground
+// send delivers a payload to every subscription, applying per-device foreground
 // suppression and the per-event/quiet-hours filter (allow). The actual delivery
 // and per-sub logging/pruning live in sendTo, which the test endpoint calls
 // directly to BYPASS both gates (so the user can test while foregrounded).
@@ -257,8 +341,8 @@ func (pm *pushManager) send(p pushPayload) {
 	if !pm.allow(p.Kind) {
 		return
 	}
-	// Into the inbox first, full body intact: foreground suppression only
-	// skips the OS notification, not the record.
+	// Into the inbox first, full body intact: a device in the foreground only
+	// misses the OS notification, not the record.
 	pm.deliver(p, pm.record(p))
 }
 
@@ -267,15 +351,20 @@ func (pm *pushManager) deliver(p pushPayload, n notification) {
 	if pm.onNotify != nil {
 		pm.onNotify(n)
 	}
-	if pm.suppressed() {
-		return
-	}
 	if n.PromptID != "" && n.openPrompt() {
 		pm.sendPrompt(n) // tried again while the prompt is open (push_retry.go)
 		return
 	}
 	p.ID, p.URL = n.ID, "/?notif="+n.ID
-	_ = pm.sendTo(p)
+	pm.mu.Lock()
+	var subs []*webpush.Subscription
+	for ep, s := range pm.subs {
+		if !time.Now().Before(pm.focus[subKey(ep)]) {
+			subs = append(subs, s)
+		}
+	}
+	pm.mu.Unlock()
+	_ = pm.sendEach(p, subs)
 }
 
 // pushHTTPClient bounds each push request. Delivery runs inside the watcher
@@ -288,14 +377,17 @@ var pushHTTPClient = &http.Client{Timeout: 10 * time.Second}
 // status + body and every transport error via the std logger. It returns the
 // per-subscription results.
 func (pm *pushManager) sendTo(p pushPayload) []sendResult {
-	body := p.wireBody()
 	pm.mu.Lock()
 	subs := make([]*webpush.Subscription, 0, len(pm.subs))
 	for _, s := range pm.subs {
 		subs = append(subs, s)
 	}
 	pm.mu.Unlock()
+	return pm.sendEach(p, subs)
+}
 
+func (pm *pushManager) sendEach(p pushPayload, subs []*webpush.Subscription) []sendResult {
+	body := p.wireBody()
 	results := make([]sendResult, 0, len(subs))
 	var dead []string
 	for _, s := range subs {
@@ -372,6 +464,7 @@ func (pm *pushManager) dropSubs(endpoints []string) {
 	defer pm.mu.Unlock()
 	for _, e := range endpoints {
 		delete(pm.subs, e)
+		delete(pm.owners, e)
 	}
 	pm.saveSubsLocked()
 }
@@ -439,16 +532,32 @@ func (s *server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handlePushPrefs stores the server-honored per-event + quiet-hours prefs (global,
-// single-user). Times are minutes-from-midnight in the daemon's local TZ.
+// handlePushPrefs changes the server-honored per-event + quiet-hours prefs that the body names;
+// the others stay. They hold for every device, so this needs the act right, like an approval.
+// Times are minutes-from-midnight in the daemon's local TZ.
 func (s *server) handlePushPrefs(w http.ResponseWriter, r *http.Request) {
-	var p pushPrefs
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	if device, reason := s.towerActionOK(r); reason != "" {
+		s.towerLog(map[string]any{"action": r.URL.Path, "allowed": false, "device": device, "login": tsLogin(r), "reason": reason})
+		httpError(w, http.StatusForbidden, "changing notification settings needs an act-capable device token and the operator's identity: "+reason)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err == nil {
+		err = s.push.changePrefs(body)
+	}
+	if err != nil {
 		httpError(w, http.StatusBadRequest, "invalid prefs")
 		return
 	}
-	s.push.setPrefs(p)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.handlePushPrefsGet(w, r)
+}
+
+// GET /api/rc/push/prefs — the settings in force, for display.
+func (s *server) handlePushPrefsGet(w http.ResponseWriter, r *http.Request) {
+	s.push.mu.Lock()
+	p := s.push.prefs
+	s.push.mu.Unlock()
+	writeJSON(w, http.StatusOK, p)
 }
 
 func (s *server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
@@ -463,15 +572,30 @@ func (s *server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "endpoint must be an https URL")
 		return
 	}
-	s.push.addSub(&sub)
+	owner := sharedOwner
+	if tok := bearer(r); !subtleConstantEq(tok, s.cfg.token) {
+		dt, ok := s.tokens.find(tok)
+		if !ok {
+			httpError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		owner = dt.ID
+	}
+	s.push.addSubFor(owner, &sub)
+	if _, ok := s.tokens.byID(owner); !ok && owner != sharedOwner {
+		s.push.dropDevice(owner) // revoked while this request ran
+		httpError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *server) handlePushPresence(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Focused bool `json:"focused"`
+		Focused  bool   `json:"focused"`
+		Endpoint string `json:"endpoint"` // this device's own subscription; without one there is nothing to hold back
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
-	s.push.setFocus(b.Focused)
+	s.push.setFocus(b.Endpoint, b.Focused)
 	w.WriteHeader(http.StatusNoContent)
 }

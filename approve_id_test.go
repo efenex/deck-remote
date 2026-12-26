@@ -93,8 +93,8 @@ esac`)
 			card, _ := a.Attention(ctx, se, pane, true)
 			if tc.name == "compatibility" {
 				rec := httptest.NewRecorder()
-				s.handleApprove(rec, httptest.NewRequest("POST", "/api/rc/approve", strings.NewReader(`{"sessionId":"s1"}`)))
-				if !strings.Contains(rec.Body.String(), `"approved":true`) {
+				s.handleApprove(rec, httptest.NewRequest("POST", "/api/rc/approve", strings.NewReader(`{"sessionId":"s1","attentionId":"`+card.ID+`"}`)))
+				if !strings.Contains(rec.Body.String(), `"responded":true`) {
 					t.Fatal(rec.Body.String())
 				}
 			} else {
@@ -113,8 +113,8 @@ esac`)
 				}
 			}
 			keys := mustLines(t, log)
-			if len(keys) != 2 || !strings.Contains(keys[0], "--text 1 --primary") || !strings.Contains(keys[1], "--enter") {
-				t.Fatalf("want 1 then Enter, got %q", keys)
+			if len(keys) != 1 || !strings.Contains(keys[0], "--text 1 --primary") {
+				t.Fatalf("want 1 and no blind Enter, got %q", keys)
 			}
 		})
 	}

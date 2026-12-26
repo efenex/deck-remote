@@ -41,15 +41,15 @@ func TestClaudePromptKind(t *testing.T) {
 		"quoted by bash":    {claudeBox("Bash command", move, `echo "`+rm+`"`, "", proceed), kindCommand},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := claudePromptKind(dialogExcerpt(c.pane)); got != c.want {
+			if got := claudePromptKind(readClaudeDialog(c.pane).text); got != c.want {
 				t.Fatalf("kind %q, want %q", got, c.want)
 			}
 		})
 	}
-	if got := claudePromptKind(dialogExcerpt(mustRead(t, "testdata/claude/permission-with-subagents.txt"))); got != kindDelete {
+	if got := claudePromptKind(readClaudeDialog(mustRead(t, "testdata/claude/permission-with-subagents.txt")).text); got != kindDelete {
 		t.Fatalf("real capture: %q", got)
 	}
-	if got := claudePromptKind(dialogExcerpt(mustRead(t, "testdata/claude/permission-with-background-task.txt"))); got != kindCommand {
+	if got := claudePromptKind(readClaudeDialog(mustRead(t, "testdata/claude/permission-with-background-task.txt")).text); got != kindCommand {
 		t.Fatalf("real capture: %q", got)
 	}
 }

@@ -96,6 +96,10 @@ func (pm *pushManager) sendPrompt(n notification) {
 	pm.mu.Unlock()
 	start := time.Now()
 	for i, r := range mine {
+		if until := pm.focusedUntil(r.Sub); time.Now().Before(until) {
+			pm.holdUntil(r, until) // the app is in front there; still open then: sent then
+			continue
+		}
 		if i > 0 && time.Since(start) > firstRoundMax {
 			// A slow device: the prompt can be answered by now, and the sweep that
 			// would notice is waiting for us. The retry loop looks first.
@@ -106,6 +110,15 @@ func (pm *pushManager) sendPrompt(n notification) {
 		}
 		pm.attempt(r, time.Now)
 	}
+}
+
+// holdUntil puts r back without using up a try.
+func (pm *pushManager) holdUntil(r *pushRetry, until time.Time) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	r.Next = until.UnixMilli()
+	r.busy = false
+	pm.saveRetriesLocked()
 }
 
 // attempt sends r once and settles it: done, given up, or waiting for its next turn.
@@ -226,6 +239,12 @@ func (s *server) runPushRetries(ctx context.Context) {
 func (s *server) retryPushes(ctx context.Context, now func() time.Time) {
 	for _, r := range s.push.dueRetries(now()) {
 		n, ok := s.push.notif(r.Notif)
+		if ok && n.openPrompt() && s.push.allow(n.Kind) {
+			if until := s.push.focusedUntil(r.Sub); now().Before(until) {
+				s.push.holdUntil(r, until)
+				continue
+			}
+		}
 		onScreen := false
 		if ok && n.openPrompt() {
 			// Once per device, not per round: the previous device can have taken 10 s.
@@ -240,8 +259,6 @@ func (s *server) retryPushes(ctx context.Context, now func() time.Time) {
 			s.push.giveUp(r, "the prompt is no longer open")
 		case !s.push.allow(n.Kind):
 			s.push.giveUp(r, "switched off or quiet hours")
-		case s.push.suppressed():
-			s.push.giveUp(r, "the app is open on the phone")
 		case !onScreen:
 			s.push.postpone(r, "could not confirm that the prompt is still open", now())
 		default:

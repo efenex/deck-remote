@@ -60,6 +60,10 @@ type config struct {
 	towerRoot        string // tower checkout (journal.py, tower_tui.py); default derived from towerOverview
 	towerModelScript string // scripts/tower_model.py; default next to the binary
 
+	// approveEnter sends Enter after "1" when the same Claude dialog is still waiting. Off
+	// until a live check shows that "1" alone does not answer it (harness_claude.go).
+	approveEnter bool
+
 	stallPolls int // consecutive unchanged polls before a working session is flagged stalled
 
 	docExts  string // comma-separated extensions the doc viewer may read; empty = defaultDocExts
@@ -99,6 +103,7 @@ func loadConfig() config {
 	flag.StringVar(&c.towerSession, "tower-session", def("DECK_REMOTE_TOWER_SESSION", "tower"), "agent-deck session that receives tower replies")
 	flag.StringVar(&c.towerRoot, "tower-root", def("DECK_REMOTE_TOWER_ROOT", ""), "tower checkout holding scripts/journal.py + tower_tui.py (default: derived from --tower-overview)")
 	flag.StringVar(&c.towerModelScript, "tower-model-script", def("DECK_REMOTE_TOWER_MODEL_SCRIPT", ""), "path to scripts/tower_model.py (default: next to the binary)")
+	flag.BoolVar(&c.approveEnter, "approve-enter", def("DECK_REMOTE_APPROVE_ENTER", "") == "1", "after the key 1, press Enter too if the same Claude permission dialog is still waiting; only for a Claude version where 1 alone does not answer it")
 	flag.StringVar(&c.docRoots, "doc-roots", def("DECK_REMOTE_DOC_ROOTS", ""), "comma-separated directories the doc viewer (GET /api/rc/doc) may read; ~/ expands; default "+defaultDocRoots)
 	flag.StringVar(&c.docExts, "doc-exts", def("DECK_REMOTE_DOC_EXTS", ""), "comma-separated file extensions the doc viewer may read; default "+defaultDocExts+" (add .log knowingly: logs carry tokens and env dumps)")
 	flag.StringVar(&c.sentFileRoots, "sent-file-roots", def("DECK_REMOTE_SENT_FILE_ROOTS", ""), "comma-separated directories, besides the doc roots, that files a session sent with SendUserFile may be opened from (e.g. /tmp); default none")
@@ -170,6 +175,7 @@ func main() {
 	go srv.runWatcher(watchCtx)
 	go srv.runPushRetries(watchCtx)
 	srv.resumeSends()
+	go srv.resumeTowerSends() // may wait for a push service
 	go srv.runTowerWatch(watchCtx)
 	go srv.warmSessions()
 	go srv.warmTower()
@@ -231,6 +237,7 @@ type server struct {
 	attn       *attentionCache
 	codexReqs  *codexRequestTracker
 	tokens     *tokenStore    // per-device tokens (additive to the shared bearer)
+	live       *liveDevices   // what each device has open, ended by revoke (device_live.go)
 	wsTickets  *wsTicketStore // terminal WebSocket tickets (ws_ticket.go)
 	passkeys   *passkeyHub    // WebAuthn credentials, enrol code, run challenges (passkeys.go)
 	pairs      *pairHub       // phone pairing QR offers (pair.go)
@@ -244,6 +251,8 @@ type server struct {
 	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
 	towerExec  func(ctx context.Context, argv []string) (int, string)      // test seam; nil = exec
 	towerLast  map[string]time.Time                                        // reply dedup (tower.go)
+	typed      []typedReply                                                // typed answers until tower has them (tower_typed.go)
+	lostSends  []lostSend                                                  // answers a restart left without a verdict
 	choices    map[string]choiceSend                                       // one tap per ask revision (tower_choices.go)
 	sessBuild  func(ctx context.Context, all bool) ([]byte, string, error) // test seam; nil = buildSessions
 	sess       *sessionsCache                                              // stale-while-revalidate session-list bodies (sessions.go)
@@ -313,6 +322,7 @@ func newServer(cfg config, upstream *url.URL) *server {
 		attn:      newAttentionCache(),
 		codexReqs: newCodexRequestTracker(),
 		tokens:    newTokenStore(stateDir(home)),
+		live:      newLiveDevices(),
 		wsTickets: newWSTicketStore(),
 		passkeys:  newPasskeyHub(stateDir(home)),
 		pairs:     newPairHub(),
@@ -365,6 +375,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/rc/push/presence", s.auth(http.HandlerFunc(s.handlePushPresence)))
 	mux.Handle("POST /api/rc/push/test", s.auth(http.HandlerFunc(s.handlePushTest)))
 	mux.Handle("POST /api/rc/push/notify", s.auth(http.HandlerFunc(s.handlePushNotify)))
+	mux.Handle("GET /api/rc/push/prefs", s.auth(http.HandlerFunc(s.handlePushPrefsGet)))
 	mux.Handle("POST /api/rc/push/prefs", s.auth(http.HandlerFunc(s.handlePushPrefs)))
 	mux.Handle("GET /api/rc/notifications", s.auth(http.HandlerFunc(s.handleNotifications)))
 	// tower overview tab (tower.go): reads on any token, actions on act-cap device token + tailscale identity
@@ -462,8 +473,11 @@ func bearer(r *http.Request) string {
 func (s *server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := bearer(r)
-		if subtleConstantEq(tok, s.cfg.token) || s.tokens.verify(tok) {
+		if subtleConstantEq(tok, s.cfg.token) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if dt, ok := s.tokens.find(tok); ok && s.serveDevice(dt.ID, next, w, r) {
 			return
 		}
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)

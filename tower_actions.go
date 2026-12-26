@@ -457,7 +457,8 @@ func (s *server) handleTowerAct(w http.ResponseWriter, r *http.Request) {
 		if rc != 0 {
 			s.towerLog(map[string]any{"action": "act", "op": req.Op, "kind": req.Kind, "id": req.ID, "allowed": true, "ok": false, "device": device, "login": tsLogin(r), "rc": rc})
 			s.towerM.invalidate()
-			httpError(w, http.StatusBadGateway, fmt.Sprintf("journal.py rc=%d: %s", rc, oneLineGo(out, 160)))
+			// Killed half-way, or an earlier step is already in the journal: not a plain refusal.
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("journal.py rc=%d: %s", rc, oneLineGo(out, 160)), "unknown": rc < 0 || i > 0})
 			return
 		}
 		if last && wake {

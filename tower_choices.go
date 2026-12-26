@@ -95,6 +95,7 @@ func (s *server) loadChoicesLocked() {
 		if c.State == choiceSending {
 			c.State, c.Error = choiceUnknown, "deck-remote restarted while sending"
 			s.choices[k] = c
+			s.lostSends = append(s.lostSends, lostSend{k, c.State})
 		}
 	}
 }

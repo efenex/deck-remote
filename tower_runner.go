@@ -217,7 +217,7 @@ func (r runnerResult) fail(refuse func(int, string, map[string]any), what, scrub
 	case 2:
 		refuse(http.StatusBadRequest, "run_bang.py runner "+what+": "+clean(r.str("error")), nil)
 	default:
-		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py runner %s rc=%d: %s", what, r.rc, clean(r.str("error")+" "+r.out)), nil)
+		refuse(http.StatusBadGateway, fmt.Sprintf("run_bang.py runner %s rc=%d: %s", what, r.rc, clean(r.str("error")+" "+r.out)), map[string]any{"unknown": true})
 	}
 }
 
