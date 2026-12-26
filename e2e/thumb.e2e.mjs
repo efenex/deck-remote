@@ -90,8 +90,9 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
     v.open = async () => { await openApp(pg, (faceID ? origin : base) + '/', '#tabTower', 'visible'); await pg.locator('#tabTower').click(); await v.thumb.waitFor(); };
     return v;
   };
-  const sends = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes('session send')).length;
-  const sent = async (n) => { for (let i = 0; i < 200 && sends() < n; i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
+  const lines = (what) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes(what)).length;
+  const sends = () => lines('session send');
+  const sent = async (n) => { for (let i = 0; i < 200 && (sends() < n || lines('stdin: (answered by') < n); i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
   const lose = (on) => (on ? fs.writeFileSync(path.join(dir, 'lost'), '') : fs.rmSync(path.join(dir, 'lost'))); // agent-deck cannot say whether tower got it
   return { tower, phone, sends, sent, post, page, put, log, lose, base };
 }
@@ -465,10 +466,77 @@ test('no connection at the tap, back after 5 seconds: the answer goes out once b
   await d.pg.route('**/api/rc/tower/reply', async (route) => { if (swallowed++) return route.continue(); await route.fetch(); return route.abort(); });
   await d.box('second').locator('.tchoice', { hasText: 'Red' }).click();
   await d.box('second').getByText(/^sent: red/).waitFor();
+  for (let i = 0; i < 50 && swallowed < 2; i++) await d.pg.waitForTimeout(100); // the verdict can be here before the repeat
   assert.equal(swallowed, 2);
+  await d.box('second').getByText(/^sent: red/).waitFor();
   assert.equal(r.sends(), 5);
   await quiet(d);
   assert.doesNotMatch(await d.pg.locator('body').innerText(), /Already answered/);
+});
+
+test('no connection for more than 20 seconds, a typed answer: not confirmed, and Send again brings it once', { timeout: 180e3 }, async (t) => {
+  const r = await rig(t);
+  const open = async (name) => {
+    const v = await r.phone(name, { view: 'list' });
+    v.ids = []; // of every request that leaves the page, also one that dies
+    v.pg.on('request', (q) => { if (q.method() === 'POST' && q.url().includes('/tower/reply')) v.ids.push(q.postDataJSON().client_id); });
+    v.cut = async () => { const dead = (route) => route.abort(); await v.pg.route('**/api/rc/**', dead); return () => v.pg.unroute('**/api/rc/**', dead); };
+    v.again = v.pg.locator('.treplywrap', { has: v.pg.locator('textarea[data-ask="typed"]') }).getByRole('button', { name: 'Send again' });
+    await v.list();
+    v.yes = true;
+    return v;
+  };
+  const a = await open('never left'), b = await open('response lost'), c = await open('question changed');
+  const back = await Promise.all([a, b, c].map((v) => v.cut()));
+  // b: the server has it, and the phone never hears so
+  let first = true;
+  await b.pg.route('**/api/rc/tower/reply', async (route) => { if (first) { first = false; await route.fetch(); } return route.abort(); });
+  await a.typed('typed', '12'); await b.typed('typed', '13'); await c.typed('typed', '14');
+  for (const v of [a, b, c]) {
+    await v.line('typed').getByText(/^(Not confirmed|Not delivered)/).waitFor({ timeout: 60e3 });
+    assert.match(await v.line('typed').innerText(), /^Not confirmed: .*never sent twice/);
+    assert.doesNotMatch(await v.pg.locator('body').innerText(), /refused/i);
+    v.yes = false; // from here on one tap is enough, without a question
+    v.asked = v.dialogs.length;
+  }
+  await r.sent(1);
+  await b.pg.unroute('**/api/rc/tower/reply');
+  await back[0](); await back[1]();
+  await a.pg.waitForTimeout(1500);
+  assert.equal(r.sends(), 1, 'sent by itself after it had stopped');
+  await a.again.click();
+  await r.sent(2);
+  await a.line('typed').getByText(/^Delivered to tower/).waitFor();
+  if (await b.again.isVisible()) await b.again.click(); // or the list told the phone already
+  await b.line('typed').getByText(/^Delivered to tower/).waitFor();
+  await b.pg.waitForTimeout(1000);
+  assert.equal(r.sends(), 2, 'an answer that had arrived was sent again');
+  for (const v of [a, b]) {
+    assert.equal(new Set(v.ids).size, 1, 'one answer, one client_id: ' + v.ids);
+    assert.equal(v.dialogs.length, v.asked);
+  }
+
+  // the question changed while the phone was away: "Send again" does not answer the new one
+  r.tower({ ...ASKS, typed: { ...ASKS.typed, detail: 'A colour, please.' } });
+  await back[2]();
+  await c.again.click();
+  await c.pg.locator('#towerList', { hasText: 'A colour, please.' }).waitFor();
+  await c.pg.waitForTimeout(1000);
+  assert.equal(r.sends(), 2, 'the old answer went to a new question');
+
+  // a no of the server is a no, at once and after a lost request
+  a.yes = true;
+  await a.typed('first', 'drop it');
+  await a.line('first').getByText(/^Not delivered \(.*needs Face ID/).waitFor();
+  assert.match(await a.pg.locator('body').innerText(), /Reply refused/);
+  const up = await c.cut();
+  c.yes = true;
+  await c.typed('first', 'Drop it');
+  await c.line('first').getByText('No connection, sending again').waitFor();
+  await up();
+  await c.line('first').getByText(/^Not delivered \(.*needs Face ID/).waitFor();
+  assert.equal(await c.pg.locator('.treplywrap', { has: c.pg.locator('textarea[data-ask="first"]') }).getByRole('button', { name: 'Send again' }).isVisible(), false);
+  assert.equal(r.sends(), 2);
 });
 
 test('the text of an ask is drawn: bold and code in the list, lines to the letter, nothing becomes HTML', { timeout: 120e3 }, async (t) => {

@@ -689,7 +689,7 @@
       later(paintTyped);
       try {
         const r = await window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client }, false, ms), {
-          back: connectionBack,
+          back: connectionBack, look: resend,
           onLost: () => { tower.sends.again(askId, client); paintTyped(); },
           onAgain: async () => { // the server does not check the question of a typed answer: look first
             const now = await api('GET', '/api/rc/tower', undefined, false, 8000);

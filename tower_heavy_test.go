@@ -318,6 +318,63 @@ func TestAnswerAgain(t *testing.T) {
 	}
 }
 
+// "it replaces the earlier answer" makes tower undo something: only when an earlier send of this
+// wording may have landed. A send that is known to have failed is none, and has no number of its own.
+func TestResendAfterAFailedSend(t *testing.T) {
+	h := newHeavyEnv(t)
+	send := func(after ...int) m {
+		t.Helper()
+		b := tap("card heavy")
+		if len(after) > 0 {
+			b["after"] = after[0]
+		}
+		b["assertion"] = h.faceID(t, h.tok, h.a, b)
+		if code, out := h.post(h.tok, b); code != 202 {
+			t.Fatalf("%d %v", code, out)
+		}
+		c := h.result(t)["choice"].(m)
+		h.pk.clock = h.pk.clock.Add(time.Minute)
+		return c
+	}
+	last := func() string {
+		all, _ := os.ReadFile(h.log)
+		return string(all)[strings.LastIndex(string(all), "[deck-remote reply]"):]
+	}
+	ok, _ := os.ReadFile(h.s.cfg.bin)
+	agentDeck := func(works bool) {
+		t.Helper()
+		script := string(ok)
+		if !works {
+			script = strings.Replace(script, `{"success":true,"delivery":"submitted"}`, `{"success":false,"delivery":"target_busy","error":"busy"}`, 1) + "exit 1\n"
+		}
+		if err := os.WriteFile(h.s.cfg.bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const replaces = "replaces the earlier answer"
+	agentDeck(false)
+	if c := send(); c["state"] != "failed" {
+		t.Fatalf("%v", c)
+	}
+	agentDeck(true)
+	if c := send(); c["state"] != "sent" || c["n"] != nil || strings.Contains(last(), replaces) {
+		t.Fatalf("nothing had landed: %v %s", c, last())
+	}
+	// after an answer that did land, a failed one in between does not make it go away
+	agentDeck(false)
+	if c := send(0); c["state"] != "failed" || c["n"] != 1.0 {
+		t.Fatalf("%v", c)
+	}
+	agentDeck(true)
+	if c := send(0); c["state"] != "sent" || c["n"] != 1.0 || !strings.Contains(last(), replaces) {
+		t.Fatalf("an earlier one had landed: %v %s", c, last())
+	}
+	b := tap("card heavy", m{"after": 0})
+	if w := h.pk.req("POST", "/api/rc/tower/reply/challenge", h.tok, b); w.Code != 409 || body(w)["code"] != "already_sent" {
+		t.Fatalf("a repeat of the last one: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // A repeat that overtakes the first request finds it: one send, for a tap and for a typed answer.
 func TestRepeatsAtTheSameTimeSendOnce(t *testing.T) {
 	h := newHeavyEnv(t)
