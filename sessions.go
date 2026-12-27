@@ -169,6 +169,8 @@ func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, e
 		return nil, "", err
 	}
 	tList := time.Since(t0)
+	ctx, cancel := context.WithTimeout(withPaneMemory(ctx), 30*time.Second)
+	defer cancel()
 
 	// Context % / model per session and the per-account quota, from the
 	// statusline records (one cached sqlite3 read; nil → the PWA shows no bars).

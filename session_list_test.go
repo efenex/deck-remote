@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,5 +77,40 @@ func TestSlowSessionList(t *testing.T) {
 	s.lists.mu.Unlock()
 	if se, err := s.findSessionNow(context.Background(), "s1"); err != nil || se.Title != "new" {
 		t.Fatalf("%+v %v", se, err)
+	}
+}
+
+// The list never waits for a tmux slot: what the watcher saw last, or nothing yet.
+func TestSessionListTakesActivityFromMemory(t *testing.T) {
+	s := testServer(t, config{bin: "/nonexistent", token: "tok", homeDir: t.TempDir()})
+	s.tmux.interval = time.Hour // one slot, and then none for the rest of this test
+	list := []sessionInfo{{ID: "a", Tool: "claude", TmuxSession: "a"}, {ID: "b", Tool: "claude", TmuxSession: "b"}, {ID: "c", Tool: "claude", TmuxSession: "c"}}
+	s.lists.m["default"] = listCacheEntry{sessions: list, at: time.Now().Add(time.Hour)}
+	old := time.Now().Add(-time.Minute)
+	s.acts.m["b"] = activityState{Working: true, Activity: "Thinking", updatedAt: old, observedAt: old}
+	start := time.Now()
+	body, _, err := s.buildSessions(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Sessions []struct {
+			ID, Activity string
+			Working      bool
+		}
+	}
+	if err := json.Unmarshal(body, &out); err != nil || len(out.Sessions) != 3 {
+		t.Fatalf("%v %s", err, body)
+	}
+	for _, se := range out.Sessions {
+		if se.Working != (se.ID == "b") || (se.Activity == "Thinking") != (se.ID == "b") {
+			t.Errorf("%+v", se)
+		}
+	}
+	if n := s.execTmux.Load(); n != 0 || time.Since(start) > 3*time.Second {
+		t.Fatalf("%d captures, %v", n, time.Since(start))
+	}
+	if st, _ := s.acts.get("b"); !st.updatedAt.Equal(old) {
+		t.Fatal("a look at the list makes it look fresh")
 	}
 }
