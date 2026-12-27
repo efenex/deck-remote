@@ -88,6 +88,8 @@ test('slow is a grey line, red is for a host that says nothing or a list that st
   // it answers, but the list fails: grey for a while
   assert.deepEqual(at(2, 200, 600, { error: 'HTTP 502' }), { kind: 'slow', text: 'griffin is slow, list 3 min old' });
   assert.deepEqual(at(2, 301, 600, { error: 'HTTP 502' }), { kind: 'bad', text: 'griffin answers, but its list does not get newer · list 5 min old · HTTP 502' });
+  assert.equal(at(2, 3600, 200).kind, 'slow', 'opened three minutes ago with an old list: the first new one can take a while');
+  assert.equal(at(2, 0, 200).kind, 'slow');
   // out of the pocket after an hour, and a first start: nobody has been waiting yet
   assert.equal(at(3600, 3600, 1).kind, 'live');
   assert.deepEqual(at(3600, 3600, 10), { kind: 'slow', text: 'griffin is slow, list 1 h old' });

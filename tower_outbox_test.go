@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // deckFake is an agent-deck with a durable send queue, as files in one folder:
@@ -378,6 +379,122 @@ func TestLateLandingIsFound(t *testing.T) {
 	}
 	if ev := e.result(t); ev["state"] != "sent" || strings.Count(e.deck.get("argv"), "--check-only") != 1 {
 		t.Fatalf("%v %s", ev, e.deck.get("argv"))
+	}
+}
+
+// Files that a crash or a bad disk left behind. The outbox counts for what waits in it; without it
+// nobody can say that an answer was not sent.
+func TestLostFilesNeverDoubleAnAnswer(t *testing.T) {
+	for _, body := range []string{typedAnswer, tapTwo} {
+		for name, c := range map[string]struct {
+			spoil func(e choiceEnv)
+			state string // what the phone is told after the restart
+		}{
+			"the record is gone":        {func(e choiceEnv) { os.Remove(e.s.typedPath()); os.Remove(e.s.choicesPath()) }, `"wait`},
+			"the outbox is not JSON":    {func(e choiceEnv) { _ = os.WriteFile(e.s.outboxPath(), []byte("{"), 0o600) }, `"unknown"`},
+			"the outbox cannot be read": {func(e choiceEnv) { _ = os.Chmod(e.s.outboxPath(), 0) }, `"unknown"`},
+		} {
+			t.Run(name+"/"+body[8:12], func(t *testing.T) {
+				if os.Getuid() == 0 && strings.Contains(name, "cannot be read") {
+					t.Skip("root reads everything")
+				}
+				e := newChoiceEnv(t, "", 0)
+				e.deck.put("state", busyState)
+				if code, _ := e.do(body); code != 202 {
+					t.Fatal(code)
+				}
+				waitUntil(t, "tower is busy", func() bool { ev, _ := e.next(); return ev["why"] == "tower is busy" })
+				e.restart(t)
+				c.spoil(e)
+				e.s.resumeTowerSends()
+				_, raw := e.read(t, "act")
+				if c.state == `"unknown"` {
+					if !strings.Contains(raw, `"state":"unknown"`) || strings.Contains(raw, `"state":"failed"`) {
+						t.Fatalf("told: %s", raw)
+					}
+					if kept, _ := filepath.Glob(e.s.outboxPath() + ".bad-*"); len(kept) != 1 {
+						t.Fatalf("the texts are not kept: %v", kept)
+					}
+					return
+				}
+				if code, out := e.do(body); code != 409 && out["repeat"] != true {
+					t.Fatalf("the same answer again: %d %v", code, out)
+				}
+				e.deck.put("state", "")
+				if ev := e.result(t); ev["state"] != "sent" || e.sends() != 1 {
+					t.Fatalf("%v, %d sends", ev, e.sends())
+				}
+			})
+		}
+	}
+}
+
+// The process dies between the two files while one answer takes the place of another: the new one is
+// what the phone sees and what arrives.
+func TestCrashWhileReplacing(t *testing.T) {
+	e := newChoiceEnv(t, "", 0)
+	e.deck.put("refuse", `{"success":false,"error":"target not running"}`)
+	if code, _ := e.do(tapTwo); code != 202 {
+		t.Fatal(code)
+	}
+	before, _ := os.ReadFile(e.s.choicesPath())
+	waitUntil(t, "the replacement", func() bool { code, _ := e.do(tapOne); return code == 202 })
+	e.restart(t)
+	b, _ := os.ReadFile(e.s.outboxPath())
+	if strings.Contains(string(b), "git sync two") {
+		t.Fatalf("both wait: %s", b)
+	}
+	mustWrite(t, e.s.choicesPath(), string(before))
+	e.s.resumeTowerSends()
+	if c := e.s.choiceSends()["sync"]; c.Reply != "git sync one" || c.State != choiceSending {
+		t.Fatalf("%+v", c)
+	}
+	e.deck.put("refuse", "")
+	if ev := e.result(t); ev["state"] != "sent" || strings.Contains(e.deck.get("last"), "sync two") {
+		t.Fatalf("%v %s", ev, e.deck.get("last"))
+	}
+}
+
+// The title of an ask is cut; a cut inside a character made a line that agent-deck gave back otherwise.
+func TestGarbledHandoverOfACutTitle(t *testing.T) {
+	e := newChoiceEnv(t, "", 0)
+	b, _ := os.ReadFile(e.ov)
+	var doc m
+	_ = json.Unmarshal(b, &doc)
+	for _, a := range doc["waiting"].([]any) {
+		a.(m)["text"] = strings.Repeat("a", 78) + "é and more"
+	}
+	mustWrite(t, e.ov, jsonStr(doc))
+	e.deck.put("garbled", "1")
+	if code, _ := e.do(typedAnswer); code != 202 {
+		t.Fatal(code)
+	}
+	if ev := e.result(t); ev["state"] != "sent" || e.sends() != 1 || !utf8.ValidString(e.deck.get("last")) {
+		t.Fatalf("%v, %d sends", ev, e.sends())
+	}
+}
+
+// A cancel that gets no clear answer: the refusal says that it still waits and can still be replaced.
+func TestRefusedReplacementKeepsTheWaitingOneInSight(t *testing.T) {
+	e := newChoiceEnv(t, "", 0)
+	e.deck.put("state", `"state":"queued","reason":"retrying: menu_open"`)
+	e.deck.put("cancel", "unknown")
+	if code, _ := e.do(tapTwo); code != 202 {
+		t.Fatal(code)
+	}
+	waitUntil(t, "why", func() bool { ev, _ := e.next(); return ev["why"] != nil })
+	code, out := e.do(tapOne)
+	if c, _ := out["choice"].(m); code != 409 || c["reply"] != "git sync two" || c["swap"] != true || c["why"] == nil || c["at"] == nil {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestTypedAnswerSettledTwiceKeepsItsFingerprint(t *testing.T) {
+	r := typedReply{Text: "yes"}
+	r.settle(choiceSent, "")
+	r.settle(choiceSent, "")
+	if r.Text != "" || !r.says("yes") || r.says("no") {
+		t.Fatalf("%+v", r)
 	}
 }
 

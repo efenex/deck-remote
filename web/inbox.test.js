@@ -264,6 +264,22 @@ test('event stream retries have an owned deadline and grow, without a red bar', 
   assert.ok(![...timers.values()].some(t => t.delay === 12000), 'connection deadline cleared on recovery');
 });
 
+test('a 502 of the proxy is no word from the server, its own error is; a stream that is opened again catches up', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const i = src.indexOf('  async function api('), body = src.slice(i, src.indexOf('\n  }\n', i) + 4);
+  const run = async (status, text, fail) => {
+    const seen = { heard: 0, started: 0 }, connection = { lastContact: 0 };
+    const api = new Function('fetch', 'DeckNetwork', 'connection', 'heard', 'startStreams', 'evRC', 'renderConnection', 'authHeaders', 'withProfileParam', body + 'return api;')(
+      async () => { if (fail) throw new Error('Failed to fetch'); return { status, ok: false, text: async () => text }; }, require('./network.js'), connection, () => { seen.heard++; }, () => { seen.started++; }, { readyState: 1 }, () => {}, () => ({}), (p) => p);
+    await assert.rejects(api('GET', '/x'));
+    return Object.assign(seen, { lost: connection.lost });
+  };
+  return Promise.all([run(502, 'Bad Gateway'), run(502, '{"error":"session list unavailable"}'), run(404, 'no'), run(0, '', true)]).then(([proxy, own, no, gone]) => {
+    assert.deepEqual([proxy.heard, own.heard, no.heard], [0, 1, 1]);
+    assert.deepEqual([gone.started, gone.lost], [1, true]);
+  });
+});
+
 // A synced agent-deck view filter hides rows from /api/rc/sessions; the unfiltered
 // list (?all=1) keeps inbox and toast lookups working for them.
 function hiddenFilterEnv(hiddenNeedsAttention, onES) {

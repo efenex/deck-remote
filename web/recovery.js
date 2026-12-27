@@ -33,7 +33,7 @@
     if (quiet > QUIET_MS) {
       return { kind: 'bad', text: name + (c.lastContact ? ' has not answered since ' + clock(c.lastContact, now) : ' does not answer') + ', trying again · ' + old };
     }
-    if ((!list.at || age > LIST_RED_MS) && watched > QUIET_MS) {
+    if ((!list.at || age > LIST_RED_MS) && watched > LIST_RED_MS) {
       return { kind: 'bad', text: name + ' answers, but its list does not get newer · ' + old + (list.error ? ' · ' + list.error : '') };
     }
     if ((!list.at || age >= STALE_AFTER_MS) && watched >= SETTLE_MS) return { kind: 'slow', text: name + ' is slow, ' + old };

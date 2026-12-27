@@ -37,12 +37,14 @@ const adeckWebTimeout = 4 * time.Second
 
 const (
 	listStaleMax = time.Minute      // a list for looking things up may be this old; an action on a prompt gets a fresh one
+	listNowMax   = 15 * time.Second // for an action: the run may have begun this long before it was asked, not longer
 	listFetchFor = 90 * time.Second // one run, whoever waits for it
 )
 
 type listCacheEntry struct {
 	sessions []sessionInfo
 	at       time.Time
+	from     time.Time // when the run that made it began
 }
 
 type listCache struct {
@@ -167,7 +169,7 @@ func (s *server) listSessionsMax(ctx context.Context, stale time.Duration) ([]se
 		e, ok := c.m[profile]
 		age := time.Since(e.at)
 		// a list that was made after this call began is as new as can be, however long the run took
-		if ok && (age < listCacheTTL || age < stale || e.at.After(asked)) {
+		if ok && (age < stale || (age < listCacheTTL || e.at.After(asked)) && (e.from.IsZero() || asked.Sub(e.from) < listNowMax)) {
 			// not one run after the other: at most half of the time
 			if pause := max(listCacheTTL, min(c.took, listStaleMax/2)); age >= pause && time.Since(c.tried[profile]) >= pause {
 				s.fetchListLocked(ctx, profile)
@@ -212,7 +214,7 @@ func (s *server) fetchListLocked(ctx context.Context, profile string) *listFligh
 		delete(c.flight, profile)
 		c.tried[profile] = time.Now()
 		if err == nil {
-			c.m[profile] = listCacheEntry{sessions: sessions, at: time.Now()}
+			c.m[profile] = listCacheEntry{sessions: sessions, at: time.Now(), from: start}
 			c.took = time.Since(start)
 		}
 		f.err = err

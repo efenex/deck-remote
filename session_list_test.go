@@ -70,4 +70,11 @@ func TestSlowSessionList(t *testing.T) {
 	if se, err := s.findSession(context.Background(), "s1"); err != nil || se.Title != "new" {
 		t.Fatalf("%+v %v", se, err)
 	}
+	// a run that began long before the action was asked for is no list for it
+	s.lists.mu.Lock()
+	s.lists.m["default"] = listCacheEntry{sessions: []sessionInfo{{ID: "s1", Title: "old"}}, at: time.Now(), from: time.Now().Add(-listNowMax)}
+	s.lists.mu.Unlock()
+	if se, err := s.findSessionNow(context.Background(), "s1"); err != nil || se.Title != "new" {
+		t.Fatalf("%+v %v", se, err)
+	}
 }

@@ -49,12 +49,13 @@
     const isOpen = (id, r) => !!r && (r.phase === 'sent' || r.phase === 'unknown') && same(reopened.get(id), r);
     const fromServer = (c) => c && typeof c.rev === 'string' && typeof c.reply === 'string' && {
       rev: c.rev, reply: c.reply, error: c.error || '', n: c.n || 0,
-      since: c.at || 0, why: c.why || '', swap: c.swap === true,
+      t: c.t || 0, since: c.at || 0, why: c.why || '', swap: c.swap === true,
       phase: ['failed', 'unknown', 'sent'].includes(c.state) ? c.state : 'waiting', // accepted, not delivered yet
     };
     // The server's record; what this phone confirmed itself stays known as such.
     const take = (id, next) => {
       const r = sends.get(id);
+      if (r && r.t && next.t && next.t < r.t) return; // word of an earlier answer, to an older revision or a replaced one
       next.mine = !!r && !!r.mine && r.reply === next.reply && same(r, next);
       next.lost = next.mine && next.phase === 'failed';
       if (r && r.note && next.phase === 'waiting' && same(r, next)) next.note = r.note;
@@ -97,10 +98,11 @@
       // No connection: the same request goes out again by itself.
       again(id, rev, reply) { const r = sends.get(id); if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.again = true; },
       // The POST was accepted. A verdict that arrived before the response stays.
-      accepted(id, rev, reply) {
+      accepted(id, rev, reply, res) {
         const r = sends.get(id);
         if (!r || r.phase !== 'sending' || r.rev !== rev || r.reply !== reply) return;
         r.phase = 'waiting';
+        r.t = (res && res.t) || 0;
         if (r.early) take(id, r.early);
       },
       // already_sent, and what the server has is this very answer. Its verdict can be here already.
@@ -141,7 +143,11 @@
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) { if (r.prior) sends.set(id, r.prior); else sends.delete(id); }
       },
       // The delivery verdict (SSE).
-      verdict(id, c) { const next = fromServer(c); if (next) take(id, Object.assign(next, { final: true })); },
+      verdict(id, c) {
+        const next = fromServer(c), r = sends.get(id);
+        if (!next || (r && r.phase === 'sending' && !(same(r, next) && r.reply === next.reply))) return; // of the answer before this one
+        take(id, Object.assign(next, { final: true }));
+      },
       // The server's records as of an overview read. A POST of our own in flight stays.
       sync(map) {
         Object.keys(map || {}).forEach((id) => {

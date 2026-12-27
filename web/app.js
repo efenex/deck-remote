@@ -93,7 +93,7 @@
     }
     try {
       return await DeckNetwork.request(fetch, withProfileParam(path), opts, async (res) => {
-        heard();
+        if (res.status < 500) heard();
         if (res.status === 401) {
           // A refresh is not a request to unpair. Keep the credential and drafts;
           // Settings still offers the explicit Forget token action for re-pairing.
@@ -105,6 +105,7 @@
         const text = await res.text();
         if (raw && res.ok) return text;
         if (text) { try { data = JSON.parse(text); } catch (_) { data = { raw: text }; } }
+        if (res.status >= 500 && data && typeof data.error === 'string') heard(); // its own error, not that of a proxy in front of a dead server
         if (!res.ok) {
           const msg = (data && (data.error || data.raw)) || ('HTTP ' + res.status);
           const e = new Error(msg);
@@ -122,7 +123,7 @@
         // so does an event stream that seems open while nothing has come for a while (iOS).
         const slow = /did not respond/.test(e.message || '');
         if (!slow) connection.offline = true;
-        if (evRC && evRC.readyState === 1 && (!slow || Date.now() - connection.lastContact > 30000)) startStreams();
+        if (evRC && evRC.readyState === 1 && (!slow || Date.now() - connection.lastContact > 30000)) { connection.lost = true; startStreams(); }
         renderConnection();
       }
       throw e;
@@ -826,8 +827,8 @@
   async function sendChoice(askId, rev, choice) {
     later(paintChoices); // a word when it takes long
     try {
-      await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
-      choiceStore.accepted(askId, rev, choice.reply);
+      const res = await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
+      choiceStore.accepted(askId, rev, choice.reply, res);
       paintChoices();
     } catch (e) {
       if (e.cancelled) { choiceStore.cancel(askId, rev, choice.reply); paintChoices(); return; }

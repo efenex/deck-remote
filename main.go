@@ -258,6 +258,7 @@ type server struct {
 	choices    map[string]choiceSend                                  // one tap per ask revision (tower_choices.go)
 	outbox     []*outItem                                             // answers until tower has them (tower_outbox.go); guarded by towerMu
 	outRunning bool                                                   // its worker runs; guarded by towerMu
+	outBad     error                                                  // the file could not be read, nor put aside
 	outWake    chan struct{}
 	outPace    time.Duration                                               // how often it looks
 	outOrphan  time.Duration                                               // how long an agent-deck that we no longer hear may still be at work

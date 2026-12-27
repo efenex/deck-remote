@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 )
 
 // One-tap answers for tower asks. An ask in the overview may carry `choices`
@@ -31,6 +33,7 @@ type choiceSend struct {
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
 	N     int    `json:"n,omitempty"`    // counts the answers for one revision: 0, then one more per "Answer again" and per replaced one
+	T     int64  `json:"t,omitempty"`    // unix ms, when it was accepted: the newest record counts
 	Over  bool   `json:"over,omitempty"` // an earlier one may have reached tower, and this one replaces it
 }
 
@@ -72,6 +75,14 @@ func (s *server) loadChoicesLocked() {
 	}
 	s.loadOutboxLocked()
 	s.choices = map[string]choiceSend{}
+	// The outbox is written first: what waits there counts, whatever this file says or lacks.
+	defer func() {
+		for _, it := range s.outbox {
+			if it.State == typedWaiting && it.Choice != nil && it.Choice.T >= s.choices[it.Ask].T {
+				s.choices[it.Ask] = *it.Choice
+			}
+		}
+	}()
 	b, err := os.ReadFile(s.choicesPath())
 	if err != nil {
 		return
@@ -81,7 +92,9 @@ func (s *server) loadChoicesLocked() {
 		s.choices = map[string]choiceSend{}
 	}
 	for k, c := range s.choices {
-		if c.State == choiceSending && s.outChoiceLocked(k, c) == nil { // otherwise it still goes
+		if c.State == choiceSending && !slices.ContainsFunc(s.outbox, func(it *outItem) bool {
+			return it.State == typedWaiting && it.Choice != nil && it.Ask == k && it.Choice.T >= c.T
+		}) { // otherwise that one still goes
 			c.State, c.Error = choiceUnknown, "deck-remote restarted while sending"
 			s.choices[k] = c
 			s.lostSends = append(s.lostSends, lostSend{k, c.State})
@@ -89,7 +102,7 @@ func (s *server) loadChoicesLocked() {
 	}
 }
 
-func (s *server) saveChoicesLocked() {
+func (s *server) saveChoicesLocked() error {
 	b, err := json.Marshal(s.choices)
 	if err == nil {
 		tmp := s.choicesPath() + ".tmp"
@@ -100,6 +113,7 @@ func (s *server) saveChoicesLocked() {
 	if err != nil {
 		log.Printf("tower: choice records not saved: %v", err)
 	}
+	return err
 }
 
 // choiceTaken finds the record that keeps this ask revision from being answered. after is the N of
@@ -147,7 +161,7 @@ func (s *server) reserveChoice(ask, rev, reply string, heavy bool, after *int) (
 		return c, nil, false
 	}
 	prior, had := s.choices[ask]
-	rec = choiceSend{Rev: rev, Reply: reply, State: choiceSending}
+	rec = choiceSend{Rev: rev, Reply: reply, State: choiceSending, T: max(time.Now().UnixMilli(), prior.T+1)}
 	if had && prior.Rev == rev {
 		rec.N, rec.Over = prior.N, prior.Over
 		if prior.State != choiceFailed { // that one never reached tower: this one takes its place
@@ -155,8 +169,7 @@ func (s *server) reserveChoice(ask, rev, reply string, heavy bool, after *int) (
 			rec.Over = prior.Over || prior.State != choiceSending // a replaced one was not typed either
 		}
 	}
-	s.choices[ask] = rec
-	s.saveChoicesLocked()
+	s.choices[ask] = rec // on disk after the outbox has it (keepChoices)
 	return rec, func() {
 		s.towerMu.Lock()
 		defer s.towerMu.Unlock()
@@ -167,22 +180,38 @@ func (s *server) reserveChoice(ask, rev, reply string, heavy bool, after *int) (
 		if had {
 			s.choices[ask] = prior
 		}
-		s.saveChoicesLocked()
 	}, true
+}
+
+// keepChoices writes the reservation down. When that fails the outbox still has it.
+func (s *server) keepChoices() {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	_ = s.saveChoicesLocked()
 }
 
 // settleChoice records how the reserved send ended, and returns the record. A newer reservation is
 // left alone.
-func (s *server) settleChoice(ask string, rec choiceSend, state, msg string) choiceSend {
+func (s *server) settleChoice(ask string, rec choiceSend, state, msg string) (choiceSend, error) {
 	s.towerMu.Lock()
 	defer s.towerMu.Unlock()
 	done := rec
 	done.State, done.Error = state, msg
-	if s.choices[ask] == rec {
+	if c := s.choices[ask]; c == rec || c == done {
 		s.choices[ask] = done
-		s.saveChoicesLocked()
+		return done, s.saveChoicesLocked()
 	}
-	return done
+	return done, nil
+}
+
+// waitingLocked is the record as the phone gets it: with what a waiting one waits for.
+func (s *server) waitingLocked(ask string, rec choiceSend) waitingChoice {
+	if rec.State == choiceSending {
+		if it := s.outChoiceLocked(ask, rec); it != nil {
+			return waitingChoice{rec, it.At, it.Why, it.swappable()}
+		}
+	}
+	return waitingChoice{choiceSend: rec}
 }
 
 // choiceSends is the snapshot GET /api/rc/tower carries; its presence also tells the page
@@ -193,13 +222,7 @@ func (s *server) choiceSends() map[string]waitingChoice {
 	s.loadChoicesLocked()
 	out := make(map[string]waitingChoice, len(s.choices))
 	for k, v := range s.choices {
-		out[k] = waitingChoice{choiceSend: v}
-		if v.State != choiceSending {
-			continue
-		}
-		if it := s.outChoiceLocked(k, v); it != nil {
-			out[k] = waitingChoice{v, it.At, it.Why, it.swappable()}
-		}
+		out[k] = s.waitingLocked(k, v)
 	}
 	return out
 }

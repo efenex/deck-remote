@@ -159,6 +159,20 @@ test('a waiting answer says why, and another button takes its place', () => {
   } finally { Date.now = real; }
 });
 
+test('word of an answer to an older revision does not hide the present one', () => {
+  const s = C.createStore(), A = { rev: 'r1', reply: 'old', state: 'sending', t: 5, why: 'tower is busy' };
+  s.sync({ sync: A });
+  assert.strictEqual(s.tap('sync', 'r2', Object.assign({}, TWO, { confirm: false }), 0), 'send');
+  s.verdict('sync', Object.assign({}, A, { state: 'sent' }));
+  assert.match(s.view('sync', 'r2').text, /^sending/);
+  s.accepted('sync', 'r2', TWO.reply, { t: 9 });
+  s.sync({ sync: A });
+  s.verdict('sync', Object.assign({}, A, { state: 'sent' }));
+  assert.deepStrictEqual(s.view('sync', 'r2'), { locked: true, kind: 'warn', text: 'waiting for tower: ' + TWO.reply });
+  s.verdict('sync', { rev: 'r2', reply: TWO.reply, state: 'sent', t: 9 });
+  assert.strictEqual(s.view('sync', 'r2').kind, 'sent');
+});
+
 // --- the DOM box, on a minimal element stub ---------------------------------
 function stubDoc() {
   const mk = (tag) => {

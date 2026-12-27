@@ -121,7 +121,7 @@ func TestTowerChoiceOneSendPerRevision(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	e.s.handleTower(w, httptest.NewRequest("GET", "/api/rc/tower", nil))
-	if !strings.Contains(w.Body.String(), `"choice_sends":{"sync":{"rev":"r1","reply":"git sync two","state":"sent"}}`) {
+	if !strings.Contains(w.Body.String(), `"choice_sends":{"sync":{"rev":"r1","reply":"git sync two","state":"sent","t":`) {
 		t.Fatalf("overview lacks the record: %s", w.Body.String())
 	}
 	// the text field stays for another answer or a question
@@ -246,6 +246,7 @@ func TestTowerChoiceSurvivesRestart(t *testing.T) {
 	if _, _, free := e.s.reserveChoice("sync", "r1", "git sync two", true, nil); !free {
 		t.Fatal("reserve")
 	}
+	e.s.keepChoices()
 	e.s.towerMu.Lock()
 	e.s.choices = nil // a new process
 	e.s.towerMu.Unlock()

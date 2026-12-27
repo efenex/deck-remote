@@ -325,7 +325,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		heavy := !choiceLight(ask, req.Text)
 		// before the card and Face ID are looked at: the repeat of an answer that did arrive is told so
 		if prior, taken := s.choiceTaken(req.Ask, rev, req.Text, heavy, req.After); taken {
-			writeAlreadySent(w, prior)
+			s.writeAlreadySent(w, req.Ask, prior)
 			return
 		}
 		if req.CardRev != "" {
@@ -356,7 +356,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		// the last check: from here on an answer that still waits gives its place to this one
 		if waits, ok := s.choiceWaiting(req.Ask, rev); ok {
 			if old, ok = s.startSwap(req.Ask, waits); !ok {
-				writeAlreadySent(w, waits)
+				s.writeAlreadySent(w, req.Ask, waits)
 				return
 			}
 			s.towerUndup(req.Ask, waits.Reply)
@@ -364,7 +364,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		var free bool
 		if rec, undo, free = s.reserveChoice(req.Ask, rev, req.Text, heavy, req.After); !free {
 			s.endSwap(old)
-			writeAlreadySent(w, rec)
+			s.writeAlreadySent(w, req.Ask, rec)
 			return
 		}
 	}
@@ -414,7 +414,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		"(answered by " + device + " via deck-remote at " + now.UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	if rev == "" {
-		if err := s.addTyped(typedReply{ID: reqID, Client: req.ClientID, Ask: req.Ask, Text: req.Text, State: typedWaiting, At: now.UnixMilli()}); err != nil {
+		if err := s.addTyped(typedReply{ID: reqID, Client: req.ClientID, Ask: req.Ask, Text: req.Text, State: typedWaiting, At: now.UnixMilli(), Started: true}); err != nil {
 			s.towerUndup(req.Ask, req.Text)
 			httpError(w, http.StatusInsufficientStorage, "nothing was sent: the answer could not be stored")
 			return
@@ -433,7 +433,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	if faceID.Method != "" { // tower finds here that this heavy answer was confirmed
 		logged["heavy"], logged["auth"] = true, faceID
 	}
-	item := outItem{ID: reqID, Ask: req.Ask, Text: req.Text, Rev: rev, At: now.UnixMilli(), Msg: msg}
+	item := outItem{ID: reqID, Ask: req.Ask, Text: req.Text, Rev: rev, Client: req.ClientID, At: now.UnixMilli(), Msg: strings.ToValidUTF8(msg, "\ufffd")}
 	if rev != "" {
 		item.Choice = &rec
 	}
@@ -449,9 +449,12 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if rev != "" {
+		s.keepChoices()
+	}
 	s.towerLog(logged)
 	s.kickOutbox()
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requestId": reqID, "ask": req.Ask, "target": target})
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requestId": reqID, "ask": req.Ask, "target": target, "t": rec.T})
 }
 
 // towerDup remembers the last (ask, text) for a short window so a double tap
@@ -516,7 +519,7 @@ func (s *server) runTowerWatch(ctx context.Context) {
 func oneLineGo(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > max {
-		return s[:max-1] + "…"
+		return strings.ToValidUTF8(s[:max-1], "") + "…" // the cut can be inside a character
 	}
 	return s
 }

@@ -30,7 +30,7 @@ type typedReply struct {
 	State   string `json:"state"`
 	Error   string `json:"error,omitempty"`
 	At      int64  `json:"at"`                // unix ms
-	Started bool   `json:"started,omitempty"` // from a version without an outbox: handed to agent-deck
+	Started bool   `json:"started,omitempty"` // when the outbox does not have it, nobody can say that it was not sent
 	Sum     string `json:"sum,omitempty"`     // of the text, once tower has it: the text itself goes
 	Why     string `json:"why,omitempty"`     // for the phone, never on disk: what a waiting one waits for
 }
@@ -39,7 +39,7 @@ func textSum(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte
 
 func (r *typedReply) settle(state, msg string) {
 	r.State, r.Error = state, msg
-	if state == choiceSent {
+	if state == choiceSent && r.Text != "" { // not a second time, after a crash
 		r.Text, r.Sum = "", textSum(r.Text)
 	}
 }
@@ -53,14 +53,22 @@ func (s *server) typedPath() string {
 }
 
 // loadTypedLocked reads the records once. An answer in the outbox still goes. One that waits and is
-// not there is from a version without an outbox: what was not handed over yet did not go out, of the
-// rest nobody knows.
+// not there is from a version without an outbox, or the outbox could not be read: what was certainly
+// not handed over did not go out, of the rest nobody knows.
 func (s *server) loadTypedLocked() {
 	if s.typed != nil {
 		return
 	}
 	s.loadOutboxLocked()
 	s.typed = []typedReply{}
+	// what waits in the outbox counts, also when this file lacks it
+	defer func() {
+		for _, it := range s.outbox {
+			if it.State == typedWaiting && it.Choice == nil && !slices.ContainsFunc(s.typed, func(r typedReply) bool { return r.ID == it.ID }) {
+				s.typed = append(s.typed, typedReply{ID: it.ID, Client: it.Client, Ask: it.Ask, Text: it.Text, State: typedWaiting, At: it.At, Started: true})
+			}
+		}
+	}()
 	b, err := os.ReadFile(s.typedPath())
 	if err != nil {
 		return

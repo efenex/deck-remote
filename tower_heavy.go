@@ -127,8 +127,11 @@ func heavyNote(ask map[string]any, rev string, faceID passkeyReceipt, rec choice
 	return ""
 }
 
-func writeAlreadySent(w http.ResponseWriter, prior choiceSend) {
-	writeJSON(w, http.StatusConflict, map[string]any{"code": "already_sent", "error": "already answered: " + prior.Reply, "choice": prior})
+func (s *server) writeAlreadySent(w http.ResponseWriter, ask string, prior choiceSend) {
+	s.towerMu.Lock()
+	rec := s.waitingLocked(ask, prior)
+	s.towerMu.Unlock()
+	writeJSON(w, http.StatusConflict, map[string]any{"code": "already_sent", "error": "already answered: " + prior.Reply, "choice": rec})
 }
 
 // refuseHeavy answers and logs. The text of the answer stays out of the log, as everywhere.
@@ -195,7 +198,7 @@ func (s *server) handleReplyChallenge(w http.ResponseWriter, r *http.Request) {
 	if prior, taken := s.choiceTaken(req.Ask, req.ChoiceRev, req.Text, !choiceLight(ask, req.Text), req.After); taken {
 		entry["reason"] = "already_sent"
 		s.towerLog(entry)
-		writeAlreadySent(w, prior)
+		s.writeAlreadySent(w, req.Ask, prior)
 		return
 	}
 	if req.CardRev != "" {

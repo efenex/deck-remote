@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -31,14 +32,15 @@ const (
 )
 
 type outItem struct {
-	ID    string `json:"id"` // request id
-	Ask   string `json:"ask"`
-	Text  string `json:"text"`
-	Rev   string `json:"ask_revision,omitempty"` // of a button
-	State string `json:"state"`                  // waiting | failed | unknown
-	Why   string `json:"why,omitempty"`          // what it waits for
-	Since string `json:"since"`
-	At    int64  `json:"at"` // unix ms
+	ID     string `json:"id"` // request id
+	Ask    string `json:"ask"`
+	Text   string `json:"text"`
+	Rev    string `json:"ask_revision,omitempty"` // of a button
+	Client string `json:"client,omitempty"`       // of a typed one (tower_typed.go)
+	State  string `json:"state"`                  // waiting | failed | unknown
+	Why    string `json:"why,omitempty"`          // what it waits for
+	Since  string `json:"since"`
+	At     int64  `json:"at"` // unix ms
 	// The whole line for tower, made when the answer was accepted: the revision and the Face ID in it
 	// are those of that moment, however late it arrives.
 	Msg    string      `json:"message"`
@@ -66,21 +68,25 @@ func (s *server) loadOutboxLocked() {
 	}
 	s.outbox = []*outItem{}
 	b, err := os.ReadFile(s.outboxPath())
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("tower: waiting answers unreadable: %v", err)
-		}
+	if os.IsNotExist(err) {
 		return
 	}
-	if err := json.Unmarshal(b, &s.outbox); err != nil || slices.Contains(s.outbox, nil) {
-		// keep the text for a person: the next save would write over it
-		log.Printf("tower: waiting answers unreadable, kept as .bad: %v", err)
-		_ = os.Rename(s.outboxPath(), s.outboxPath()+".bad")
-		s.outbox = []*outItem{}
+	if err == nil {
+		if err = json.Unmarshal(b, &s.outbox); err == nil && !slices.Contains(s.outbox, nil) {
+			return
+		}
 	}
+	// Keep the text for a person: the next save would write over it. While that cannot be done nothing
+	// is stored, and so no answer is accepted.
+	s.outbox = []*outItem{}
+	s.outBad = os.Rename(s.outboxPath(), fmt.Sprintf("%s.bad-%d", s.outboxPath(), time.Now().Unix()))
+	log.Printf("tower: waiting answers unreadable: %v; put aside: %v", err, s.outBad == nil)
 }
 
 func (s *server) saveOutboxLocked() error {
+	if s.outBad != nil {
+		return s.outBad
+	}
 	b, err := json.MarshalIndent(s.outbox, "", "  ")
 	if err == nil {
 		tmp := s.outboxPath() + ".tmp"
@@ -533,7 +539,12 @@ func (s *server) settleOut(x outItem, state, msg string) {
 	}
 	ev := map[string]any{"type": "tower-reply-result", "requestId": x.ID, "ask": x.Ask, "state": state, "ts": time.Now().Unix()}
 	if x.Choice != nil {
-		ev["choice"] = s.settleChoice(x.Ask, *x.Choice, state, msg)
+		done, err := s.settleChoice(x.Ask, *x.Choice, state, msg)
+		if err != nil { // a restart would open the buttons again: it stays here until it can be written down
+			_ = s.changeOut(x.ID, func(it *outItem) { it.next = time.Now().Add(s.outRetry(3)) })
+			return
+		}
+		ev["choice"] = done
 	} else {
 		s.updateTyped(x.ID, func(t *typedReply) bool { t.settle(state, msg); return true })
 	}
