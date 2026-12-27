@@ -355,13 +355,13 @@
   function askView(running) {
     const q = running && running.input;
     if (!q || typeof q !== 'object' || !/^[0-9a-f]{32}$/.test(String(q.ticket || ''))) return null;
-    const quiet = q.state === 'none';
+    const quiet = q.state === 'none', open = q.open === true, asks = open && !quiet;
     const times = Number.isFinite(running.since) && Number.isFinite(running.until);
     return {
-      head: q.state === 'waits' ? 'Waiting for your code.' : !quiet ? 'Running. It may be asking something.'
+      head: asks && q.state === 'waits' ? 'Waiting for your code.' : asks ? 'Running. It may be asking something.'
         : times ? 'Running since ' + clock(running.since) + '. Stops by itself at ' + clock(running.until) + '.' : 'Running.',
-      until: !quiet && times ? 'Stops by itself at ' + clock(running.until) + '.' : '', waits: q.state === 'waits',
-      text: typeof q.text === 'string' ? q.text.slice(0, 400) : '', type: q.secret === false ? 'text' : 'password', fold: quiet, open: q.open === true,
+      until: asks && times ? 'Stops by itself at ' + clock(running.until) + '.' : '', waits: asks && q.state === 'waits',
+      text: typeof q.text === 'string' ? q.text.slice(0, 400) : '', type: q.secret === false ? 'text' : 'password', fold: quiet, open,
       ticket: q.ticket, last: typeof q.last === 'string' ? q.last : '', run: running.id,
     };
   }
@@ -947,7 +947,9 @@
       r.box.append(r.input, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
       r.openBtn = tag(el('button', 'tbtn', 'Type something'), 'ask-open');
       r.openBtn.addEventListener('click', () => { r.opened = true; drawAsk(v, r.a); });
-      v.askBox.replaceChildren(r.head, r.until, r.text, r.signed, r.openBtn, r.box, r.msg);
+      const more = el('div', 'rbbtns');
+      more.append(r.openBtn);
+      v.askBox.replaceChildren(r.head, r.until, r.text, r.signed, more, r.box, r.msg);
       return r;
     }
 

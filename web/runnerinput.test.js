@@ -73,6 +73,9 @@ test('what the sheet says in each state', () => {
   assert.deepStrictEqual(words(Q({ state: 'maybe', text: '' })), ['Running. It may be asking something.', 'password', false]); // sudo in front
   assert.deepStrictEqual(words(Q({ state: 'none', text: '' })), ['Running since 20:14. Stops by itself at 20:44.', 'password', true]);
   assert.deepStrictEqual(words(Q({ state: 'none', secret: false, text: '' })), ['Running since 20:14. Stops by itself at 20:44.', 'text', true]);
+  // answered, and nothing new since: it waits no longer for him, also when the script left its question standing there
+  assert.deepStrictEqual(words(Q({ open: false })), ['Running since 20:14. Stops by itself at 20:44.', 'password', false]);
+  assert.strictEqual(M.askView(running(Q({ open: false })).running).waits, false);
   assert.strictEqual(M.askView(running(null).running), null);
   assert.strictEqual(M.askView(null), null);
   assert.strictEqual(M.askView(running(Q({ ticket: 'x' })).running), null); // no ticket, no row
