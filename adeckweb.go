@@ -20,6 +20,11 @@ import (
 // different profile (CLI-first stays the contract, exec becomes the exception).
 // A short TTL cache in front collapses the many per-request findSession lookups
 // into at most one upstream fetch per listCacheTTL.
+//
+// On griffin there is no web server and the CLI takes 3 to 13 s for 234 sessions (27 December 2026).
+// Every request then waited for the one before it, and each gave up after its own 10 s and killed the
+// run that the next one needed. So one run serves everybody, nobody's patience ends it, and a request
+// that only reads gets the last list at once while the next one is made.
 
 // listCacheTTL bounds staleness of the session list served to findSession and
 // the endpoints. Shorter than the 6s watcher sweep so the watcher itself always
@@ -30,17 +35,32 @@ const listCacheTTL = 2500 * time.Millisecond
 // caller-supplied deadline.
 const adeckWebTimeout = 4 * time.Second
 
+const (
+	listStaleMax = time.Minute      // a list for looking things up may be this old; an action on a prompt gets a fresh one
+	listFetchFor = 90 * time.Second // one run, whoever waits for it
+)
+
 type listCacheEntry struct {
 	sessions []sessionInfo
 	at       time.Time
 }
 
 type listCache struct {
-	mu sync.Mutex // also serializes upstream fetches (single-flight per cache)
-	m  map[string]listCacheEntry
+	mu     sync.Mutex
+	m      map[string]listCacheEntry
+	flight map[string]*listFlight // the run under way, per profile
+	took   time.Duration          // the last run
+	tried  map[string]time.Time   // when the last run ended, also a failed one
 }
 
-func newListCache() *listCache { return &listCache{m: map[string]listCacheEntry{}} }
+type listFlight struct {
+	done chan struct{}
+	err  error
+}
+
+func newListCache() *listCache {
+	return &listCache{m: map[string]listCacheEntry{}, flight: map[string]*listFlight{}, tried: map[string]time.Time{}}
+}
 
 // menuSessionWire is the subset of agent-deck web's MenuSession we consume
 // (GET /api/sessions). Field names are the web API's camelCase, mapped onto the
@@ -122,26 +142,81 @@ func (s *server) httpListSessions(ctx context.Context) ([]sessionInfo, string, e
 	return out, wire.Profile, nil
 }
 
-// listSessions returns the session list for the context's profile: TTL cache →
-// agent-deck web HTTP (when it serves that profile) → stock CLI. Callers get a
-// fresh copy — handleSessions mutates elements in place, and the cache must not
-// see that.
+// listSessions returns the session list for the context's profile, at most listStaleMax old: a TTL
+// cache in front of the agent-deck web HTTP list (when it serves that profile) or the stock CLI. An
+// older list is returned at once and renewed behind it. Callers get a fresh copy — handleSessions
+// mutates elements in place, and the cache must not see that.
 func (s *server) listSessions(ctx context.Context) ([]sessionInfo, error) {
-	profile := profileFrom(ctx, s.cfg.profile)
+	return s.listSessionsMax(ctx, listStaleMax)
+}
+
+// listIsNew: no session can have been restarted unseen since long.
+func (s *server) listIsNew(profile string) bool {
 	s.lists.mu.Lock()
 	defer s.lists.mu.Unlock()
-	if e, ok := s.lists.m[profile]; ok && time.Since(e.at) < listCacheTTL {
-		return append([]sessionInfo(nil), e.sessions...), nil
-	}
-	sessions, gotProfile, err := s.httpListSessions(ctx)
-	if err != nil || gotProfile != profile {
-		// Web server down, or bound to another profile than the one requested:
-		// shell the CLI (profile-scoped via the global -p flag).
-		sessions, err = s.cliListSessions(ctx)
-		if err != nil {
-			return nil, err
+	return time.Since(s.lists.m[profile].at) < 2*watchInterval
+}
+
+// listSessionsMax waits for a new list when the last one is older than stale.
+func (s *server) listSessionsMax(ctx context.Context, stale time.Duration) ([]sessionInfo, error) {
+	profile := profileFrom(ctx, s.cfg.profile)
+	c := s.lists
+	asked := time.Now()
+	for {
+		c.mu.Lock()
+		e, ok := c.m[profile]
+		age := time.Since(e.at)
+		// a list that was made after this call began is as new as can be, however long the run took
+		if ok && (age < listCacheTTL || age < stale || e.at.After(asked)) {
+			// not one run after the other: at most half of the time
+			if pause := max(listCacheTTL, min(c.took, listStaleMax/2)); age >= pause && time.Since(c.tried[profile]) >= pause {
+				s.fetchListLocked(ctx, profile)
+			}
+			out := append([]sessionInfo(nil), e.sessions...)
+			c.mu.Unlock()
+			return out, nil
+		}
+		f := s.fetchListLocked(ctx, profile)
+		c.mu.Unlock()
+		select {
+		case <-f.done:
+			if f.err != nil {
+				return nil, f.err
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("session list: %w", ctx.Err())
 		}
 	}
-	s.lists.m[profile] = listCacheEntry{sessions: sessions, at: time.Now()}
-	return append([]sessionInfo(nil), sessions...), nil
+}
+
+// fetchListLocked starts the one run for this profile, or joins it. Caller holds lists.mu.
+func (s *server) fetchListLocked(ctx context.Context, profile string) *listFlight {
+	c := s.lists
+	if f := c.flight[profile]; f != nil {
+		return f
+	}
+	f := &listFlight{done: make(chan struct{})}
+	c.flight[profile] = f
+	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), listFetchFor)
+	go func() {
+		defer cancel()
+		start := time.Now()
+		sessions, got, err := s.httpListSessions(run)
+		if err != nil || got != profile {
+			// Web server down, or bound to another profile than the one requested:
+			// shell the CLI (profile-scoped via the global -p flag).
+			sessions, err = s.cliListSessions(run)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.flight, profile)
+		c.tried[profile] = time.Now()
+		if err == nil {
+			c.m[profile] = listCacheEntry{sessions: sessions, at: time.Now()}
+			c.took = time.Since(start)
+		}
+		f.err = err
+		close(f.done)
+	}()
+	return f
 }

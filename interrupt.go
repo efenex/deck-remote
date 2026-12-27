@@ -26,7 +26,7 @@ func (s *server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := cliCtx(withProfile(r.Context(), req.Profile), 15*time.Second)
 	defer cancel()
-	se, err := s.findSession(ctx, req.SessionID)
+	se, err := s.findSessionNow(ctx, req.SessionID)
 	if err != nil {
 		httpError(w, http.StatusNotFound, err.Error())
 		return

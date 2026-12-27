@@ -238,10 +238,11 @@ test('all tab refresh buttons stop spinning and toast when the host stops respon
     assert.equal(env.els.get(sel).disabled, false);
     assert.ok(env.ctx.document.body.children.some(c => c.innerHTML.includes(label + ' refresh failed') && c.innerHTML.includes('Host did not respond')));
   }
-  assert.match(env.els.get('#towerAsOf').textContent, /2026-10-25T15:02:00Z.*OFFLINE \/ STALE/);
+  assert.match(env.els.get('#towerAsOf').textContent, /^Data from 25 Oct \d\d:02 · [\d.]+ d ago$/, 'a time for a person; three slow answers are no lost connection');
+  assert.equal(env.els.get('#connStrip').hidden, true, 'and no bar');
 });
 
-test('event stream retries have an owned deadline and growing, visible attempts', async () => {
+test('event stream retries have an owned deadline and grow, without a red bar', async () => {
   const env = makeEnv([]);
   const sockets = [], timers = new Map(); let seq = 0;
   env.ctx.EventSource = function () { this.close = () => {}; sockets.push(this); };
@@ -250,13 +251,14 @@ test('event stream retries have an owned deadline and growing, visible attempts'
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
   await new Promise(r => setImmediate(r));
   for (let i = 1; i <= 3; i++) {
+    const n = sockets.length;
     sockets.at(-1).onerror();
-    assert.match(env.els.get('#connText').textContent, new RegExp('attempt ' + i + '.*next retry in'));
+    assert.ok(!/bad/.test(env.els.get('#connStrip').className), 'red after ' + i);
     const retry = [...timers.entries()].find(([, t]) => t.delay === Math.min(30000, 1000 * 2 ** i));
     assert.ok(retry, 'retry scheduled');
     timers.delete(retry[0]); retry[1].fn();
+    assert.equal(sockets.length, n + 1);
   }
-  assert.match(env.els.get('#connText').textContent, /Host may be asleep/);
   sockets.at(-1).onopen();
   assert.equal(env.els.get('#connStrip').hidden, true);
   assert.ok(![...timers.values()].some(t => t.delay === 12000), 'connection deadline cleared on recovery');

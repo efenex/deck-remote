@@ -76,6 +76,7 @@
     const newId = o.newId || randomId;
     const mine = new Map();  // ask -> {client, text, phase, id, error, at}
     const other = new Map(); // ask -> the server's record of an answer from elsewhere
+    const word = (typeof module !== 'undefined' && module.exports ? require('./choices.js') : root.DeckChoices).waits;
     const early = new Map(); // request id -> a verdict that came before the response
     const open = (r) => !!r && ['posting', 'noanswer', 'waiting'].includes(r.phase);
 
@@ -133,6 +134,10 @@
         const r = mine.get(ask);
         if (r && r.id === id) { settle(r, state, error); save(); }
       },
+      // What a waiting answer waits for (SSE).
+      waiting(ask, id, since, why) {
+        [mine.get(ask), other.get(ask)].forEach((r) => { if (r && r.id === id && r.phase === 'waiting') { r.since = since; r.why = why; } });
+      },
       // The records of an overview read, oldest first.
       sync(list) {
         if (!Array.isArray(list)) return;
@@ -144,7 +149,8 @@
             if (r.phase === 'posting' || (x.state === 'waiting' && !open(r))) return;
             r.id = x.id;
             settle(r, x.state, x.error);
-          } else other.set(x.ask, { text: x.text || '', phase: x.state, error: x.error || '', at: x.at });
+            r.since = x.at; r.why = x.why;
+          } else other.set(x.ask, { id: x.id, text: x.text || '', phase: x.state, error: x.error || '', at: x.at, since: x.at, why: x.why });
         });
         save();
       },
@@ -165,7 +171,7 @@
         const q = r.text ? ': “' + r.text + '”' : '';
         switch (r.phase) {
           case 'posting': return { kind: 'warn', text: r.again ? 'No connection, sending again' + q : 'Sending…', since: r.again ? 0 : r.postedAt };
-          case 'waiting': return { kind: 'warn', text: 'Waiting for tower' + q };
+          case 'waiting': return { kind: 'warn', text: 'Waiting for tower' + (r.why ? ' ' + (word(r.since, r.why) || '') : '') + q };
           case 'sent': return { kind: 'sent', text: 'Delivered to tower' + q };
           case 'failed': return { kind: 'err', text: 'Not delivered (' + (r.error || 'no reason given') + ')' + q, restore: r.text, resend: r === mine.get(ask) && !r.no ? r.text : '' };
           case 'unknown': return { kind: 'warn', text: 'Not confirmed: tower may or may not have this answer. Check before you send it again' + q, restore: r.text };

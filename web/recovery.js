@@ -1,22 +1,43 @@
 // Pure list freshness and bounded service-worker update helpers.
 (function (root) {
   'use strict';
-  function listFeedback(s, now = Date.now()) {
-    const seconds = Math.max(0, Math.floor((now - s.at) / 1000));
-    const age = seconds < 60 ? seconds + ' s' : seconds < 3600 ? Math.floor(seconds / 60) + ' min' :
+  const clock = (typeof module !== 'undefined' && module.exports ? require('./network.js') : root.DeckNetwork).clock;
+  function ageText(ms) {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return seconds < 60 ? seconds + ' s' : seconds < 3600 ? Math.floor(seconds / 60) + ' min' :
       seconds < 86400 ? Math.floor(seconds / 3600) + ' h' : Math.floor(seconds / 86400) + ' d';
-    const label = s.at ? 'List from ' + age + ' ago' : 'List age unknown (no successful refresh)';
+  }
+  // For Settings, Resync: he asked for it, so he gets the whole story.
+  function listFeedback(s, now = Date.now()) {
+    const label = s.at ? 'List from ' + ageText(now - s.at) + ' ago' : 'List age unknown (no successful refresh)';
     return label + (s.cached ? ' · cached' : '') +
       (s.error ? ' · refresh failed: ' + s.error : s.loading ? ' · refreshing…' : '') +
       (s.serverStale ? ' · server refresh pending or failed; retrying' : '');
   }
 
   const STALE_AFTER_MS = 45000;
-  // Visible polling runs every 20 s: a list older than 90 s means polling is not landing
-  // (frozen timers, hung request), so the UI must not claim Live over it.
-  const LIST_OLD_MS = 90000;
-  function listIsStale(s, visible = true, now = Date.now()) {
-    return !!(s.cached || s.error || !s.at || (visible && now - s.at > LIST_OLD_MS));
+  // The line above the list. Red means: something is wrong. One slow or missed answer is not.
+  //   QUIET_MS     nothing at all came: the list is asked for every 20 s and waits 12 s, so in 60 s
+  //                three questions in a row stayed without an answer.
+  //   LIST_RED_MS  the host answers, but its list does not get newer: a build may take a minute, so in
+  //                5 minutes several failed.
+  //   SETTLE_MS    after opening or coming back the first answer gets this long before a word appears.
+  // Both count from the last time that the app was opened or came back (c.watchFrom): a phone that lay
+  // in a pocket for an hour has not been waiting for an hour.
+  const QUIET_MS = 60000, LIST_RED_MS = 300000, SETTLE_MS = 5000;
+  function hostState(c, list, host, now = Date.now()) {
+    const name = host || 'the server', from = c.watchFrom || 0, watched = now - from;
+    const quiet = now - Math.max(c.lastContact || 0, from), age = now - list.at;
+    const old = list.at ? 'list ' + ageText(age) + ' old' : 'no list yet';
+    if (list.denied) return { kind: 'bad', text: list.error };
+    if (quiet > QUIET_MS) {
+      return { kind: 'bad', text: name + (c.lastContact ? ' has not answered since ' + clock(c.lastContact, now) : ' does not answer') + ', trying again · ' + old };
+    }
+    if ((!list.at || age > LIST_RED_MS) && watched > QUIET_MS) {
+      return { kind: 'bad', text: name + ' answers, but its list does not get newer · ' + old + (list.error ? ' · ' + list.error : '') };
+    }
+    if ((!list.at || age >= STALE_AFTER_MS) && watched >= SETTLE_MS) return { kind: 'slow', text: name + ' is slow, ' + old };
+    return { kind: 'live', text: 'Live' };
   }
 
   function listResponse(headers, now = Date.now()) {
@@ -64,7 +85,7 @@
     } finally { finished = true; clearTimeout(timer); cleanup(); }
   }
 
-  const api = { listFeedback, listResponse, listIsStale, updateWorker };
+  const api = { listFeedback, listResponse, hostState, updateWorker };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRecovery = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -32,14 +32,21 @@
     return status >= 500 && !(data && typeof data.error === 'string');
   }
   function retryDelay(failures) { return Math.min(30000, 1000 * Math.pow(2, Math.min(failures, 5))); }
+  // A moment for a person: local time, with the date when it was another day.
+  function clock(ms, now = Date.now()) {
+    const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
+    const at = two(d.getHours()) + ':' + two(d.getMinutes());
+    return d.toDateString() === new Date(now).toDateString() ? at
+      : d.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + at;
+  }
+  // The terminal page.
   function feedback(s, now = Date.now()) {
-    const contact = s.lastContact ? new Date(s.lastContact).toISOString() : 'never';
     return 'Host unreachable · attempt ' + s.attempt +
       (s.nextRetry ? ' · next retry in ' + Math.max(0, Math.ceil((s.nextRetry - now) / 1000)) + ' s' : ' · connecting…') +
-      ' · last error: ' + (s.error || 'connection lost') + ' · last contact: ' + contact +
+      ' · last error: ' + (s.error || 'connection lost') + ' · last contact: ' + (s.lastContact ? clock(s.lastContact, now) : 'never') +
       ' · cached data may be stale' + (s.failures >= 3 ? ' · Host may be asleep.' : '');
   }
-  const api = { request, unsure, answerBudget, retryDelay, feedback };
+  const api = { request, unsure, answerBudget, retryDelay, feedback, clock };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckNetwork = api;
 })(typeof window !== 'undefined' ? window : globalThis);

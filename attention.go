@@ -127,7 +127,7 @@ func (s *server) respondAttention(w http.ResponseWriter, r *http.Request, req at
 	}
 	ctx, cancel := cliCtx(withOperatorLane(withProfile(parent, req.Profile)), timeout)
 	defer cancel()
-	se, err := s.findSession(ctx, req.SessionID)
+	se, err := s.findSessionNow(ctx, req.SessionID)
 	if err != nil {
 		httpError(w, http.StatusNotFound, err.Error())
 		return

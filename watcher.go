@@ -98,6 +98,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 	if err != nil {
 		return
 	}
+	newList := s.listIsNew(profileFrom(ctx, s.cfg.profile)) // an old one can say "stopped" of what runs again
 	// One list-panes per socket tells which sessions are alive at all; the rest
 	// are never captured (tmuxbudget.go). Then the sessions longest without a
 	// refresh go first, so a tick that runs out of tmux budget starves nobody.
@@ -124,7 +125,7 @@ func (s *server) sweep(ctx context.Context, seen map[string]*sessWatch, notify b
 			// The shared list-panes predates our gate. A newer probe vetoes its absence.
 			prev, _ := s.attn.get(se.ID)
 			inventory := live[se.TmuxSocket]
-			dead := prev.Obs <= startObs && a.deadSession(se, tick, inventory.sessions)
+			dead := prev.Obs <= startObs && newList && a.deadSession(se, tick, inventory.sessions)
 			capture, paneErr := s.captureFor(sctx, se)
 			var gone []string
 			if prev.Obs <= startObs {
