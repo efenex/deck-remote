@@ -32,10 +32,16 @@ test('phone: offline refresh feedback, transcript failure and resume layout reco
     await page.waitForFunction(id => !document.getElementById(id).disabled, id);
     assert.match(await page.locator('.toast').last().innerText(), new RegExp(label + ' refresh failed'));
   }
-  assert.match(await page.locator('#towerAsOf').innerText(), /2026-10-25T15:02:00Z.*STALE/);
+  assert.match(await page.locator('#towerAsOf').innerText(), /^Data from 25 Oct \d\d:02 · .* ago · no connection$/);
   await page.click('.tab[data-tab="deck"]'); await page.click('.card[data-id="s1"]');
   await page.waitForFunction(() => document.querySelector('#convo').textContent.includes('Transcript unavailable'));
-  assert.match(await page.locator('#sheetConnection').innerText(), /Host unreachable.*last contact/s);
+  const note = page.locator('#sheetConnection');
+  assert.doesNotMatch(await note.getAttribute('class'), /bad/, 'nothing came for less than a minute: not red');
+  if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/no-connection-short.png' });
+  await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 61000; });
+  await note.getByText(/^(griffin|the server) has not answered since \d\d:\d\d, trying again · list \d+ min old$/).waitFor();
+  assert.match(await note.getAttribute('class'), /bad/);
+  if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/no-connection-long.png' });
   await page.click('#sheetCheckPerm');
   await page.waitForFunction(() => !document.querySelector('#sheetCheckPerm').disabled);
   assert.match(await page.locator('.toast').last().innerText(), /Attention refresh failed/);

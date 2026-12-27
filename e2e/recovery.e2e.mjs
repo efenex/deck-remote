@@ -48,13 +48,13 @@ async function fixture(t, { stallProfiles = false, initialStatus = 503, path = '
   if (stallProfiles) await page.route('**/api/rc/profiles', () => {});
   if (initialStatus === 200) status = 200;
   await page.goto(base + path);
-  if (expectFailure) await page.waitForFunction(() => document.querySelector('#connText').textContent.includes('refresh failed'));
+  if (expectFailure) await page.waitForFunction(() => !document.querySelector('#connStrip').hidden && /list 7 d old|Unauthorized/.test(document.querySelector('#connText').textContent));
   return { page, base, count: () => count, status: value => { status = value; } };
 }
 
 test('stale singleton stays visibly stale despite live SSE, then each resume signal refreshes and reconnects', { timeout: 60000 }, async t => {
   const f = await fixture(t), { page } = f;
-  assert.match(await page.locator('#connText').innerText(), /Live.*List from 7 d ago.*refresh failed: fixture list unavailable/);
+  assert.match(await page.locator('#connText').innerText(), /^the server is slow, list 7 d old$/);
   assert.equal(await page.locator('.card').count(), 1);
   f.status(200);
   for (const event of ['visibilitychange', 'pageshow', 'focus', 'online']) {
@@ -67,6 +67,7 @@ test('stale singleton stays visibly stale despite live SSE, then each resume sig
     }, event);
     await page.waitForFunction(n => window.streams.length > n, streams);
     await page.waitForFunction(() => document.querySelectorAll('.card').length === 17);
+    for (let i = 0; i < 30 && f.count() === before; i++) await page.waitForTimeout(100); // the cards were there already
     assert.ok(f.count() > before, event + ' fetches without waiting for the 20 s poll');
     assert.equal(await page.evaluate(() => window.streams.filter(s => s.readyState === 1).length), 1);
   }
@@ -170,12 +171,13 @@ test('HTTP 200 with stale server-cache headers keeps the real age visible and re
   await page.click('#btnResync');
   await page.waitForFunction(() => !document.querySelector('#btnResync').disabled);
   assert.match(await page.locator('#resyncStatus').innerText(), /List from 10 min ago.*server refresh pending or failed/);
-  assert.equal(await page.locator('#connStrip').evaluate(el => el.hidden), false);
+  await page.waitForFunction(() => { const s = document.querySelector('#connStrip'); return !s.hidden && /slow/.test(s.className); });
+  if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/slow.png' });
   assert.ok(await page.evaluate(() => Date.now() - JSON.parse(localStorage.getItem('dr-deck-cache')).at >= 600000));
   rebuilt = true;
   // The 3 s retry (not a new manual action or 20 s poll) must fetch the rebuilt list.
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('dr-deck-cache')).sessions.length === 17, null, { timeout: 8000 });
-  assert.equal(await page.locator('#connStrip').evaluate(el => el.hidden), true);
+  await page.waitForFunction(() => document.querySelector('#connStrip').hidden);
 });
 
 test('a persistently failing list backs off instead of retrying every 3 s', { timeout: 60000 }, async t => {
