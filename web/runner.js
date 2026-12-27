@@ -338,7 +338,7 @@
       btns.append(go);
       go.addEventListener('click', async () => {
         go.disabled = true;
-        go.textContent = '…';
+        go.textContent = 'Waiting for Face ID…';
         try {
           const assertion = await faceID(askId, m.rev);
           const res = await api('POST', '/api/rc/tower/runner/start', { ask: askId, rev: m.rev, assertion });
@@ -474,6 +474,7 @@
           let body;
           try { body = decisionBody(v.elevation, v.gate, b.decision, input && input.value); } catch (e) { msg.textContent = e.message; return; }
           row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+          msg.textContent = 'sending: ' + b.label.toLowerCase();
           try {
             await api('POST', '/api/rc/tower/runner/gate', body);
             if (input) input.value = '';
@@ -535,12 +536,15 @@
 
     async function end(v) {
       if (!confirm('End runner mode? The tmux window stays; the laptop can resume.')) return;
+      const label = v.endBtn.textContent;
       v.endBtn.disabled = true;
+      v.endBtn.textContent = 'Ending…';
       try {
         await api('POST', '/api/rc/tower/runner/end', { elevation: v.elevation });
         finish(v, 'ended (operator)');
       } catch (e) {
         v.endBtn.disabled = false;
+        v.endBtn.textContent = label;
         toast('End runner mode', refusal(e) + (e.message || e));
       }
     }

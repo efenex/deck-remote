@@ -94,7 +94,7 @@
       mine.forEach((r, ask) => { if (open(r)) keep[ask] = r; });
       try { storage.setItem(key, JSON.stringify(keep)); } catch (_) { /* memory copy still holds */ }
     }
-    function settle(r, phase, error) { r.phase = phase; r.error = error || ''; }
+    function settle(r, phase, error) { r.phase = phase; r.error = error || ''; r.again = r.no = false; }
     const latest = (ask) => {
       const a = mine.get(ask), b = other.get(ask);
       return a && b ? (open(a) || a.at >= b.at ? a : b) : a || b;
@@ -104,9 +104,9 @@
       // The answer to post. The same text again, while nobody knows about the first, is the same answer.
       begin(ask, text) {
         const r = mine.get(ask);
-        if (open(r) && r.text === text) { settle(r, 'posting'); save(); return r.client; }
+        if (open(r) && r.text === text) { settle(r, 'posting'); r.postedAt = now(); save(); return r.client; }
         const client = newId();
-        mine.set(ask, { client, text, phase: 'posting', id: '', error: '', at: now() });
+        mine.set(ask, { client, text, phase: 'posting', id: '', error: '', at: now(), postedAt: now() });
         save();
         return client;
       },
@@ -118,11 +118,14 @@
         settle(r, v.state, v.error);
         save();
       },
+      // No connection: the same answer goes out again by itself.
+      again(ask, client) { const r = mine.get(ask); if (r && r.client === client && r.phase === 'posting') r.again = true; },
       // sure: the server said no. Otherwise the answer may be there.
       refused(ask, client, sure, message) {
         const r = mine.get(ask);
         if (!r || r.client !== client || r.phase !== 'posting') return;
         settle(r, sure ? 'failed' : 'noanswer', message);
+        r.no = sure;
         save();
       },
       verdict(ask, id, state, error) {
@@ -154,18 +157,19 @@
       },
       asks: () => [...new Set([...mine.keys(), ...other.keys()])],
       busy(ask, text) { const r = latest(ask); return !!r && (r.phase === 'posting' || r.phase === 'waiting') && r.text === text; },
-      // The line under the reply box. restore: a text that did not arrive.
+      // The line under the reply box. restore: a text that did not arrive. resend: it may go again with
+      // one tap (never when the server said no to it).
       view(ask) {
         const r = latest(ask);
         if (!r) return null;
         const q = r.text ? ': “' + r.text + '”' : '';
         switch (r.phase) {
-          case 'posting': return { kind: 'warn', text: 'Sending…' };
+          case 'posting': return { kind: 'warn', text: r.again ? 'No connection, sending again' + q : 'Sending…', since: r.again ? 0 : r.postedAt };
           case 'waiting': return { kind: 'warn', text: 'Waiting for tower' + q };
           case 'sent': return { kind: 'sent', text: 'Delivered to tower' + q };
-          case 'failed': return { kind: 'err', text: 'Not delivered (' + (r.error || 'no reason given') + ')' + q, restore: r.text };
+          case 'failed': return { kind: 'err', text: 'Not delivered (' + (r.error || 'no reason given') + ')' + q, restore: r.text, resend: r === mine.get(ask) && !r.no ? r.text : '' };
           case 'unknown': return { kind: 'warn', text: 'Not confirmed: tower may or may not have this answer. Check before you send it again' + q, restore: r.text };
-          default: return { kind: 'warn', text: 'No answer from the server: it may have been sent. Reply again: the same text is not sent twice.', restore: r.text };
+          default: return { kind: 'warn', text: 'Not confirmed: ' + (r.error || 'no answer from the server') + '. It may have been sent; it is never sent twice' + q, restore: r.text, resend: r.text };
         }
       },
     };

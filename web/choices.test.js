@@ -7,8 +7,8 @@ const path = require('node:path');
 const C = require('./choices.js');
 
 const ASK = { id: 'sync', choices_rev: 'r1', choices: [
-  { reply: 'git sync two', label: 'Two folders', advice: true },
-  { reply: 'delete the old one', confirm: true },
+  { reply: 'git sync two', label: 'Two folders', advice: true, heavy: false },
+  { reply: 'delete the old one', confirm: true, heavy: false },
 ] };
 const [TWO, DEL] = C.read(ASK).choices;
 
@@ -56,8 +56,8 @@ test('confirm needs a second tap, and a double tap is not one', () => {
 
 test('the confirm step shows the exact reply when the label says something else', () => {
   const store = C.createStore(), sent = [];
-  const ask = { choices_rev: 'r1', choices: [{ reply: 'yes, delete all', label: 'No, keep it', confirm: true },
-    { reply: 'drop it', confirm: true }, { reply: 'b' }] };
+  const ask = { choices_rev: 'r1', choices: [{ reply: 'yes, delete all', label: 'No, keep it', confirm: true, heavy: false },
+    { reply: 'drop it', confirm: true, heavy: false }, { reply: 'b', heavy: false }] };
   const box = C.box(stubDoc(), 'sync', ask, store, (id, rev, c) => sent.push(c.reply), () => box.paint());
   const [a, plain, b] = box.children;
   assert.strictEqual(a.textContent, 'No, keep it', 'nothing extra before the first tap');
@@ -146,7 +146,7 @@ const click = (b) => { if (!b.disabled) b.listeners.click({ stopPropagation() {}
 
 test('box: labels as text, one send, buttons off and "sending: <reply>" at once', () => {
   const store = C.createStore(), sent = [];
-  const ask = { choices_rev: 'r1', choices: [{ reply: 'a', label: '<img src=x>' }, { reply: 'b', advice: true }] };
+  const ask = { choices_rev: 'r1', choices: [{ reply: 'a', label: '<img src=x>', heavy: false }, { reply: 'b', advice: true, heavy: false }] };
   const box = C.box(stubDoc(), 'sync', ask, store, (id, rev, c) => sent.push([id, rev, c.reply]), () => box.paint());
   const [a, b, status] = box.children;
   assert.strictEqual(a.textContent, '<img src=x>');
@@ -160,6 +160,189 @@ test('box: labels as text, one send, buttons off and "sending: <reply>" at once'
   assert.strictEqual(b.disabled, true);
   assert.strictEqual(status.textContent, 'sending: a');
   assert.strictEqual(C.box(stubDoc(), 'sync', { text: 'no choices' }, store, () => {}, () => {}), null);
+});
+
+// --- heavy answers ------------------------------------------------------------
+const HEAVY = { choices_rev: 'r1', choices: [{ reply: 'keep', heavy: false }, { reply: 'drop it', label: 'Drop it', heavy: true }, { reply: 'bare' }] };
+// a box on a store with a clock: tap by label start, what is on it now
+function boxOf(store, sent, ask = HEAVY) {
+  const box = C.box(stubDoc(), 'a', ask, store, (id, rev, c) => sent.push([c.reply, c.heavy, store.extra('a')]), () => box.paint());
+  const find = (label) => box.children.find((n) => n.tag === 'button' && !n.hidden && n.textContent.startsWith(label));
+  return { box, find, tap: (label) => { const b = find(label); assert.ok(b && !b.disabled, 'no live button ' + label); click(b); }, text: () => box.children.filter((n) => !n.hidden).map((n) => n.textContent + (n.disabled ? ' (off)' : '')).join(' | ') };
+}
+
+test('only an explicit heavy: false is light; anything else takes a second tap and says Face ID', (t) => {
+  const marks = [false, true, undefined, 0, null, 'false'];
+  assert.deepStrictEqual(marks.map((heavy) => { const c = C.read({ choices_rev: 'r', choices: [{ reply: 'a', heavy }] }).choices[0]; return [c.heavy, c.confirm]; }),
+    [[false, false], ...Array(5).fill([true, true])]);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const sent = [], b = boxOf(C.createStore(), sent);
+  assert.strictEqual(b.find('keep').textContent, 'keep');
+  assert.match(b.find('bare').textContent, /Face ID$/);
+  b.tap('Drop it');
+  assert.deepStrictEqual(sent, []);
+  assert.match(b.find('Tap again').textContent, /Drop it.*then Face ID$/);
+  t.mock.timers.tick(700);
+  b.tap('Tap again');
+  assert.deepStrictEqual(sent, [['drop it', true, {}]]);
+});
+
+test('Answer again: after an answer the heavy buttons come back, bound to the send that was seen; a failure keeps that', (t) => {
+  for (const state of ['sent', 'unknown']) {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const store = C.createStore(), sent = [], b = boxOf(store, sent);
+    store.sync({ a: { rev: 'r1', reply: 'keep', state, n: 2 } });
+    b.box.paint();
+    assert.strictEqual(b.find('Drop it').disabled, true);
+    b.tap('Answer again');
+    assert.deepStrictEqual([b.find('keep').disabled, b.find('Drop it').disabled, b.find('Answer again')], [true, false, undefined]);
+    b.tap('Drop it'); t.mock.timers.tick(700); b.tap('Tap again');
+    assert.deepStrictEqual(sent.pop(), ['drop it', true, { after: 2 }]);
+    store.sync({ a: { rev: 'r1', reply: 'keep', state, n: 2 } }); // a read from before
+    assert.strictEqual(store.view('a', 'r1').text, 'sending: drop it');
+    store.refused('a', 'r1', 'drop it', Object.assign(new Error('Load failed'), { unsure: true }));
+    b.box.paint();
+    b.tap('Send again: Drop it');
+    assert.deepStrictEqual(sent.pop(), ['drop it', true, { after: 2 }], 'the repeat follows the same send');
+    store.verdict('a', { rev: 'r1', reply: 'drop it', state: 'sent', n: 3 });
+    store.sync({ a: { rev: 'r1', reply: 'keep', state, n: 2 } });
+    assert.strictEqual(store.view('a', 'r1').text, 'sent: drop it');
+    b.box.paint();
+    assert.strictEqual(b.find('Drop it').disabled, true, 'one more answer needs one more "Answer again"');
+    t.mock.timers.reset();
+  }
+  const store = C.createStore(), only = { choices_rev: 'r1', choices: [{ reply: 'keep', heavy: false }] };
+  store.sync({ a: { rev: 'r1', reply: 'keep', state: 'sent' } });
+  assert.strictEqual(boxOf(store, [], only).find('Answer again'), undefined, 'a light answer can be typed');
+});
+
+test('a no to HOLD on "Answer again" gives back what was there', () => {
+  const s = C.createStore(), c = { reply: 'drop it', heavy: true, confirm: false };
+  s.sync({ a: { rev: 'r1', reply: 'keep', state: 'sent' } });
+  assert.strictEqual(s.tap('a', 'r1', c, 0), 'ignore');
+  s.reopen('a');
+  assert.strictEqual(s.tap('a', 'r1', Object.assign({}, c, { heavy: false }), 0), 'ignore', 'light stays locked');
+  assert.strictEqual(s.tap('a', 'r1', c, 0), 'send');
+  s.cancel('a', 'r1', 'drop it');
+  assert.strictEqual(s.view('a', 'r1').text, 'sent: keep');
+});
+
+// --- no connection --------------------------------------------------------------
+const LOST = () => Object.assign(new Error('Load failed'), { unsure: true });
+
+test('Send again: one tap, only for an answer that no server refused', () => {
+  const at = (err) => { const store = C.createStore(), sent = [], b = boxOf(store, sent, ASK); store.tap('a', 'r1', Object.assign({}, DEL, { confirm: false }), 0); store.refused('a', 'r1', DEL.reply, err); b.box.paint(); return { b, sent }; };
+  const lost = at(LOST());
+  assert.match(lost.b.text(), /Not confirmed: Load failed\. It is never sent twice\. \| Send again: delete the old one/);
+  assert.doesNotMatch(lost.b.text(), /refused/i);
+  lost.b.tap('Send again');
+  assert.strictEqual(lost.sent.length, 1, 'no second confirmation');
+  assert.match(at(new Error('Load failed')).b.text(), /Not sent: Load failed \| Send again/, 'the Face ID request got lost: nothing was sent');
+  assert.strictEqual(at(Object.assign(new Error('read-only token'), { status: 403, unsure: false })).b.find('Send again'), undefined);
+});
+
+test('Send again is for the phone that confirmed it: not after a reload, not on another phone', () => {
+  const failed = { rev: 'r1', reply: DEL.reply, state: 'failed', error: 'target busy' };
+  const other = C.createStore();
+  other.sync({ a: failed });
+  assert.strictEqual(other.resend('a', 'r1'), '');
+  other.verdict('a', failed);
+  assert.strictEqual(boxOf(other, [], ASK).find('Send again'), undefined);
+  assert.strictEqual(other.view('a', 'r1').locked, false, 'the ordinary buttons are there, with their second tap');
+  const mine = C.createStore();
+  mine.tap('a', 'r1', Object.assign({}, DEL, { confirm: false }), 0);
+  mine.accepted('a', 'r1', DEL.reply);
+  mine.sync({ a: { ...failed, state: 'sending' } });
+  mine.verdict('a', failed);
+  assert.strictEqual(mine.resend('a', 'r1'), DEL.reply);
+});
+
+test('a repeat that finds its own answer is no refusal; another answer, or an earlier send, is', () => {
+  const at = (choice, after) => { const s = C.createStore(); if (after !== undefined) { s.sync({ a: { rev: 'r1', reply: 'x', state: 'sent', n: after } }); s.reopen('a'); } s.tap('a', 'r1', { reply: 'x', heavy: true }, 0); return s.isMine('a', 'r1', 'x', { data: { code: 'already_sent', choice } }); };
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent' }), true);
+  assert.strictEqual(at({ rev: 'r1', reply: 'y', state: 'sent' }), false);
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sent', n: 1 }, 1), false, 'the answer before this one');
+  assert.strictEqual(at({ rev: 'r1', reply: 'x', state: 'sending', n: 2 }, 1), true);
+});
+
+test('the verdict is here before the repeat finds the answer: still no refusal, and it stays "sent"', () => {
+  const s = C.createStore(), err = { data: { code: 'already_sent', choice: { rev: 'r1', reply: TWO.reply, state: 'sending' } } };
+  s.tap('a', 'r1', TWO, 0);
+  s.verdict('a', { rev: 'r1', reply: TWO.reply, state: 'sent' });
+  assert.strictEqual(s.isMine('a', 'r1', TWO.reply, err), true);
+  s.refused('a', 'r1', TWO.reply, err);
+  assert.strictEqual(s.view('a', 'r1').text, 'sent: ' + TWO.reply);
+});
+
+test('persist: the same request again by itself, at once when the connection is back, and then no more', async () => {
+  const run = async (outcomes, more) => {
+    const log = [], back = new Set();
+    let now = 0;
+    const o = { back, waits: [1, 1, 1, 1, 1], onLost: () => log.push('lost'), onAgain: () => { now += 4000; log.push('again'); }, now: () => now, ...more };
+    const p = C.persist(async () => { const x = outcomes.length > 1 ? outcomes.shift() : outcomes[0]; log.push('post'); if (x instanceof Error) throw x; return x; }, o);
+    return { log, back, end: await p.catch((e) => e) };
+  };
+  let r = await run([LOST(), LOST(), 'ok']);
+  assert.deepStrictEqual([r.end, r.log, r.back.size], ['ok', ['post', 'lost', 'again', 'post', 'again', 'post'], 0]);
+  r = await run([LOST()]);
+  assert.strictEqual(r.end.message, 'Load failed');
+  assert.strictEqual(r.log.filter((x) => x === 'post').length, 6, 'about 20 seconds: ' + r.log);
+  for (const no of [Object.assign(new Error('no'), { status: 403 }), Object.assign(new Error('Face ID cancelled'), { local: true })]) {
+    r = await run([no, 'ok']);
+    assert.deepStrictEqual([r.end, r.log], [no, ['post']], 'a real no is not repeated');
+  }
+  r = await run([LOST(), 'ok'], { onAgain: () => { throw Object.assign(new Error('the ask changed'), { local: true, unsure: true }); } });
+  assert.deepStrictEqual([r.end.message, r.log], ['the ask changed', ['post', 'lost']]);
+  const back = new Set(), t0 = Date.now();
+  setTimeout(() => [...back].forEach((go) => go()), 20);
+  let n = 0;
+  await C.persist(async () => { if (!n++) throw LOST(); }, { back, onAgain() {} });
+  assert.ok(Date.now() - t0 < 800, 'it waited for its timer');
+});
+
+test('persist: a look that fails says nothing about the answer: not confirmed, and only a no to the answer is a no', async () => {
+  const GET = (more) => Object.assign(new Error('look failed'), { unsure: false }, more); // what api('GET') throws
+  const run = async (look, more) => {
+    let now = 0, posts = 0, looks = 0;
+    const end = await C.persist(async () => { posts++; throw LOST(); }, { waits: [1, 1, 1, 1, 1], now: () => (now += 1000), onAgain: async () => { looks++; throw look; }, ...more }).catch((e) => e);
+    return { end, posts, looks };
+  };
+  let r = await run(GET());
+  assert.strictEqual(r.end.unsure, true, 'no connection');
+  assert.ok(r.posts === 1 && r.looks > 2, 'it looks again: ' + r.looks);
+  r = await run(GET({ status: 502, data: { raw: 'Bad gateway' } }));
+  assert.ok(r.end.unsure === true && r.looks > 2, 'a proxy or a server in trouble');
+  r = await run(GET({ status: 401 }));
+  assert.deepStrictEqual([r.end.unsure, r.posts, r.looks], [true, 1, 1], 'the server refused the look, not the answer');
+  r = await run(GET(), { look: true });
+  assert.deepStrictEqual([r.end.unsure, r.posts], [true, 0], 'Send again looks before it sends');
+  const no = Object.assign(new Error('no'), { status: 403, unsure: false });
+  const end = await C.persist(async () => { throw no; }, { onAgain() {} }).catch((e) => e);
+  assert.deepStrictEqual([end, end.unsure], [no, false]);
+});
+
+test('Send again whose Face ID request gets lost: the answer before it may still have arrived', () => {
+  const s = C.createStore(), c = Object.assign({}, DEL, { confirm: false });
+  s.tap('a', 'r1', c, 0); s.refused('a', 'r1', DEL.reply, LOST());
+  for (const e of [new Error('Load failed'), Object.assign(new Error('Face ID was cancelled'), { local: true })]) {
+    assert.strictEqual(s.tap('a', 'r1', c, 0), 'send');
+    s.refused('a', 'r1', DEL.reply, Object.assign(e, { unsure: false }));
+    assert.match(s.view('a', 'r1').text, /^Not confirmed: /);
+    assert.strictEqual(s.resend('a', 'r1'), DEL.reply);
+  }
+  // the server looks for the earlier one first: its own no means that there is none
+  s.tap('a', 'r1', c, 0);
+  s.refused('a', 'r1', DEL.reply, Object.assign(new Error('too many'), { status: 429, unsure: false, data: { code: 'too_many', error: 'too many' } }));
+  assert.match(s.view('a', 'r1').text, /^Not sent: too many/);
+});
+
+test('a slow send gets a word, but not while Face ID is open', () => {
+  const s = C.createStore();
+  s.tap('a', 'r1', Object.assign({}, DEL, { confirm: false }), 0);
+  s.face('a', true, 0);
+  assert.strictEqual(s.slow('a', 5000), false);
+  s.face('a', false, 5000);
+  assert.deepStrictEqual([s.slow('a', 6000), s.slow('a', 7000)], [false, true]);
 });
 
 test('choices.js is loaded before app.js and cached by the service worker', () => {

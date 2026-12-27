@@ -13,7 +13,7 @@ import (
 )
 
 const choiceFixture = `{"generated_at":"2026-12-23T09:00:00Z","counts":{"waiting":1},
-"waiting":[{"id":"sync","text":"how to sync?","choices_rev":"r1","choices":[{"reply":"git sync two","label":"Two folders","advice":true},{"reply":"git sync one"}]},
+"waiting":[{"id":"sync","text":"how to sync?","choices_rev":"r1","choices":[{"reply":"git sync two","label":"Two folders","advice":true,"heavy":false},{"reply":"git sync one","heavy":false}]},
 {"id":"plain","text":"no buttons here"}]}`
 
 type choiceEnv struct {
@@ -228,14 +228,14 @@ func TestTowerModelPassesChoicesThrough(t *testing.T) {
 	}
 	fixture, err := json.Marshal(map[string]any{
 		"model_sections": []any{[]any{"waiting", "WAITING", []any{item("sync"), item("plain")}, false}},
-		"waiting":        []any{map[string]any{"id": "sync", "choices_rev": "r1", "choices": []any{map[string]any{"reply": "yes"}}}, map[string]any{"id": "plain"}},
+		"waiting":        []any{map[string]any{"id": "sync", "choices_rev": "r1", "choices": []any{map[string]any{"reply": "yes", "heavy": false}}}, map[string]any{"id": "plain"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	items := runTowerModelPy(t, string(fixture))["sections"].([]any)[0].(map[string]any)["items"].([]any)
 	got := items[0].(map[string]any)
-	if got["choices_rev"] != "r1" || len(got["choices"].([]any)) != 1 {
+	if got["choices_rev"] != "r1" || len(got["choices"].([]any)) != 1 || !choiceLight(got, "yes") { // with the mark: the list draws from here
 		t.Fatalf("choices lost: %v", got)
 	}
 	if plain := items[1].(map[string]any); plain["choices"] != nil || plain["choices_rev"] != nil {
@@ -245,7 +245,7 @@ func TestTowerModelPassesChoicesThrough(t *testing.T) {
 
 func TestTowerChoiceSurvivesRestart(t *testing.T) {
 	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
-	if _, free := e.s.reserveChoice("sync", "r1", "git sync two"); !free {
+	if _, _, free := e.s.reserveChoice("sync", "r1", "git sync two", nil); !free {
 		t.Fatal("reserve")
 	}
 	e.s.towerMu.Lock()

@@ -10,14 +10,15 @@ import (
 )
 
 // One-tap answers for tower asks. An ask in the overview may carry `choices`
-// ([{reply,label,advice,confirm}], checked by tower's journal.py) and `choices_rev`, a
+// ([{reply,label,advice,confirm,heavy}], checked by tower's journal.py) and `choices_rev`, a
 // fingerprint of what the operator was asked (tower's overview.py). A tap posts the reply
 // over the ordinary reply endpoint with `choice_rev`; the checks here apply only to that
-// field, so a typed reply behaves as it always has.
+// field; a typed reply is only refused as the typed form of a heavy answer (tower_heavy.go).
 //
-// One accepted tap per ask revision: a double tap, a retry after a lost response, a second
-// phone or a reload all find the record and send nothing. The record is dropped from the
-// "blocked" state only when agent-deck says the text never landed.
+// One accepted tap per ask revision, and one more per "Answer again" (a heavy answer with its own
+// Face ID, tied to the send that the phone showed: choiceTakenLocked). Otherwise a double tap, a
+// retry after a lost response, a second phone or a reload all find the record and send nothing.
+// The record is dropped from the "blocked" state only when agent-deck says the text never landed.
 
 const (
 	choiceSending = "sending" // accepted, queued or being delivered
@@ -31,6 +32,7 @@ type choiceSend struct {
 	Reply string `json:"reply"`
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
+	N     int    `json:"n,omitempty"` // counts the sends for one revision that may have landed: 0, then one more per "Answer again"
 }
 
 // choiceOffered reports whether the open ask still is the revision the button was drawn
@@ -113,39 +115,72 @@ func (s *server) saveChoicesLocked() {
 	}
 }
 
-// reserveChoice claims the one send for this ask revision. When it is already taken the
-// existing record comes back with ok=false.
-func (s *server) reserveChoice(ask, rev, reply string) (prior choiceSend, ok bool) {
-	s.towerMu.Lock()
-	defer s.towerMu.Unlock()
+// choiceTaken finds the record that keeps this ask revision from being answered. after is the N of
+// the record that the phone had in front of it when the operator chose to answer again; only a heavy
+// answer may pass it (its typed form is refused, so its button must stay a way in). A repeat of that
+// request finds a newer record, and sends nothing. Caller holds towerMu.
+func (s *server) choiceTakenLocked(ask, rev string, after *int) (choiceSend, bool) {
 	s.loadChoicesLocked()
-	if c, found := s.choices[ask]; found && c.Rev == rev && c.State != choiceFailed {
-		return c, false
+	c, found := s.choices[ask]
+	if !found || c.Rev != rev || c.State == choiceFailed {
+		return choiceSend{}, false
 	}
-	s.choices[ask] = choiceSend{Rev: rev, Reply: reply, State: choiceSending}
+	if after != nil && *after == c.N && c.State != choiceSending {
+		return choiceSend{}, false
+	}
+	return c, true
+}
+
+func (s *server) choiceTaken(ask, rev string, after *int) (choiceSend, bool) {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	return s.choiceTakenLocked(ask, rev, after)
+}
+
+// reserveChoice claims the one send for this ask revision. When it is already taken the existing
+// record comes back with ok=false. undo puts back what was there, for a send that was not queued.
+func (s *server) reserveChoice(ask, rev, reply string, after *int) (rec choiceSend, undo func(), ok bool) {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	if c, taken := s.choiceTakenLocked(ask, rev, after); taken {
+		return c, nil, false
+	}
+	prior, had := s.choices[ask]
+	rec = choiceSend{Rev: rev, Reply: reply, State: choiceSending}
+	if had && prior.Rev == rev {
+		rec.N = prior.N
+		if prior.State != choiceFailed { // that one never reached tower: this one takes its place
+			rec.N++
+		}
+	}
+	s.choices[ask] = rec
 	s.saveChoicesLocked()
-	return choiceSend{}, true
-}
-
-// settleChoice records how the reserved send ended. A newer reservation for a changed ask
-// is left alone.
-func (s *server) settleChoice(ask, rev, reply, state, msg string) {
-	s.towerMu.Lock()
-	defer s.towerMu.Unlock()
-	if c, found := s.choices[ask]; found && c.Rev == rev && c.Reply == reply {
-		s.choices[ask] = choiceSend{Rev: rev, Reply: reply, State: state, Error: msg}
-		s.saveChoicesLocked()
-	}
-}
-
-// releaseChoice forgets a reservation for which nothing was queued.
-func (s *server) releaseChoice(ask, rev string) {
-	s.towerMu.Lock()
-	defer s.towerMu.Unlock()
-	if c, found := s.choices[ask]; found && c.Rev == rev {
+	return rec, func() {
+		s.towerMu.Lock()
+		defer s.towerMu.Unlock()
+		if s.choices[ask] != rec {
+			return
+		}
 		delete(s.choices, ask)
+		if had {
+			s.choices[ask] = prior
+		}
+		s.saveChoicesLocked()
+	}, true
+}
+
+// settleChoice records how the reserved send ended, and returns the record. A newer reservation is
+// left alone.
+func (s *server) settleChoice(ask string, rec choiceSend, state, msg string) choiceSend {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	done := rec
+	done.State, done.Error = state, msg
+	if s.choices[ask] == rec {
+		s.choices[ask] = done
 		s.saveChoicesLocked()
 	}
+	return done
 }
 
 // choiceSends is the snapshot GET /api/rc/tower carries; its presence also tells the page

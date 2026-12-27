@@ -7,6 +7,7 @@ test('Tower reply leaves tab navigation reachable with stale keyboard metrics', 
   const base = await startMockApi(t);
   const browser = await launchBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  await page.addInitScript(() => localStorage.setItem('dr-tower-view', 'list')); // the list; one ask at a time has thumb.e2e.mjs
   withDefaults(page.context());
   await page.addInitScript(() => {
     const vv = new EventTarget(); Object.assign(vv, { height: innerHeight, offsetTop: 0, scale: 1 });

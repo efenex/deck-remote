@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=79"></script>
+<script src="/theme.js?v=81"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -58,6 +58,11 @@
     overflow:hidden;
   }
   button{font-family:inherit;cursor:pointer}
+  /* what a tap shows (taps.js): felt, at work, and what it waits for or why it failed. No motion: opacity only */
+  .pressed{opacity:.5!important}
+  .working{opacity:.65}
+  .tap-note{flex:1 0 100%;width:100%;font-size:13px;line-height:1.35;color:var(--muted);letter-spacing:normal;margin-top:4px;overflow-wrap:anywhere}
+  .tap-note.err{color:var(--red)}.tap-note[hidden]{display:none}
   /* The temporary copy-fallback textarea can also receive focus on iOS. */
   textarea{font-size:16px}
 
@@ -109,7 +114,6 @@
   .group{margin-top:2px}
   .group-head{display:flex;align-items:center;gap:8px;padding:0 6px;min-height:var(--tap);color:var(--muted);
     font-size:14px;font-weight:600;cursor:pointer;user-select:none}
-  .group-head:active{opacity:.7}
   .group-head .chev{color:var(--muted);font-size:12px;width:12px;text-align:center;flex:0 0 auto}
   .group-head .tree{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
   .group-head .age{color:var(--muted);font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;margin-left:auto}
@@ -746,7 +750,7 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tower .treply button{flex:none;padding:6px 12px;border-radius:calc(8px*var(--round));border:0;background:#7aa2f7;color:#1a1b26;font-weight:600}
 .tower .tline{margin:4px 12px;font-size:13px;line-height:1.35}.tower .tline .tid{font-size:13px}
 .tower .tfolded{margin:6px 10px}.tower .tfolded>summary,.tower .tfrow>summary{cursor:pointer;font-size:13px;padding:6px 2px}.tower .tfrow{margin-left:6px}
-.tower .tsechead{display:flex;align-items:baseline;margin:16px 12px 6px;font-size:13px;letter-spacing:.05em;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+.tower .tsechead{display:flex;flex-wrap:wrap;align-items:baseline;margin:16px 12px 6px;font-size:13px;letter-spacing:.05em;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
 .tower .tsechead .tnum{color:#565f89;min-width:22px}.tower .tsechead .tsectitle{text-transform:uppercase;font-weight:600}.tower .tsechead .tcount{color:var(--muted,#737aa2)}
 .tchoice-age{font-size:12.5px;color:#e0af68}
 .tower .thead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px}.tower .tfoldhead{cursor:pointer}
@@ -776,7 +780,31 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tchoice-status,.tchoice-ask{font-size:13.5px;line-height:1.35;overflow-wrap:anywhere}
 .tchoice-status.sent{color:var(--green);font-weight:600}.tchoice-status.warn{color:var(--yellow)}.tchoice-status.err{color:var(--red)}
 .tchoice-status[hidden]{display:none}
+.tchoices .tbtn[hidden]{display:none}.tchoice-again{align-self:flex-start;min-height:44px}
+.tk-line{font-family:var(--mono);font-size:.92em}.tblocks code,.tbody code,.tchoice-ask code{font-family:var(--mono);font-size:.92em;background:var(--code-bg);padding:1px 4px;border-radius:4px}
 .treplywrap .tchoice-status{margin-top:6px}.treplywrap .tbtn[hidden]{display:none}
+/* one ask at a time (thumbcard.js): the text scrolls, the answers stay at the thumb */
+.tower-view{flex:0 0 auto}.tower-view .seg-opt{min-width:0;padding:0 11px}
+.screen.thumbing{display:flex;flex-direction:column;overflow:hidden}.screen.thumbing .appbar{flex:0 0 auto;padding-bottom:4px}.screen.thumbing .appbar-sub{display:none}
+.thumb{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.thumb-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 16px 4px}.thumb-count{color:var(--muted);font-size:13.5px}.thumb-head .thumb-back{min-width:44px}.thumb-head .thumb-later{margin-left:auto}
+.thumb-main{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 18px 14px;font-size:16px;line-height:1.42;overflow-wrap:anywhere}
+.thumb-q{margin:4px 0 8px;font-size:20px;line-height:1.25;color:var(--title)}.thumb-main p{margin:0 0 9px}
+.thumb-advice{padding:8px 11px;border-radius:calc(10px*var(--round));background:var(--card);border-left:3px solid var(--accent)}
+.thumb-careful{padding:6px 11px;border-left:3px solid var(--yellow)}.thumb-nopage,.thumb-id{color:var(--muted);font-size:13.5px}.thumb-now.err{color:var(--red)}
+.tower .thumb-page{display:block;width:100%;min-height:44px;margin:0 0 9px;text-align:left;font-size:16px;border-color:var(--accent)}
+.thumb-more{margin-top:6px;border-top:1px solid var(--border)}.thumb-more>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--accent)}.thumb-more>summary::before{content:'\25B8';margin-right:8px}.thumb-more[open]>summary::before{content:'\25BE'}
+.thumb-more{font-size:15px}.thumb-main code{font-size:.92em;background:var(--code-bg);padding:1px 4px;border-radius:4px}
+.thumb-where{display:inline-block;font-size:12.5px;font-weight:600;color:var(--muted)}.thumb-where.laptop{color:var(--yellow)}
+.doclinkcard{color:var(--accent);text-decoration:underline}
+.thumb-strip{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)}.thumb-strip.sent{color:var(--green)}.thumb-strip.warn{color:var(--yellow)}.thumb-strip.err{color:var(--red)}.thumb-strip .tbtn{margin-left:auto}
+.thumb-foot{flex:0 0 auto;max-height:62%;overflow-y:auto;padding:8px 16px 4px;border-top:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;gap:6px}
+.thumb-answers{display:grid;grid-template-columns:1fr 1fr;gap:8px}.thumb-answers .wide{grid-column:1/-1}
+.thumb-row{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:9px}.thumb-row .tchoice{text-align:center}
+.thumb-sends{font-size:17px;font-weight:600;overflow-wrap:anywhere}.thumb-for{font-size:14.5px;color:var(--muted);overflow-wrap:anywhere}
+.tower .thumb-list{align-self:center;border-color:transparent;color:var(--accent)}
+.thumb.dead .thumb-foot button,.thumb.dead .thumb-head button{opacity:.55}
+html[data-theme=light] .tower .thumb-where.laptop,html[data-theme=light] .thumb-strip.warn{color:#8a5a00}
 
 /* ===========================================================
    Appearance options (PREVIEW) — set by theme.js on <html>.
@@ -1011,7 +1039,7 @@ html[data-turns=block] .ts{margin-left:4px}
       </div>
 
       <!-- Passkey (run-bang phase 2): one per phone, enrolled with a code from the laptop; a
-           mutating `! ` line then runs with one Face ID per line. Shown for act-cap device tokens. -->
+           mutating `! ` line then runs with one Face ID per line, and a heavy answer to an ask goes with one. Shown for act-cap device tokens. -->
       <div id="passkeySection" hidden>
         <div class="set-section">Passkey</div>
         <div class="set-list" id="passkeyList"></div>
@@ -1048,8 +1076,10 @@ html[data-turns=block] .ts{margin-left:4px}
         <div class="appbar-title">Tower</div>
         <div class="appbar-sub" id="towerAsOf"></div>
       </div>
+      <div class="seg tower-view" id="towerView" role="group" aria-label="View" hidden><button class="seg-opt" data-v="one" type="button">One by one</button><button class="seg-opt" data-v="list" type="button">List</button></div>
       <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
     </div></div>
+    <div class="thumb tower" id="towerThumb" hidden></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
 
@@ -1085,25 +1115,27 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=79"></script>
-<script src="/viewport.js?v=79"></script>
-<script src="/pulse.js?v=79"></script>
-<script src="/runbang.js?v=79"></script>
-<script src="/runner.js?v=79"></script>
-<script src="/armdiag.js?v=79"></script>
-<script src="/pair.js?v=79"></script>
-<script src="/thread.js?v=79"></script>
-<script src="/subagents.js?v=79"></script>
-<script src="/markdown.js?v=79"></script>
-<script src="/gestures.js?v=79"></script>
-<script src="/photos.js?v=79"></script>
-<script src="/sentfile.js?v=79"></script>
-<script src="/network.js?v=79"></script>
-<script src="/backlog.js?v=79"></script>
-<script src="/gatodo.js?v=79"></script>
-<script src="/recovery.js?v=79"></script>
-<script src="/choices.js?v=79"></script>
-<script src="/towerdraft.js?v=79"></script>
-<script src="/app.js?v=79"></script>
+<script src="/version.js?v=81"></script>
+<script src="/viewport.js?v=81"></script>
+<script src="/pulse.js?v=81"></script>
+<script src="/runbang.js?v=81"></script>
+<script src="/runner.js?v=81"></script>
+<script src="/armdiag.js?v=81"></script>
+<script src="/pair.js?v=81"></script>
+<script src="/thread.js?v=81"></script>
+<script src="/subagents.js?v=81"></script>
+<script src="/markdown.js?v=81"></script>
+<script src="/gestures.js?v=81"></script>
+<script src="/photos.js?v=81"></script>
+<script src="/sentfile.js?v=81"></script>
+<script src="/network.js?v=81"></script>
+<script src="/backlog.js?v=81"></script>
+<script src="/gatodo.js?v=81"></script>
+<script src="/recovery.js?v=81"></script>
+<script src="/taps.js?v=81"></script>
+<script src="/choices.js?v=81"></script>
+<script src="/thumbcard.js?v=81"></script>
+<script src="/towerdraft.js?v=81"></script>
+<script src="/app.js?v=81"></script>
 </body>
 </html>

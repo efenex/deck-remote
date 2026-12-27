@@ -15,7 +15,7 @@
  *   GET  /api/rc/reply?id    -> {claude_session_id,content,role,timestamp}
  *   GET  /api/rc/attention?id -> {pending,kind,id,text?,questions?,actions?}
  *   POST /api/rc/attention/respond {sessionId,attentionId,action,answers}
- *   POST /api/rc/tower/reply {ask,text[,choice_rev]} (choice_rev: a tap on one of the ask's choices, choices.js)
+ *   POST /api/rc/tower/reply {ask,text[,choice_rev,assertion]} (choice_rev: a tap on one of the ask's choices, choices.js)
  *   POST /api/rc/ask         {sessionId,text,delivery} -> 202 {requestId,sessionId,status}
  *   POST /api/rc/slash       {sessionId,text} -> same
  *   POST /api/rc/interrupt   {sessionId} -> {sessionId,stopped,state}
@@ -302,8 +302,9 @@
   $('#pairCancel').addEventListener('click', () => { if (pairScanner) pairScanner.stop(); });
   $('#pairContinue').addEventListener('click', () => enterApp(TOKEN));
   $('#pairFaceID').addEventListener('click', async () => {
-    const btn = $('#pairFaceID');
+    const btn = $('#pairFaceID'), label = btn.textContent;
     btn.disabled = true;
+    btn.textContent = 'Waiting for Face ID…';
     try {
       const opts = await api('POST', '/api/rc/passkey/register/begin', { code: '' });
       const cred = await navigator.credentials.create({ publicKey: DeckRunBang.creationOptions(opts) });
@@ -314,7 +315,7 @@
       $('#pairContinue').textContent = 'Open deck-remote';
     } catch (e) {
       $('#pairMsg').textContent = 'Face ID not set up: ' + (e.message || e) + '. Continue, and enrol later in Settings with a code.';
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = false; btn.textContent = label; }
   });
 
   // ---------------------------------------------------------------------------
@@ -401,26 +402,33 @@
     if (hit) { hit.classList.add('hit'); hit.scrollIntoView({ block: 'center' }); }
   }
 
-  async function openDoc(path, line, session) {
+  // want: the checksum of the page a card was drawn with; another text is not shown for it.
+  async function openDoc(path, line, session, want, from) {
     const seq = ++docv.seq;
     let q = '/api/rc/doc?path=' + encodeURIComponent(path);
     if (session) q += '&session=' + encodeURIComponent(session);
     let d;
-    try { d = await api('GET', q); } catch (e) {
+    try { d = await during(from, () => api('GET', q)); } catch (e) {
       if (seq === docv.seq) toast('Not readable', path.split('/').pop() + ': ' + (e.message || String(e)));
       return;
     }
     if (seq !== docv.seq) return; // a newer tap won
+    if (want && d.sha256 !== want) { toast('This page changed', 'The card is drawn again.'); if (thumb) thumb.reload(); return; }
     if (!$('#docView').hidden) docv.stack.push($('#docBody').dataset.doc);
     $('#docBody').dataset.doc = d.path;
     showDoc(d, line);
   }
 
   async function docBack() {
-    const prev = docv.stack.pop();
-    if (!prev) { $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; docv.seq++; return; }
-    try { const d = await api('GET', '/api/rc/doc?path=' + encodeURIComponent(prev)); $('#docBody').dataset.doc = d.path; showDoc(d); }
-    catch (e) { toast('Not readable', e.message || String(e)); }
+    const prev = docv.stack.pop(), seq = ++docv.seq, back = $('#docBack');
+    if (!prev) { $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; return; }
+    const get = () => api('GET', '/api/rc/doc?path=' + encodeURIComponent(prev));
+    try {
+      const d = await (DeckTaps.underWay(back) ? get() : during(back, get, { after: $('#docSub') })); // twice Back is two pages back
+      if (seq !== docv.seq) return;
+      $('#docBody').dataset.doc = d.path;
+      showDoc(d);
+    } catch (e) { if (seq === docv.seq) toast('Not readable', e.message || String(e)); }
   }
 
   $('#docBack').addEventListener('click', docBack);
@@ -438,12 +446,12 @@
     const n = inbox.items.find((x) => x.file && x.file.id === cardId);
     return n ? n.file : null;
   }
-  async function openSentFile(sessionId, cardId, index) {
+  async function openSentFile(sessionId, cardId, index, from) {
     const seq = ++sfv.seq;
     const card = sfCard(sessionId, cardId) || { files: [] };
     const f = card.files[index] || { name: 'file', path: '' };
     let r;
-    try { r = await api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }); } catch (e) {
+    try { r = await during(from, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }), { say: 'Opening…' }); } catch (e) {
       if (seq === sfv.seq) toast('Cannot open ' + (f.name || 'file'), (f.path ? DeckSentFile.where(card, f) + ' — ' : '') + (e.message || String(e)));
       return;
     }
@@ -499,7 +507,7 @@
     if (!b) return;
     e.preventDefault();
     e.stopPropagation();
-    openSentFile(b.dataset.sfSession, b.dataset.sfCard, Number(b.dataset.sfIndex) || 0);
+    openSentFile(b.dataset.sfSession, b.dataset.sfCard, Number(b.dataset.sfIndex) || 0, b);
   });
   window.addEventListener('message', (ev) => {
     const m = DeckSentFile.checkMessage(ev, sfv.frame && sfv.frame.contentWindow);
@@ -540,7 +548,7 @@
     if (a.closest('#docView') && cur && !path.startsWith('/') && !path.startsWith('~/')) path = docJoin(docDir(cur), path);
     else if (a.closest('.notif')) session = a.closest('.notif').dataset.session || ''; // inbox entry: the session that produced it
     else if (!a.closest('#docView') && !a.closest('#screenTower')) session = state.openSheetId || '';
-    openDoc(path, a.dataset.line, session);
+    openDoc(path, a.dataset.line, session, '', a);
   });
 
   // ---------------------------------------------------------------------------
@@ -550,7 +558,15 @@
   // Tailscale identity (the server refuses otherwise). Nothing is ever sent
   // automatically; "send to session" is deliberately not in this version.
   // ---------------------------------------------------------------------------
-  const tower = { enabled: false, data: null, model: null, mtime: '', act: false, actReason: '', unseen: false, loaded: false, open: new Set(), localFold: new Map(), busy: false, runRo: false, runMut: false, runProg: false, profPower: false, runLocal: new Map(),
+  // --- what a tap shows (taps.js) ---
+  DeckTaps.wirePress(document);
+  const hostName = () => (typeof tower !== 'undefined' && tower.host) || 'the server';
+  const waitWord = (phase, again) => DeckTaps.word(phase, connection.offline, hostName(), again);
+  // A button or link that starts a request: working at once, a word after 2 s, a failure under it.
+  const during = (node, run, o) => (node && node.after ? DeckTaps.during(node, run, Object.assign({ doc: document, word: () => waitWord('send') }, o)) : run());
+  const later = (fn) => setTimeout(fn, DeckTaps.SLOW_MS + 30);
+
+  const tower = { enabled: false, host: '', data: null, model: null, mtime: '', act: false, actReason: '', unseen: false, loaded: false, open: new Set(), localFold: new Map(), runRo: false, runMut: false, runProg: false, profPower: false, runLocal: new Map(),
     // BACKLOG section (backlog.js): collapsed by default; the row whose defer picker is open;
     // request ids posted from this tab (shown "queued with tower" until the overview has them).
     backlogOpen: false, backlogDefer: null, backlogQueued: new Set(),
@@ -562,7 +578,53 @@
     // is typing / mid-tap / sending; replyInFlight: a reply is being confirmed or posted.
     backlogDeferDate: '', drafts: window.DeckDrafts.createStore((() => { try { return localStorage; } catch (_) { return null; } })()),
     sends: window.DeckDrafts.createSends((() => { try { return localStorage; } catch (_) { return null; } })()),
-    renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0 };
+    renderPending: false, replyInFlight: false, ptrDown: false, ptrAt: 0,
+    view: (() => { try { const v = localStorage.getItem('dr-tower-view'); return v === 'list' || v === 'one' ? v : ''; } catch (_) { return ''; } })(), // 'one' (one ask at a time) or 'list', as chosen in the title bar; '' = not chosen
+    viewDefault: 'list' }; // then this one: the list, until an open ask has an answer that a card may send (thumbcard.js)
+
+  tower.work = DeckTaps.createWork({ changed: () => paintTaps() });
+  tower.folds = DeckTaps.createFolds({
+    changed: (key, redraw) => {
+      if (redraw) redrawFold(key); else paintTaps();
+      const f = tower.folds.get(key);
+      if (f && f.state === 'sent' && !f.want && lacksText(key)) loadText(key);
+    },
+    // folding twice is the same as once, so a lost request goes again by itself (choices.js persist)
+    send: (key, folded, lost) => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/act', { op: folded ? 'fold' : 'unfold', id: key.startsWith('section:') ? key : key.slice(key.indexOf(':') + 1) }, false, ms), { back: connectionBack, onLost: lost, onAgain: () => {} }),
+  });
+
+  // The parts of the list that fold: an ask, a request or a suggestion by its key, a section by section:<id>.
+  function foldItem(key) {
+    const secs = (tower.model && tower.model.sections) || [];
+    return key.startsWith('section:') ? secs.find((x) => 'section:' + x.id === key) : secs.flatMap((x) => x.items || []).find((x) => x.key === key);
+  }
+  const fingerDown = () => tower.ptrDown && Date.now() - tower.ptrAt < 5000;
+  // Tower trims what is folded when its list gets too long. The text is asked for when tower knows that
+  // it is open; it comes, or it says that it did not, with one way to try again.
+  const texts = new Map(); // key -> 'loading', or why it did not come
+  function lacksText(key) {
+    const x = foldItem(key);
+    if (!x) return false;
+    return key.startsWith('section:') ? parseInt(x.count, 10) > 0 && !(x.items || []).length : x.kind === 'ask' && !(x.blocks || []).length;
+  }
+  async function loadText(key) {
+    if (texts.get(key) === 'loading') return;
+    const again = texts.has(key);
+    texts.set(key, 'loading');
+    if (again) redrawFold(key); // else the card says so already
+    let why = '';
+    try { await loadTower(true); } catch (e) { why = e.message || String(e); }
+    if (lacksText(key)) texts.set(key, why || 'tower’s list has none'); else texts.delete(key);
+    if (fingerDown()) tower.renderPending = true; else redrawFold(key); // the answers must not move under a finger
+  }
+  function textNote(key) {
+    const why = texts.get(key);
+    if (!lacksText(key) || (!why && !tower.folds.get(key))) return null;
+    if (!why || why === 'loading') return el('div', 'thint', 'Loading the text…');
+    const n = el('div', 'thint', 'The text did not come: ' + why + ' ');
+    n.append(towerBtn('Try again', '', () => loadText(key)));
+    return n;
+  }
 
   async function initTower() {
     // The overview (counts for the badge) and whoami load concurrently; the badge
@@ -575,6 +637,7 @@
     if (who.status === 'fulfilled' && who.value) {
       tower.act = !!(who.value.actions_enabled && who.value.act && !who.value.would_refuse);
       tower.actReason = who.value.would_refuse || '';
+      tower.host = who.value.host || '';
       // run-bang phase 1: Run needs act (above) AND the run:ro cap; the server checks both again.
       tower.runRo = tower.act && (who.value.caps || []).includes('run:ro');
       tower.runMut = tower.act && (who.value.caps || []).includes('run:mut');
@@ -587,6 +650,7 @@
   async function loadTower(userInitiated = false) {
     if (!tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
     let failure = null;
+    const askedAt = Date.now();
     // Progressive: the cheap overview paints first (badge + the legacy list), the
     // TUI-derived model (python, cached server-side) replaces it when it lands.
     const ovP = api('GET', '/api/rc/tower').then((r) => {
@@ -605,6 +669,7 @@
     const mdP = api('GET', '/api/rc/tower/model').then((r) => {
       tower.model = (r && r.model) || null;
       tower.modelError = tower.model ? '' : ((r && r.error) || 'model unavailable');
+      if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP]);
     if (tower.loaded) renderTower();
@@ -641,25 +706,50 @@
     } catch (e) { toast('Copy failed', e.message || String(e)); }
   }
 
-  async function towerReply(askId, ta, btn) {
-    const text = (ta.value || '').trim();
-    if (!text) { ta.focus(); return; }
-    tower.replyInFlight = true; // no rebuild between the confirm and the answer: ta / btn stay live
+  // Called when the connection is back: a waiting repeat of an answer goes out at once (choices.js persist).
+  const connectionBack = new Set();
+  function connectionIsBack() { [...connectionBack].forEach((go) => go()); }
+  window.addEventListener('online', connectionIsBack);
+
+  // The question as this phone shows it, to see whether it changed. No text answer carries a revision.
+  function askSeen(overview, askId) {
+    const o = overview || {}, w = (o.waiting || []).concat(o.waiting_folded || []).find((x) => x.id === askId);
+    return w ? JSON.stringify([w.text, w.detail, w.items, w.choices_rev, w.hold]) : '';
+  }
+
+  const seenWhenSent = new Map(); // ask id -> the question that a typed answer was confirmed for; not over a reload
+  // resend: one tap for a text that was confirmed before, as long as the question is the same one
+  async function towerReply(askId, text, resend) {
+    tower.replyInFlight = true; // no rebuild between the confirm and the answer: the box stays live
+    let changed = false;
     try {
-      if (!confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
-      const client = tower.sends.begin(askId, text);
+      const confirmed = resend && seenWhenSent.has(askId) && seenWhenSent.get(askId) === askSeen(tower.data, askId);
+      if (!confirmed && !confirm('Send this answer to tower for ask "' + askId + '"?\n\n' + text)) return;
+      const client = tower.sends.begin(askId, text), seen = askSeen(tower.data, askId);
+      seenWhenSent.set(askId, seen);
       paintTyped();
+      later(paintTyped);
       try {
-        const r = await api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client });
+        const r = await window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply', { ask: askId, text, client_id: client }, false, ms), {
+          back: connectionBack, look: resend,
+          onLost: () => { tower.sends.again(askId, client); paintTyped(); },
+          onAgain: async () => { // the server does not check the question of a typed answer: look first
+            const now = await api('GET', '/api/rc/tower', undefined, false, 8000);
+            if (now && now.overview && askSeen(now.overview, askId) === seen) return;
+            changed = true;
+            throw Object.assign(new Error('the ask changed meanwhile, so it was not sent again'), { local: true, unsure: true });
+          },
+        });
         tower.sends.accepted(askId, client, r); // the draft stays until tower has it
       } catch (e) {
         const sure = !e.unsure;
         tower.sends.refused(askId, client, sure, e.message || String(e));
-        toast(sure ? 'Reply refused' : 'No answer', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
+        toast(sure ? 'Reply refused' : 'Not confirmed', sure ? e.message || String(e) : 'Your answer may have been sent. Look under the reply box.');
       }
       paintTyped();
     } finally {
       tower.replyInFlight = false;
+      if (changed) loadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
       towerFlush();
     }
   }
@@ -686,10 +776,11 @@
     choiceStore.sync(r.choice_sends);
     paintChoices();
   }
-  function paintChoices() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
+  function paintChoiceBoxes() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
+  function paintChoices() { paintChoiceBoxes(); if (thumb) thumb.refresh(); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
-    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices);
+    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true));
     if (!box) return box;
     const old = el('div', 'tchoice-age');
     const paint = box.paint;
@@ -706,9 +797,33 @@
   }
   // postHeld: a POST that asks once more when the ask is on HOLD (choices.js).
   const postHeld = (path, body, question) => window.DeckChoices.held(api, (q) => window.confirm(q), path, body, question);
+  // One tapped answer, from the list, the Inbox or a card: Face ID first when it is heavy, then the
+  // request, again by itself while there is no connection. question: what HOLD asks; a card has none.
+  async function postAnswer(body, choice, question) {
+    const repeat = { back: connectionBack, onAgain: () => {}, onLost: () => { choiceStore.again(body.ask, body.choice_rev, body.text); paintChoices(); } };
+    const send = Object.assign({}, body, choiceStore.extra(body.ask));
+    if (choice.heavy) {
+      choiceStore.face(body.ask, true, Date.now());
+      try {
+        send.assertion = await passkeyAssert(() => window.DeckChoices.persist((ms) => api('POST', '/api/rc/tower/reply/challenge', send, false, ms), repeat));
+      } catch (e) { e.unsure = false; throw e; } // nothing was sent yet
+      finally { choiceStore.face(body.ask, false, Date.now()); }
+      later(paintChoices);
+    }
+    const post = async (path, b) => {
+      try { return await window.DeckChoices.persist((ms) => api('POST', path, b, false, ms), repeat); } catch (e) {
+        // a repeat that finds this very answer: the first one did arrive
+        if (!choiceStore.isMine(body.ask, body.choice_rev, body.text, e)) throw e;
+        choiceStore.refused(body.ask, body.choice_rev, body.text, e); // the record as the server has it
+        return {};
+      }
+    };
+    return question ? window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question) : post('/api/rc/tower/reply', send);
+  }
   async function sendChoice(askId, rev, choice) {
+    later(paintChoices); // a word when it takes long
     try {
-      await postHeld('/api/rc/tower/reply', { ask: askId, text: choice.reply, choice_rev: rev }, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
+      await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
       choiceStore.accepted(askId, rev, choice.reply);
       paintChoices();
     } catch (e) {
@@ -716,7 +831,7 @@
       choiceStore.refused(askId, rev, choice.reply, e);
       paintChoices();
       const code = e.data && e.data.code;
-      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : 'Reply refused', e.message || String(e));
+      toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : e.status ? 'Reply refused' : 'Not sent', e.message || String(e));
       if (code === 'ask_closed' || code === 'ask_changed') {
         if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
       }
@@ -733,7 +848,7 @@
     const rb = el('button', '', 'Reply');
     // a tap on Reply must not blur the box first (the blur would let a pending refresh rebuild it)
     rb.addEventListener('mousedown', (e) => e.preventDefault());
-    rb.addEventListener('click', () => towerReply(askId, ta, rb));
+    rb.addEventListener('click', () => { const text = (ta.value || '').trim(); if (text) towerReply(askId, text); else ta.focus(); });
     rr.append(ta, rb);
     const wrap = el('div', 'treplywrap');
     const line = el('div', 'tchoice-status');
@@ -744,15 +859,18 @@
       tower.drafts.set(askId, ta.value);
       wrap.paint();
     });
+    // one tap: this very text was confirmed before it got lost on the way
+    const again = towerBtn('Send again', 'tprimary', () => { const v = tower.sends.view(askId); if (v && v.resend) towerReply(askId, v.resend, true); });
     wrap.paint = () => {
       const v = tower.sends.view(askId), text = (ta.value || '').trim();
       line.hidden = !v;
-      line.textContent = v ? v.text : '';
+      line.textContent = v ? v.text + (v.since && Date.now() - v.since >= DeckTaps.SLOW_MS ? ' ' + waitWord('send', true) : '') : '';
       line.className = 'tchoice-status' + (v ? ' ' + v.kind : '');
+      again.hidden = !(v && v.resend);
       back.hidden = !(v && v.restore && !text);
       rb.disabled = tower.sends.busy(askId, text);
     };
-    wrap.append(rr, line, back);
+    wrap.append(rr, line, again, back);
     wrap.paint();
     return wrap;
   }
@@ -885,7 +1003,7 @@
     back.append(sh);
     const close = () => { back.remove(); if (sh._abort) sh._abort.abort(); };
     back.addEventListener('click', (e) => { if (e.target === back) close(); });
-    const title = el('div', 'rbtitle', 'Run this line on blackbird?');
+    const title = el('div', 'rbtitle', 'Run this line?');
     sh.append(title);
     const line = el('pre', 'rbline');
     line.setAttribute('data-rb', 'line');
@@ -924,6 +1042,9 @@
       v = (top.items || []).find((x) => x.index === rb.index) || null;
     } catch (e) { facts.textContent = 'check failed: ' + (e.message || e); return; }
     if (!v) { facts.textContent = 'This line is no longer in the open ask: refresh.'; return; }
+    // the server runs it on its own machine: only the server can say which one that is
+    const host = typeof top.host === 'string' && top.host ? top.host : 'the machine of this server (it did not say which)';
+    title.textContent = 'Run this line on ' + host + '?';
     const m = R.sheet(v, top);
     facts.innerHTML = '';
     m.facts.forEach(([k, val]) => {
@@ -948,7 +1069,7 @@
     const capNeed = v.class === 'prog' ? 'run:prog' : 'run:mut';
     if (m.passkey && !(v.class === 'prog' ? tower.runProg : tower.runMut)) { note.textContent = 'This phone lacks the ' + capNeed + ' capability: copy the line.'; return; }
     if (!m.passkey && !tower.runRo) { note.textContent = 'This phone lacks the run:ro capability: copy the line.'; return; }
-    note.textContent = 'Runs as you on blackbird with your credentials.' + (m.passkey ? ' Face ID confirms this one line, once.' : ' One tap, one run.');
+    note.textContent = 'Runs as you on ' + host + ' with your credentials.' + (m.passkey ? ' Face ID confirms this one line, once.' : ' One tap, one run.');
     run.hidden = false;
     run.disabled = false;
     if (m.passkey) run.textContent = 'Run with Face ID';
@@ -989,13 +1110,19 @@
     run.addEventListener('click', async () => {
       if (unsure) { recheck(); return; }
       run.disabled = true;
-      run.textContent = '…';
+      run.textContent = m.passkey ? 'Waiting for Face ID…' : 'Starting…';
+      let slow = null;
       const body = { ask: askId, item: rb.index, sha256: sha };
       let res;
       try {
-        if (m.passkey) body.assertion = await passkeyAssert(askId, rb.index, sha);
+        if (m.passkey) body.assertion = await passkeyAssert(() => api('POST', '/api/rc/tower/run/challenge', { ask: askId, item: rb.index, sha256: sha }));
+        if (m.passkey) run.textContent = 'Starting…';
+        slow = later(() => { status.textContent = waitWord('send'); }); // not while Face ID is open
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
+        clearTimeout(slow);
       } catch (e) {
+        clearTimeout(slow);
+        status.textContent = '';
         if (e.unsure) { unsure = e.message || String(e); await recheck(); return; }
         const resigned = e.status === 409 && /re-signed/.test(e.message || '');
         note.textContent = e.cancelled ? 'Not started: on HOLD.' : resigned ? 'Re-signed since this sheet opened: close it and try again.' : 'Refused: ' + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
@@ -1167,7 +1294,7 @@
     go.hidden = false;
     go.addEventListener('click', async () => {
       go.disabled = true;
-      go.textContent = '…';
+      go.textContent = resume ? 'Signing…' : 'Opening the sign-in…';
       try {
         if (!resume) {
           const n = R.nonce();
@@ -1196,13 +1323,19 @@
     });
   }
 
-  // One passkey assertion for one line: the server binds the challenge to (ask, item, sha,
-  // signature, this device token, its credential); Face ID happens in credentials.get.
-  async function passkeyAssert(askId, item, sha) {
-    if (!(window.PublicKeyCredential && navigator.credentials)) throw new Error('no passkeys here (needs the https tailnet URL)');
-    const ch = await api('POST', '/api/rc/tower/run/challenge', { ask: askId, item, sha256: sha });
-    const cred = await navigator.credentials.get({ publicKey: DeckRunBang.requestOptions(ch.options) });
-    if (!cred) throw new Error('Face ID cancelled');
+  // One passkey assertion for one line or one heavy answer. challenge() asks the server for it, which
+  // binds it to exactly that (line: ask, item, sha, signature; answer: ask, revision, text, card) and to
+  // this device token; Face ID happens in credentials.get. A failure in here happened before anything
+  // was sent (.local).
+  async function passkeyAssert(challenge) {
+    const local = (text) => Object.assign(new Error(text), { local: true });
+    if (!(window.PublicKeyCredential && navigator.credentials)) throw local('no passkeys here (needs the https tailnet URL)');
+    const ch = await challenge();
+    let cred;
+    try { cred = await navigator.credentials.get({ publicKey: DeckRunBang.requestOptions(ch.options) }); } catch (e) {
+      throw local(e && e.name === 'NotAllowedError' ? 'Face ID was cancelled, or this phone does not have the passkey any more' : 'Face ID failed: ' + ((e && e.message) || e));
+    }
+    if (!cred) throw local('Face ID was cancelled');
     return DeckRunBang.credentialJSON(cred);
   }
 
@@ -1254,18 +1387,85 @@
   // force: the operator's own tap (fold / expand): never deferred. Background refreshes (loadTower)
   // are, while the draft guard holds; whatever does render restores focus and caret of a reply box.
   function renderTower(force) {
-    const tapping = tower.ptrDown && Date.now() - tower.ptrAt < 5000;
-    if (!force && (tower.replyInFlight || tapping || window.DeckDrafts.shouldDefer(document.activeElement))) { tower.renderPending = true; return; }
+    if (!force && (tower.replyInFlight || fingerDown() || window.DeckDrafts.shouldDefer(document.activeElement))) { tower.renderPending = true; return; }
     tower.renderPending = false;
     const snap = window.DeckDrafts.capture(document.activeElement);
-    if (!tower.model) renderTowerLegacy();
-    else { renderTowerModel(tower.model); renderTowerBadge(); }
+    DeckTaps.keepPlace($('#screenTower'), () => $$('#towerList [data-key]'), () => {
+      if (!tower.model) renderTowerLegacy();
+      else { renderTowerModel(tower.model); renderTowerBadge(); }
+    });
+    paintTaps();
     window.DeckDrafts.restore($('#towerList'), snap);
+    paintTowerView();
   }
 
+  // One ask at a time (thumbcard.js), or the list. A phone that may not answer has only the list.
+  const thumb = window.DeckThumb && choiceStore && $('#towerThumb') ? window.DeckThumb.mount({
+    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send', true),
+    openPage: (p, from) => openDoc(p.path, 0, '', p.sha256, from),
+    copy: (text, btn) => towerCopy(text, btn),
+    changed: paintChoiceBoxes,
+    toList: (id) => {
+      tower.view = 'list'; // for now: the next visit opens as it was set
+      tower.localFold.set('section:waiting', false);
+      tower.localFold.set('ask:' + id, false);
+      renderTower(true);
+      const card = $$('#towerList .tcard').find((c) => { const t = $('.tid', c); return t && t.textContent === id; });
+      if (card) card.scrollIntoView({ block: 'start' });
+    },
+  }) : null;
+  function paintTowerView() {
+    const can = !!(thumb && tower.model && tower.act && choiceStore.supported);
+    const asks = can ? ((tower.model.sections || []).find((s) => s.id === 'waiting') || { items: [] }).items.filter((it) => it.kind === 'ask') : [];
+    // once marks were seen it stays: answering the last marked ask must not swap the screen
+    if (window.DeckThumb && window.DeckThumb.defaultView(asks) === 'one') tower.viewDefault = 'one';
+    const view = tower.view || tower.viewDefault, one = can && view === 'one';
+    const bar = $('#towerView');
+    bar.hidden = !can;
+    $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === view));
+    $('#screenTower').classList.toggle('thumbing', one);
+    $('#towerList').hidden = one;
+    $('#towerThumb').hidden = !one;
+    if (one) thumb.update(asks);
+  }
+  $('#towerView').addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.seg-opt');
+    if (!b) return;
+    tower.view = b.dataset.v === 'list' ? 'list' : 'one';
+    try { localStorage.setItem('dr-tower-view', tower.view); } catch (_) { /* this visit only */ }
+    paintTowerView();
+  });
+
   const TOWER_URL = /https?:\/\/[^\s)\]>"']+/g;
-  // Plain text with http(s) URLs turned into links; everything else stays a text node.
-  function towerRich(parent, text, style) {
+  // The text of an ask: **bold** and `code` drawn (markdown.js marks), http(s) URLs and documents as
+  // links; everything else stays a text node. Command rows and Copy have the raw text.
+  function towerRich(parent, text) {
+    let into = null; // one <b> for a bold run with code in it
+    window.DeckMarkdown.marks(text).forEach((r) => {
+      if (r.b && !into) parent.append(into = el('b', ''));
+      if (!r.b) into = null;
+      const box = into || parent;
+      if (r.c) box.append(towerLinks(el('code', ''), r.t));
+      else towerLinks(box, r.t);
+    });
+    return parent;
+  }
+  // A whole detail with its line breaks, for the list before the model is there. Indented, fenced and
+  // `! ` lines are commands: to the letter.
+  function towerDetail(parent, text) {
+    const pieces = [];
+    let fence = false;
+    String(text || '').split('\n').forEach((raw) => {
+      if (/^\s*```/.test(raw)) { fence = !fence; return; }
+      pieces.push({ k: fence || /^(?: {4}|\t)(?!\s*[-*] )|^! /.test(raw) ? 'line' : 'p', t: raw });
+    });
+    window.DeckMarkdown.boldPerPiece(pieces).forEach((b, i) => {
+      if (i) parent.append(document.createTextNode('\n'));
+      if (b.k === 'line') towerLinks(parent, b.t); else towerRich(parent, b.t);
+    });
+    return parent;
+  }
+  function towerLinks(parent, text) {
     let pos = 0;
     String(text || '').replace(TOWER_URL, (u, i) => {
       let end = u.length;
@@ -1300,12 +1500,14 @@
   // split_detail blocks -> DOM: p / item / bullet lines, gaps, and one Copy row per `! ` command.
   function towerBlocks(blocks, askId, runnerAsk) {
     const box = el('div', 'tblocks');
-    (blocks || []).forEach((b) => {
+    const lead = (t) => (TOWER_LEAD.exec(t + ' ') || [''])[0].length;
+    window.DeckMarkdown.boldPerPiece(blocks || [], lead).forEach((b) => {
       if (b.k === 'gap') { box.append(el('div', 'tgap')); return; }
       // a runner ask (feed seq.source): no per-line Run, the steps go through Runner mode
       if (b.k === 'cmd') { box.append(towerCmdRow(b.t, runnerAsk && b.rb ? Object.assign({}, b.rb, { runner: true }) : b.rb, askId)); return; }
       const line = el('div', 'tpara tk-' + b.k);
       let t = b.t;
+      if (b.k === 'line') { box.append(towerLinks(line, t)); return; }
       if (b.k === 'bullet') line.append(towerStyle(el('span', 'tmark', '• '), 'accent'));
       else if (b.k === 'item') {
         const m = TOWER_LEAD.exec(t + ' ');
@@ -1317,22 +1519,89 @@
     return box;
   }
 
-  async function towerAct(body, btn, okTitle, onOk) {
-    if (tower.busy) return;
-    tower.busy = true;
-    const label = btn && btn.textContent;
-    if (btn) { btn.disabled = true; btn.textContent = '…'; }
-    try {
-      const r = await api('POST', '/api/rc/tower/act', body);
+  // An action on the list. Several taps are kept in line, none is dropped: the button says so. Its state
+  // is kept by key (taps.js), because the list is drawn again while a request runs.
+  function towerAct(body, btn, okTitle, onOk) {
+    return tower.work.run(btn.dataset.work, async () => {
+      let r;
+      try { r = await api('POST', '/api/rc/tower/act', body); } catch (e) {
+        const text = (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : '');
+        toast(e.unsure ? 'Not confirmed' : 'Refused', text);
+        if (e.unsure) loadTower();
+        throw new Error((e.unsure ? 'Not confirmed: ' : 'Refused: ') + text);
+      }
       if (onOk) onOk(r);
       toast(okTitle || 'Done', (r && r.msg) || '');
       tower.localFold.clear();
-      await loadTower();
-    } catch (e) {
-      toast(e.unsure ? 'Not confirmed' : 'Refused', (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : ''));
-      if (e.unsure) await loadTower();
-      if (btn) { btn.disabled = false; btn.textContent = label; }
-    } finally { tower.busy = false; }
+      loadTower(); // not waited for: the next one in line may go
+      return okTitle || 'Done';
+    });
+  }
+  function towerActBtn(label, cls, key, fn) {
+    const b = towerBtn(label, cls, fn);
+    b.dataset.work = key;
+    b.dataset.label = label;
+    paintWork(b);
+    return b;
+  }
+  // One line under what was tapped: what it waits for, or why it did not work.
+  function tapNote(parent, node, text, kind, again) {
+    let n = node.tapNote;
+    if (!text) { if (n) n.hidden = true; return; }
+    if (!n) { n = node.tapNote = el('div', 'tap-note'); n.setAttribute('role', 'status'); parent.append(n); }
+    n.hidden = false;
+    n.className = 'tap-note' + (kind ? ' ' + kind : '');
+    if (n.said === text) return;
+    n.said = n.textContent = text;
+    if (again) n.append(' ', towerBtn('Try again', '', again));
+  }
+  function paintWork(b) {
+    const w = tower.work.get(b.dataset.work), label = b.dataset.label;
+    b.disabled = tower.work.busy(b.dataset.work);
+    b.classList.toggle('working', !!w && (w.state === 'send' || w.state === 'line'));
+    b.textContent = !w || w.state === 'failed' ? label : w.state === 'line' ? label + ': in line' : w.state === 'send' ? label + '…' : '✓ ' + label;
+    const row = b.parentNode;
+    if (!row || !row.append) return;
+    const slow = w && Date.now() - w.at >= DeckTaps.SLOW_MS;
+    tapNote(row, b, !w ? '' : w.state === 'failed' ? w.text : slow && w.state !== 'done' ? label + ': ' + waitWord(w.state) : '', w && w.state === 'failed' ? 'err' : '');
+  }
+  function foldNote(key) {
+    const f = tower.folds.get(key), why = tower.folds.note(key);
+    if (why) return [why, 'err'];
+    if (!f || f.state === 'sent') return ['', ''];
+    if (f.state === 'again') return ['No connection, trying again. Tower does not know this yet.', ''];
+    return [Date.now() - f.at >= DeckTaps.SLOW_MS ? waitWord('send', true) : '', ''];
+  }
+  function paintFold(node) {
+    const key = node.dataset.key, [text, kind] = foldNote(key);
+    tapNote(node, node, text, kind, kind === 'err' ? () => tower.folds.retry(key) : null);
+  }
+  let tapsTimer = null;
+  function paintTaps() {
+    $$('#towerList [data-work]').forEach(paintWork);
+    $$('#towerList [data-key]').forEach(paintFold);
+    clearTimeout(tapsTimer);
+    tapsTimer = tower.work.running() || tower.folds.running() ? setTimeout(paintTaps, 500) : null;
+  }
+
+  // Folding has no consequence: it is drawn at once and told to tower behind it. A phone that may not
+  // act folds for itself only.
+  function towerFold(key, want) {
+    tower.localFold.delete(key);
+    if (texts.get(key) !== 'loading') texts.delete(key);
+    if (tower.act) tower.folds.set(key, want);
+    else { tower.localFold.set(key, want); redrawFold(key); }
+  }
+  function redrawFold(key) {
+    const old = $$('#towerList [data-key]').find((n) => n.dataset.key === key);
+    const it = foldItem(key);
+    if (!old || !old.replaceWith || !it || it.kind === 'suggest' || key.startsWith('section:')) { renderTower(true); return; }
+    const card = towerItemCard(it), snap = window.DeckDrafts.capture(document.activeElement);
+    old.replaceWith(card);
+    window.DeckDrafts.restore(card, snap); // the text can come while he types in this very card
+    // folded from the button at its end: what is left of it stays in sight
+    if (towerFoldedNow(it) && card.getBoundingClientRect().top < $('#screenTower').getBoundingClientRect().top) card.scrollIntoView({ block: 'center' });
+    paintTaps();
   }
 
   function towerBtn(label, cls, fn) {
@@ -1341,23 +1610,24 @@
     return b;
   }
 
-  function towerFoldedNow(it) { return tower.localFold.has(it.key) ? tower.localFold.get(it.key) : !!it.folded; }
+  const foldedNow = (key, says) => tower.folds.folded(key, tower.localFold.has(key) ? tower.localFold.get(key) : says);
+  function towerFoldedNow(it) { return foldedNow(it.key, it.folded); }
 
   function towerItemActions(it, card) {
     const row = el('div', 'tactions');
     if (it.kind === 'suggest') {
       if (tower.act) {
-        row.append(towerBtn('Queue with tower', 'tprimary', (b) => {
+        row.append(towerActBtn('Queue with tower', 'tprimary', 'pick:' + it.id, (b) => {
           if (!confirm('Queue "' + (it.title || it.id) + '" with tower?')) return;
           towerAct({ op: 'pick', id: it.id }, b, 'Queued with tower');
         }));
-        row.append(towerBtn('Dismiss', '', (b) => {
+        row.append(towerActBtn('Dismiss', '', 'dismiss:' + it.id, (b) => {
           if (!confirm('Dismiss suggestion ' + it.id + '?')) return;
           towerAct({ op: 'dismiss', id: it.id }, b, 'Dismissed');
         }));
         // same fold record as an ask's Fold, keyed by the suggestion id
-        if (it.folded) row.append(towerBtn('Unfold', '', (b) => towerAct({ op: 'unfold', id: it.id }, b, 'Unfolded ' + it.id)));
-        else row.append(towerBtn('Fold', '', (b) => towerAct({ op: 'fold', id: it.id }, b, 'Folded ' + it.id)));
+        const folded = towerFoldedNow(it);
+        row.append(towerBtn(folded ? 'Unfold' : 'Fold', '', () => towerFold(it.key, !folded)));
       }
       row.append(towerBtn('Copy prompt', '', (b) => towerCopy(it.prompt || it.id, b)));
     } else {
@@ -1370,13 +1640,13 @@
       if (it.copy_text) row.append(towerBtn('Copy text', '', (b) => towerCopy(it.copy_text, b)));
       if (tower.act && it.confirm_ok) {
         const verb = it.kind === 'request' ? 'Confirm done' : 'Close';
-        row.append(towerBtn(verb, 'tprimary', (b) => {
+        row.append(towerActBtn(verb, 'tprimary', 'close:' + it.key, (b) => {
           if (!confirm(verb + ' ' + it.kind + ' ' + it.id + '?')) return;
           towerAct({ op: 'close', kind: it.kind, id: it.id }, b, 'Closed ' + it.id);
         }));
       }
       if (tower.act && it.fold_ok) {
-        row.append(towerBtn('Fold', '', (b) => towerAct({ op: 'fold', id: it.id }, b, 'Folded ' + it.id)));
+        row.append(towerBtn('Fold', '', () => towerFold(it.key, true)));
       }
     }
     return row;
@@ -1398,26 +1668,24 @@
     const urgent = it.status === 'urgent';
     const card = towerCard(urgent ? 'urgent' : (it.status === 'done' ? 'done' : ''), '');
     card.innerHTML = '';
+    card.dataset.key = it.key;
     const head = el('div', 'thead');
     head.append(towerGlyph(it));
     if (folded) {
       head.classList.add('tfoldhead');
       const at = String((it.folded && it.folded.since) || '').slice(11, 16);
       const since = at ? ' (folded ' + at + 'Z)' : '';
-      const label = it.summary || it.text || it.head;
+      const label = DeckMarkdown.unmarked(it.summary || it.text || it.head);
       if (it.hold) {
         head.classList.add('tholdhead');
-        head.append(towerStyle(el('span', 'thold', '▸ ' + (it.reason || 'HOLD') + ' · ' + it.id + ' — ' + it.hold + ' · ' + label + since), 'st_hold'));
+        head.append(towerStyle(el('span', 'thold', '▸ ' + (it.reason || 'HOLD') + ' · ' + it.id + ' — ' + DeckMarkdown.unmarked(it.hold) + ' · ' + label + since), 'st_hold'));
       } else {
         head.append(towerStyle(el('span', 'tid', '▸ '), 'dim'));
         if (it.folded && it.folded.why === 'new') head.append(towerStyle(el('span', 'treason', 'NEW · '), 'st_urgent'));
         if (it.reason) head.append(towerReason(it.reason));
         head.append(towerStyle(el('span', 'tid', it.id), 'dim'), el('span', 'tmeta', ' — ' + label + since));
       }
-      head.addEventListener('click', () => {
-        if (tower.act && it.folded) towerAct({ op: 'unfold', id: it.id }, null, 'Unfolded ' + it.id);
-        else { tower.localFold.set(it.key, false); renderTower(true); }
-      });
+      head.addEventListener('click', () => towerFold(it.key, false));
       card.append(head);
       return card;
     }
@@ -1428,9 +1696,11 @@
       if (it.tag) head.append(towerStyle(el('b', '', it.tag), it.hold ? 'st_hold' : 'st_urgent'));
       head.append(el('span', 'tid', it.id), el('span', 'tmeta', ' ' + (it.meta || '')));
       card.append(head);
-      if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + it.hold), 'st_hold'));
+      if (it.hold) card.append(towerStyle(el('div', 'thold tholdline', (it.reason || 'HOLD') + ': ' + DeckMarkdown.unmarked(it.hold)), 'st_hold'));
       if ((it.waits || []).length) card.append(towerStyle(el('div', 'twaits', towerWaits(it.waits)), 'warn'));
       card.append(towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
+      const noText = textNote(it.key); // the list had only the head
+      if (noText) card.append(noText);
       const choices = towerChoiceBox(it.id, it);
       if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));
@@ -1438,6 +1708,7 @@
       head.append(towerStyle(el('b', '', it.lead + ' '), it.style), el('span', 'tid', '[' + it.id + ']'));
       card.append(head);
       const expanded = tower.open.has(it.key);
+      head.dataset.tap = '';
       if (expanded) {
         card.append(towerBlocks(it.blocks));
         if ((it.tail_blocks || []).length) { const t = towerBlocks(it.tail_blocks); t.classList.add('ttail'); card.append(t); }
@@ -1478,21 +1749,19 @@
       if (sec.id === 'backlog' && towerBacklogData(m)) return; // drawn below, with its actions
       if (sec.id === 'gatodo') return; // the TUI's full-view section never belongs on the phone; GA TODO is drawn below
       const key = 'section:' + sec.id;
-      const folded = tower.localFold.has(key) ? tower.localFold.get(key) : !!sec.folded;
+      const folded = foldedNow(key, sec.folded);
       const hdr = el('div', 'tsechead');
       hdr.append(el('span', 'tnum', n < 9 ? (n + 1) + '· ' : ''), el('span', 'tarrow', folded ? '▸ ' : '▾ '), towerStyle(el('span', 'tsectitle', sec.title), 'sec'), el('span', 'tcount', ' (' + sec.count + ')'));
       if (folded && sec.urgent) hdr.append(towerStyle(el('span', 'tcount', '  !' + sec.urgent + ' urgent'), 'urgent'));
-      hdr.addEventListener('click', () => {
-        if (tower.act) towerAct({ op: folded ? 'unfold' : 'fold', id: key }, null, folded ? 'Section opened' : 'Section folded');
-        else { tower.localFold.set(key, !folded); renderTower(true); }
-      });
+      hdr.dataset.key = key;
+      hdr.addEventListener('click', () => towerFold(key, !folded));
       list.append(hdr);
       if (folded) return;
       // folded suggestions (suggested[].folded) hide behind an "N folded" toggle
-      const sugFolded = sec.items.filter((it) => it.kind === 'suggest' && it.folded);
-      const shown = sec.items.filter((it) => !(it.kind === 'suggest' && it.folded));
+      const sugFolded = sec.items.filter((it) => it.kind === 'suggest' && towerFoldedNow(it));
+      const shown = sec.items.filter((it) => !(it.kind === 'suggest' && towerFoldedNow(it)));
       const nSugFolded = sugFolded.length || (sec.id === 'suggested' && m.counts && Number(m.counts.suggested_folded)) || 0;
-      if (!shown.length && !nSugFolded) { list.append(el('div', 'thint', '(nothing)')); return; }
+      if (!shown.length && !nSugFolded) { list.append(textNote(key) || el('div', 'thint', '(nothing)')); return; }
       let grp = null;
       shown.forEach((it) => {
         if (it.group && it.group !== grp) { grp = it.group; list.append(towerStyle(el('div', 'tgroup', '── ' + grp + ' ──'), 'dim')); }
@@ -1531,6 +1800,7 @@
     const sec = towerBacklogData(m);
     if (!sec) return; // older tower: no backlog key, no section
     const hdr = el('div', 'tsechead tbacklog');
+    hdr.dataset.key = 'section:backlog';
     hdr.append(el('span', 'tnum', ''), el('span', 'tarrow', tower.backlogOpen ? '▾ ' : '▸ '), towerStyle(el('span', 'tsectitle', sec.title), 'sec'), el('span', 'tcount', ' (' + sec.count + ')'));
     hdr.addEventListener('click', () => { tower.backlogOpen = !tower.backlogOpen; renderTower(true); });
     list.append(hdr);
@@ -1562,7 +1832,7 @@
       inp.type = 'date'; inp.className = 'tdate'; inp.value = tower.backlogDeferDate || B.tomorrow(); inp.min = B.tomorrow(Date.now() - 86400000);
       inp.addEventListener('input', () => { tower.backlogDeferDate = inp.value; });
       pr.append(inp,
-        towerBtn('Defer', 'tprimary', (b) => {
+        towerActBtn('Defer', 'tprimary', 'defer:' + row.id, (b) => {
           if (!confirm('Defer ' + row.id + ' until ' + inp.value + ' (08:00 UTC)?')) return;
           post('defer', b, inp.value);
         }),
@@ -1572,9 +1842,9 @@
     }
     const acts = el('div', 'tactions');
     acts.append(
-      towerBtn('Start', 'tprimary', (b) => { if (confirm('Start ' + row.id + ' now?')) post('start', b); }),
+      towerActBtn('Start', 'tprimary', 'start:' + row.id, (b) => { if (confirm('Start ' + row.id + ' now?')) post('start', b); }),
       towerBtn('Defer…', '', () => { tower.backlogDefer = row.id; tower.backlogDeferDate = ''; renderTower(true); }),
-      towerBtn('Drop', '', (b) => { if (confirm('Drop ' + row.id + ' from the backlog?')) post('drop', b); }));
+      towerActBtn('Drop', '', 'drop:' + row.id, (b) => { if (confirm('Drop ' + row.id + ' from the backlog?')) post('drop', b); }));
     card.append(acts);
     return card;
   }
@@ -1585,6 +1855,7 @@
     const sec = G ? G.section(m) : null;
     if (!sec) return; // older tower: no ga_todo block, no section
     const hdr = el('div', 'tsechead tgatodo');
+    hdr.dataset.key = 'section:gatodo';
     hdr.append(el('span', 'tnum', ''), el('span', 'tarrow', tower.gatodoOpen ? '▾ ' : '▸ '), towerStyle(el('span', 'tsectitle', 'GA TODO'), 'sec'),
       el('span', 'tcount', ' (' + sec.rows.length + (sec.more ? ' + ' + sec.more + ' more' : '') + ')'));
     if (sec.unsupported) hdr.append(el('span', 'tcount stale', '  UNSUPPORTED'));
@@ -1645,6 +1916,7 @@
     const card = el('div', 'tcard tgarow' + (v.queued ? ' done' : ''));
     const head = el('div', 'thead');
     head.append(el('span', 'tmeta tgaband' + (v.pending ? ' tgapend' : ''), '[' + v.band + (v.pending ? ' pending' : '') + '] '), el('span', 'tid', v.key));
+    head.dataset.tap = '';
     head.addEventListener('click', () => { if (open) tower.gatodoExpanded.delete(row.key); else tower.gatodoExpanded.add(row.key); renderTower(true); });
     card.append(head, el('div', 'tbody ttitle', v.title));
     if (v.summary) card.append(el('div', 'thint tgasummary', v.summary));
@@ -1668,22 +1940,22 @@
     const go = (body, btn, title, onOk) => towerAct(body, btn, title, onOk);
     if (v.startable && !v.queued) {
       const acts = el('div', 'tactions');
-      Object.keys(G.MODES).forEach((mode) => acts.append(towerBtn(G.MODES[mode], mode === 'implement' ? 'tprimary' : '', (btn) => {
+      Object.keys(G.MODES).forEach((mode) => acts.append(towerActBtn(G.MODES[mode], mode === 'implement' ? 'tprimary' : '', 'ga:' + row.key + ':' + mode, (btn) => {
         if (!confirm(G.MODES[mode] + ' ' + row.key + '?\n' + v.title)) return;
         go(G.startBody(row, mode, b), btn, 'Queued with tower', () => tower.gatodoQueued.set(row.key, Date.now()));
       })));
       card.append(acts);
     }
     const pr = el('div', 'tactions tgaprio');
-    G.BANDS.forEach((p) => pr.append(towerBtn(p, v.band === p ? 'tprimary' : '', (btn) => {
+    G.BANDS.forEach((p) => pr.append(towerActBtn(p, v.band === p ? 'tprimary' : '', 'ga:' + row.key + ':' + p, (btn) => {
       if (!confirm('Set ' + row.key + ' to ' + p + ' (end of band)?')) return;
       go(G.prioBody(row, p, b), btn, 'Priority queued with tower');
     })));
     if (v.band !== '—') {
-      pr.append(towerBtn('Clear', '', (btn) => { if (confirm('Clear the priority of ' + row.key + '?')) go(G.prioBody(row, null, b), btn, 'Priority queued with tower'); }));
+      pr.append(towerActBtn('Clear', '', 'ga:' + row.key + ':clear', (btn) => { if (confirm('Clear the priority of ' + row.key + '?')) go(G.prioBody(row, null, b), btn, 'Priority queued with tower'); }));
       [['↑', -1], ['↓', 1]].forEach(([label, dir]) => {
         const body = G.moveBody(row, dir, sec.rows, b);
-        if (body) pr.append(towerBtn(label, '', (btn) => { if (confirm('Move ' + row.key + (dir < 0 ? ' up' : ' down') + ' in ' + v.band + '?')) go(body, btn, 'Priority queued with tower'); }));
+        if (body) pr.append(towerActBtn(label, '', 'ga:' + row.key + ':' + dir, (btn) => { if (confirm('Move ' + row.key + (dir < 0 ? ' up' : ' down') + ' in ' + v.band + '?')) go(body, btn, 'Priority queued with tower'); }));
       });
     }
     card.append(pr);
@@ -1712,8 +1984,8 @@
     const askCard = (w) => {
       const card = towerCard(w.urgent ? 'urgent' : '',
         '<span class="tid">' + esc(w.id) + '</span><span class="tmeta">' + (w.reason && w.reason !== 'urgent' ? esc(w.reason) + ' · ' : '') + (w.urgent ? 'URGENT · ' : '') + esc(w.goal || '-') + ' · open ' + esc(towerAgo(w.opened)) + (w.blocks && w.blocks.length ? ' · blocks ' + esc(w.blocks.join(', ')) : '') + '</span>');
-      if (w.hold) card.append(el('div', 'thold tholdline', 'HOLD: ' + w.hold + (w.hold_label ? ' (' + w.hold_label + ')' : '')));
-      const body = towerRich(el('div', 'tbody'), w.detail || w.text || '');
+      if (w.hold) card.append(el('div', 'thold tholdline', 'HOLD: ' + DeckMarkdown.unmarked(w.hold) + (w.hold_label ? ' (' + w.hold_label + ')' : '')));
+      const body = towerDetail(el('div', 'tbody'), w.detail || w.text || '');
       card.append(body);
       const bodyRow = el('div', 'tcmd');
       const cb = el('button', 'tcopy', 'Copy'); cb.addEventListener('click', () => towerCopy(w.detail || w.text || '', cb));
@@ -1738,7 +2010,7 @@
         const row = document.createElement('details');
         row.className = 'tfrow';
         const rs = document.createElement('summary');
-        rs.innerHTML = (w.reason && w.reason !== 'urgent' ? '<span class="treason' + (w.hold ? ' thold' : '') + '">' + esc(w.reason) + ' · </span>' : '') + '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(w.text || '', 90)) + '</span>';
+        rs.innerHTML = (w.reason && w.reason !== 'urgent' ? '<span class="treason' + (w.hold ? ' thold' : '') + '">' + esc(w.reason) + ' · </span>' : '') + '<span class="tid">' + esc(w.id) + '</span> <span class="tmeta">' + (w.urgent ? 'URGENT · ' : '') + esc(oneLine(DeckMarkdown.unmarked(w.text || ''), 90)) + '</span>';
         row.append(rs, askCard(w));
         det.append(row);
       });
@@ -1998,7 +2270,7 @@
     const ask = inboxAsk(n);
     const box = ask && towerChoiceBox(ask.id, ask);
     // the question as it stands, when the notification's text is not it
-    if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(el('div', 'tchoice-ask', ask.text));
+    if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
     return box;
   }
   async function refreshTowerData() {
@@ -2060,7 +2332,7 @@
       card.addEventListener('click', (e) => {
         if (e.target.closest('[data-sf-card]')) return; // the file's own Open (delegated)
         const btn = e.target.closest('[data-open]');
-        if (btn) { e.stopPropagation(); openSession(btn.dataset.open); return; }
+        if (btn) { e.stopPropagation(); during(btn, () => openSession(btn.dataset.open), { say: 'Opening…' }); return; }
         if (e.target.closest('[data-act]')) return; // code-block toolbar
         if (inbox.openIds.has(n.id)) inbox.openIds.delete(n.id); else inbox.openIds.add(n.id);
         card.classList.toggle('open');
@@ -2134,7 +2406,7 @@
       '<div class="pt-head"><span class="pt-ico">d</span> DECK-REMOTE · now</div>' +
       '<div class="pt-title">' + esc(title) + '</div>' +
       (body ? '<div class="pt-body">' + esc(body) + '</div>' : '');
-    if (onTap) t.addEventListener('click', () => { t.remove(); onTap(); });
+    if (onTap) { t.dataset.tap = ''; t.addEventListener('click', () => { t.remove(); onTap(); }); }
     document.body.appendChild(t);
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.remove(), 5000);
@@ -2274,7 +2546,7 @@
       ? 'Showing all · agent-deck view is ' + esc(v.label)
       : esc(v.label) + ' · from agent-deck' + (v.hidden ? ' · ' + v.hidden + ' hidden' : '');
     chip.innerHTML = '<span>' + txt + '</span><button type="button" class="view-chip-btn">' + (state.showAll ? 'Use filter' : 'Show all') + '</button>';
-    $('button', chip).addEventListener('click', () => { state.showAll = !state.showAll; loadSessions(false); });
+    $('button', chip).addEventListener('click', (e) => { state.showAll = !state.showAll; during(e.currentTarget, () => loadSessions(false), { say: 'Loading…' }); });
     deck.appendChild(chip);
   }
 
@@ -4292,7 +4564,7 @@
       connection.offline = false; connection.failures = 0; connection.attempt = 0;
       connection.lastContact = Date.now(); connection.error = ''; connection.nextRetry = 0;
       renderConnection();
-      if (recovering) resyncAll();
+      if (recovering) { connectionIsBack(); resyncAll(); }
     };
     es.onerror = () => failed('Event stream lost (network or host unavailable)');
     es.onmessage = (m) => {
@@ -4627,6 +4899,7 @@
   let prefsRead = 0; // a read that was under way when a switch was tapped is old news
   async function loadServerPrefs() {
     paintPrefs();
+    if (prefsRun) return; // its answer has them all
     const mine = ++prefsRead;
     try {
       const p = await api('GET', '/api/rc/push/prefs');
@@ -4634,18 +4907,50 @@
     } catch (_) { /* the last known settings stay on screen */ }
   }
   // change: only what was tapped. Quiet hours go with their times, which the server may not have yet.
-  async function changeServerPrefs(change, before) {
-    const mine = ++prefsRead;
-    try {
-      const p = await api('POST', '/api/rc/push/prefs', change);
-      if (mine === prefsRead) showServerPrefs(p);
-    } catch (e) {
-      toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
-      if (mine !== prefsRead) return;
-      Object.assign(prefs, before);
-      savePrefs(prefs);
-      loadServerPrefs();
+  // One request at a time; what is tapped meanwhile goes together in the next one. So the last tap
+  // decides, on the server too. before: what the switch showed, to put it back.
+  let prefsNext = null, prefsRun = null;
+  const prefsWas = {}; // what the server has, as far as we know, of what is on its way
+  function changeServerPrefs(change, before, from) {
+    prefsRead++;
+    Object.keys(before).forEach((k) => { if (!(k in prefsWas)) prefsWas[k] = before[k]; });
+    prefsNext = Object.assign(prefsNext || {}, change);
+    prefsRun = prefsRun || sendPrefs().then((bad) => {
+      prefsRun = null;
+      if (Object.keys(bad).length) loadServerPrefs();
+      return bad;
+    });
+    during(from, async () => {
+      const bad = await prefsRun, k = Object.keys(before).find((x) => bad[x]);
+      if (k) throw bad[k];
+    }, { after: from && from.closest('.set-row') }).catch(() => {}); // told in sendPrefs
+  }
+  async function sendPrefs() {
+    const bad = {}; // key -> why it was put back
+    while (prefsNext) {
+      const body = prefsNext, keys = Object.keys(body);
+      prefsNext = null;
+      const newer = (k) => !!prefsNext && k in prefsNext;
+      try {
+        const p = await api('POST', '/api/rc/push/prefs', body);
+        keys.forEach((k) => {
+          delete bad[k];
+          if (newer(k)) prefsWas[k] = typeof body[k] === 'number' ? clock(body[k]) : body[k]; else delete prefsWas[k];
+        });
+        if (!prefsNext) showServerPrefs(p);
+      } catch (e) {
+        const lost = keys.filter((k) => !newer(k)); // of the others the newer tap decides
+        if (lost.length) toast(e.unsure ? 'Setting not confirmed' : 'Setting not changed', e.message);
+        lost.forEach((k) => {
+          bad[k] = e;
+          if (k in prefsWas) prefs[k] = prefsWas[k];
+          delete prefsWas[k];
+        });
+        savePrefs(prefs);
+        paintPrefs();
+      }
     }
+    return bad;
   }
   const quietTimes = () => ({ quietStart: minutes(prefs.quietStart || '22:00'), quietEnd: minutes(prefs.quietEnd || '07:00') });
 
@@ -4696,7 +5001,7 @@
       savePrefs(prefs);
       if (key === 'quietOn') { const qr = $('#quietRow'); if (qr) qr.hidden = !prefs.quietOn; }
       if (key === 'debugLayout') layoutDebug(prefs.debugLayout);
-      if (SERVER_PREFS.includes(key)) changeServerPrefs(Object.assign({ [key]: prefs[key] }, key === 'quietOn' ? quietTimes() : {}), before);
+      if (SERVER_PREFS.includes(key)) changeServerPrefs(Object.assign({ [key]: prefs[key] }, key === 'quietOn' ? quietTimes() : {}), before, tg);
     });
   });
   // Quiet-hours time inputs.
@@ -4709,7 +5014,7 @@
       if (sel === '#quietStart') prefs.quietStart = el.value;
       else prefs.quietEnd = el.value;
       savePrefs(prefs);
-      changeServerPrefs(quietTimes(), before);
+      changeServerPrefs(quietTimes(), before, el);
     });
   });
   $('#btnEnablePush').addEventListener('click', enablePush);
@@ -4848,9 +5153,11 @@
       revoke.style.color = 'var(--red)';
       revoke.style.flex = '0 0 auto';
       revoke.style.cursor = 'pointer';
+      revoke.dataset.tap = '';
       revoke.addEventListener('click', async () => {
+        if (DeckTaps.underWay(revoke)) return; // it says "Revoking…"
         if (!confirm('Revoke "' + (d.name || d.id) + '"? That device must re-enroll.')) return;
-        try { await api('POST', '/api/rc/devices/revoke', { id: d.id }); toast('Revoked', d.name || d.id); loadDeviceList(); }
+        try { await during(revoke, () => api('POST', '/api/rc/devices/revoke', { id: d.id }), { say: 'Revoking…', text: revoke }); toast('Revoked', d.name || d.id); loadDeviceList(); }
         catch (e) { toast('Revoke failed', e.message); }
       });
       row.appendChild(revoke);
@@ -4860,6 +5167,7 @@
 
   const mintBtn = $('#mintDevice');
   if (mintBtn) mintBtn.addEventListener('click', async () => {
+    if (DeckTaps.underWay(mintBtn)) return; // it says "Adding…"
     const name = (prompt('Name for the new device (e.g. ruben-iphone):') || '').trim();
     if (!name) return;
     // Caps (tokens.go knownCaps): act = tower actions, doc = document viewer, run:ro = run signed
@@ -4869,7 +5177,7 @@
     if (capsIn === null) return;
     const caps = capsIn.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
     try {
-      const r = await api('POST', '/api/rc/devices/mint', { name, caps });
+      const r = await during(mintBtn, () => api('POST', '/api/rc/devices/mint', { name, caps }), { say: 'Adding…', text: $('.lbl', mintBtn) });
       const out = $('#mintResult');
       if (out) {
         out.hidden = false;

@@ -20,15 +20,20 @@ _LEAD = re.compile(r"^(?:\(\d{1,2}\)|\([a-z]\)|\d{1,2}[.)]|NEED \d+|Q\d{1,3})\s"
 
 
 def blocks(text):
-    """Keep real lines intact, recognizing commands before stripping indent or bullets."""
-    out = []
+    """Keep real lines intact, recognizing commands before stripping indent or bullets. "line": a line that
+    is shown to the letter (indented by four, or in a ``` fence), as the page draws **bold** and `code` in the rest."""
+    out, fence = [], False
     for raw in (text or "").split("\n"):
         s = raw.strip()
-        if not s:
+        if s.startswith("```"):
+            fence = not fence
+        elif not s:
             if out and out[-1]["k"] != "gap":
                 out.append({"k": "gap", "t": ""})
         elif raw.startswith("! "):
             out.append({"k": "cmd", "t": "! " + raw[2:].strip()})
+        elif fence or (raw.startswith(("    ", "\t")) and s[:2] not in ("- ", "* ")):
+            out.append({"k": "line", "t": s})
         elif s[:2] in ("- ", "* "):
             out.append({"k": "bullet", "t": s[2:].lstrip()})
         else:

@@ -72,7 +72,7 @@ test('Run refused with a 5xx of the server itself stays a refusal', async () => 
 
 test('a tower action without an answer is not called refused', async () => {
   const env = await boot((u) => { if (u.startsWith('/api/rc/tower/act')) return gone(); }, null, ['towerAct']);
-  await env.app.towerAct({ op: 'pick', id: 'x' }, null, 'Done');
+  await env.app.towerAct({ op: 'pick', id: 'x' }, { dataset: { work: 'pick:x' } }, 'Done');
   assert.ok(env.toasts().some((t) => /Not confirmed/.test(t)), env.toasts().join('|'));
   assert.ok(!env.toasts().some((t) => /Refused/.test(t)));
 });
