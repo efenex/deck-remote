@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -314,6 +315,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	device, _ := s.towerActionOK(r)
 	var rec choiceSend
 	var undo func()
+	var old string // the waiting answer that this one replaces
 	var faceID passkeyReceipt
 	if rev != "" {
 		if !choiceOffered(ask, rev, req.Text) {
@@ -321,11 +323,8 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		heavy := !choiceLight(ask, req.Text)
-		if !heavy {
-			req.After = nil
-		}
 		// before the card and Face ID are looked at: the repeat of an answer that did arrive is told so
-		if prior, taken := s.choiceTaken(req.Ask, rev, req.After); taken {
+		if prior, taken := s.choiceTaken(req.Ask, rev, req.Text, heavy, req.After); taken {
 			writeAlreadySent(w, prior)
 			return
 		}
@@ -354,10 +353,26 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// the last check: from here on an answer that still waits gives its place to this one
+		if waits, ok := s.choiceWaiting(req.Ask, rev); ok {
+			if old, ok = s.startSwap(req.Ask, waits); !ok {
+				writeAlreadySent(w, waits)
+				return
+			}
+			s.towerUndup(req.Ask, waits.Reply)
+		}
 		var free bool
-		if rec, undo, free = s.reserveChoice(req.Ask, rev, req.Text, req.After); !free {
+		if rec, undo, free = s.reserveChoice(req.Ask, rev, req.Text, heavy, req.After); !free {
+			s.endSwap(old)
 			writeAlreadySent(w, rec)
 			return
+		}
+	}
+	drop := func() { // it was not stored after all: everything as it was
+		s.towerUndup(req.Ask, req.Text) // a retry must not read as a double tap
+		if undo != nil {
+			undo()
+			s.endSwap(old)
 		}
 	}
 	if rev == "" {
@@ -382,6 +397,7 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	if faceID.Method == "" && s.towerDup(req.Ask, req.Text) { // one Face ID is one tap: never a double one
 		if undo != nil {
 			undo()
+			s.endSwap(old)
 		}
 		httpError(w, http.StatusConflict, "same reply sent seconds ago")
 		return
@@ -393,11 +409,12 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 		drawnFrom = "; ask revision " + rev
 	}
 	drawnFrom += heavyNote(ask, rev, faceID, rec)
+	now := time.Now()
 	msg := "[deck-remote reply] ask " + req.Ask + " (" + oneLineGo(askText, 80) + "): " + req.Text + "\n" +
-		"(answered by " + device + " via deck-remote at " + time.Now().UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
+		"(answered by " + device + " via deck-remote at " + now.UTC().Format("2006-01-02T15:04Z") + drawnFrom + "; journal it --to answered and fan out)"
 	reqID := newRequestID()
 	if rev == "" {
-		if err := s.addTyped(typedReply{ID: reqID, Client: req.ClientID, Ask: req.Ask, Text: req.Text, State: typedWaiting, At: time.Now().UnixMilli()}); err != nil {
+		if err := s.addTyped(typedReply{ID: reqID, Client: req.ClientID, Ask: req.Ask, Text: req.Text, State: typedWaiting, At: now.UnixMilli()}); err != nil {
 			s.towerUndup(req.Ask, req.Text)
 			httpError(w, http.StatusInsufficientStorage, "nothing was sent: the answer could not be stored")
 			return
@@ -416,50 +433,24 @@ func (s *server) handleTowerReply(w http.ResponseWriter, r *http.Request) {
 	if faceID.Method != "" { // tower finds here that this heavy answer was confirmed
 		logged["heavy"], logged["auth"] = true, faceID
 	}
-	s.towerLog(logged)
-	queued := s.queue.submit("tower:"+target, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-		defer cancel()
+	item := outItem{ID: reqID, Ask: req.Ask, Text: req.Text, Rev: rev, At: now.UnixMilli(), Msg: msg}
+	if rev != "" {
+		item.Choice = &rec
+	}
+	if err := s.addOut(item, old); err != nil {
+		drop()
 		if rev == "" {
-			s.updateTyped(reqID, func(t *typedReply) bool { t.Started = true; return true })
-		}
-		// Same shape as tower's own sendq: socket text, defer while the target is
-		// mid-turn, no [agent-deck from:] envelope (the body says where it came from).
-		_, err := s.sendMessage(ctx, target, msg, "--defer-if-busy", "--defer-timeout", "5m", "--no-tag")
-		ev := map[string]any{"type": "tower-reply-result", "requestId": reqID, "ask": req.Ask, "ts": time.Now().Unix()}
-		state, msg := choiceSent, ""
-		if err != nil {
-			state, msg = choiceUnknown, err.Error()
-			if ctx.Err() == nil && nothingLanded(err) {
-				state = choiceFailed
-			}
-		}
-		ev["state"] = state
-		if rev != "" {
-			ev["choice"] = s.settleChoice(req.Ask, rec, state, msg)
-		} else {
-			s.updateTyped(reqID, func(t *typedReply) bool { t.State, t.Error = state, msg; return true })
-		}
-		if err != nil {
-			s.towerUndup(req.Ask, req.Text)
-			ev["error"] = err.Error()
-			log.Printf("tower: reply ask=%s req=%s ERROR: %v", req.Ask, reqID, err)
-		} else {
-			log.Printf("tower: reply ask=%s req=%s delivered to %s", req.Ask, reqID, target)
-		}
-		s.hub.publish(ev)
-		s.notifyTowerSend(req.Ask, state)
-	})
-	if !queued {
-		s.towerUndup(req.Ask, req.Text) // nothing was sent: a retry must not read as a double tap
-		if undo != nil {
-			undo()
-		} else {
 			s.updateTyped(reqID, func(*typedReply) bool { return false })
 		}
-		httpError(w, http.StatusServiceUnavailable, "tower reply queue is full")
+		if errors.Is(err, errOutboxFull) {
+			httpError(w, http.StatusServiceUnavailable, err.Error())
+		} else {
+			httpError(w, http.StatusInsufficientStorage, "nothing was sent: the answer could not be stored")
+		}
 		return
 	}
+	s.towerLog(logged)
+	s.kickOutbox()
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requestId": reqID, "ask": req.Ask, "target": target})
 }
 

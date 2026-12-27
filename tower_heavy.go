@@ -112,7 +112,7 @@ func looksConfirmed(text string) bool {
 // heavyNote is what the line to tower says about it.
 func heavyNote(ask map[string]any, rev string, faceID passkeyReceipt, rec choiceSend) string {
 	if faceID.Method != "" {
-		if rec.N > 0 {
+		if rec.Over {
 			return "; confirmed with Face ID; sent again, it replaces the earlier answer"
 		}
 		return "; confirmed with Face ID"
@@ -192,7 +192,7 @@ func (s *server) handleReplyChallenge(w http.ResponseWriter, r *http.Request) {
 		no(http.StatusConflict, "ask_changed", "this ask changed since the button was drawn: nothing was sent")
 		return
 	}
-	if prior, taken := s.choiceTaken(req.Ask, req.ChoiceRev, req.After); taken {
+	if prior, taken := s.choiceTaken(req.Ask, req.ChoiceRev, req.Text, !choiceLight(ask, req.Text), req.After); taken {
 		entry["reason"] = "already_sent"
 		s.towerLog(entry)
 		writeAlreadySent(w, prior)

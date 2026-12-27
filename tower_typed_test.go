@@ -54,17 +54,14 @@ func inboxOf(t *testing.T, pm *pushManager, want int) []notification {
 const typedAnswer = `{"ask":"plain","text":"a long typed answer","client_id":"c1"}`
 
 func TestTypedAnswerKeepsItsState(t *testing.T) {
-	for name, c := range map[string]struct {
-		payload string
-		exit    int
-		state   string
-	}{
-		"delivered": {`{"success":true,"delivery":"queued_socket"}`, 0, "sent"},
-		"failed":    {`{"success":false,"error":"target busy","code":"DEFER_TIMEOUT"}`, 1, "failed"},
-		"unknown":   {`{"success":false,"error":"typed, not submitted","delivery":"typed_not_submitted"}`, 1, "unknown"},
+	for name, c := range map[string]struct{ status, state, text string }{
+		"delivered": {`"state":"landed"`, "sent", ""}, // its text goes
+		"failed":    {`"state":"cancelled"`, "failed", "a long typed answer"},
+		"unknown":   {`"state":"typed","verdict":"unknown","sent_at":"2026-01-01T00:00:00Z"`, "unknown", "a long typed answer"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newChoiceEnv(t, c.payload, c.exit)
+			e := newChoiceEnv(t, "", 0)
+			e.deck.put("state", c.status)
 			pm := e.withPush(t)
 			if code, out := e.do(typedAnswer); code != 202 {
 				t.Fatalf("HTTP %d %v", code, out)
@@ -73,7 +70,7 @@ func TestTypedAnswerKeepsItsState(t *testing.T) {
 				t.Fatalf("event %v", ev)
 			}
 			got, _ := e.read(t, "act")
-			if len(got.Typed) != 1 || got.Typed[0].State != c.state || got.Typed[0].Text != "a long typed answer" || got.Typed[0].Client != "c1" {
+			if len(got.Typed) != 1 || got.Typed[0].State != c.state || got.Typed[0].Text != c.text || got.Typed[0].Client != "c1" {
 				t.Fatalf("records %+v", got.Typed)
 			}
 			// A read-only device sees that there is one, not what it says.
@@ -129,9 +126,9 @@ func TestTowerAnswersOverARestart(t *testing.T) {
 	states := map[string]string{}
 	got, _ := e.read(t, "act")
 	for _, r := range got.Typed {
-		states[r.Text] = r.State
+		states[r.Text+r.ID] = r.State
 	}
-	if states["not handed over"] != "failed" || states["handed over"] != "unknown" || states["arrived"] != "sent" {
+	if states["not handed overa"] != "failed" || states["handed overb"] != "unknown" || states["arrivedc"] != "sent" {
 		t.Fatalf("states %v", states)
 	}
 	if n := inboxOf(t, pm, 3); len(n) != 3 {

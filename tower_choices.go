@@ -2,11 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // One-tap answers for tower asks. An ask in the overview may carry `choices`
@@ -18,7 +16,7 @@ import (
 // One accepted tap per ask revision, and one more per "Answer again" (a heavy answer with its own
 // Face ID, tied to the send that the phone showed: choiceTakenLocked). Otherwise a double tap, a
 // retry after a lost response, a second phone or a reload all find the record and send nothing.
-// The record is dropped from the "blocked" state only when agent-deck says the text never landed.
+// The answer itself waits in the outbox (tower_outbox.go).
 
 const (
 	choiceSending = "sending" // accepted, queued or being delivered
@@ -32,7 +30,16 @@ type choiceSend struct {
 	Reply string `json:"reply"`
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
-	N     int    `json:"n,omitempty"` // counts the sends for one revision that may have landed: 0, then one more per "Answer again"
+	N     int    `json:"n,omitempty"`    // counts the answers for one revision: 0, then one more per "Answer again" and per replaced one
+	Over  bool   `json:"over,omitempty"` // an earlier one may have reached tower, and this one replaces it
+}
+
+// waitingChoice is the record of an answer that waits, as the phone gets it.
+type waitingChoice struct {
+	choiceSend
+	At   int64  `json:"at,omitempty"`   // since when, unix ms
+	Why  string `json:"why,omitempty"`  // what for
+	Swap bool   `json:"swap,omitempty"` // another answer can still take its place
 }
 
 // choiceOffered reports whether the open ask still is the revision the button was drawn
@@ -50,40 +57,20 @@ func choiceOffered(ask map[string]any, rev, reply string) bool {
 	return false
 }
 
-// nothingLanded reports whether a failed send provably left nothing with tower. The
-// outcomes are agent-deck's own safe ones (session_send_queue_cmd.go: notSentDeliveries,
-// and a menu_open refused before typing). Everything else may have typed the text, so it
-// must not bring the buttons back: a second tap could be a second, different answer.
-func nothingLanded(err error) bool {
-	var se *sendError
-	if !errors.As(err, &se) {
-		return false
-	}
-	switch se.Delivery {
-	case "target_busy", "composer_blocked", "acceptance_refused":
-		return true
-	case "menu_open":
-		return strings.Contains(se.Error(), "no keys typed")
-	case "":
-		// Refused before the send was tried (not running, still busy after the defer
-		// timeout): every outcome of an attempted send names its delivery.
-		return se.Reported
-	}
-	return false
-}
-
 // The records outlive a restart, so that a deploy between a tap and tower's journal entry
 // does not open the buttons again.
 func (s *server) choicesPath() string {
 	return filepath.Join(stateDir(s.cfg.homeDir), "deck-remote-tower-choices.json")
 }
 
-// loadChoicesLocked reads the records once. A send that was under way when the process
-// stopped is unknown: its queue died with it, and agent-deck may or may not have run.
+// loadChoicesLocked reads the records once. An answer in the outbox still goes. One that is under way
+// and not there is from a version without an outbox: its queue died with that process, and agent-deck
+// may or may not have run.
 func (s *server) loadChoicesLocked() {
 	if s.choices != nil {
 		return
 	}
+	s.loadOutboxLocked()
 	s.choices = map[string]choiceSend{}
 	b, err := os.ReadFile(s.choicesPath())
 	if err != nil {
@@ -94,7 +81,7 @@ func (s *server) loadChoicesLocked() {
 		s.choices = map[string]choiceSend{}
 	}
 	for k, c := range s.choices {
-		if c.State == choiceSending {
+		if c.State == choiceSending && s.outChoiceLocked(k, c) == nil { // otherwise it still goes
 			c.State, c.Error = choiceUnknown, "deck-remote restarted while sending"
 			s.choices[k] = c
 			s.lostSends = append(s.lostSends, lostSend{k, c.State})
@@ -117,40 +104,55 @@ func (s *server) saveChoicesLocked() {
 
 // choiceTaken finds the record that keeps this ask revision from being answered. after is the N of
 // the record that the phone had in front of it when the operator chose to answer again; only a heavy
-// answer may pass it (its typed form is refused, so its button must stay a way in). A repeat of that
+// answer may pass it (its typed form is refused, so its button must stay a way in). While the answer
+// waits and nothing of it was typed, any other answer may: it takes its place. A repeat of that
 // request finds a newer record, and sends nothing. Caller holds towerMu.
-func (s *server) choiceTakenLocked(ask, rev string, after *int) (choiceSend, bool) {
+func (s *server) choiceTakenLocked(ask, rev, reply string, heavy bool, after *int) (choiceSend, bool) {
 	s.loadChoicesLocked()
 	c, found := s.choices[ask]
 	if !found || c.Rev != rev || c.State == choiceFailed {
 		return choiceSend{}, false
 	}
-	if after != nil && *after == c.N && c.State != choiceSending {
-		return choiceSend{}, false
+	if after != nil && *after == c.N {
+		if c.State == choiceSending {
+			it := s.outChoiceLocked(ask, c)
+			return c, reply == c.Reply || it == nil || !(it.swapping || it.swappable())
+		}
+		return c, !heavy
 	}
 	return c, true
 }
 
-func (s *server) choiceTaken(ask, rev string, after *int) (choiceSend, bool) {
+func (s *server) choiceTaken(ask, rev, reply string, heavy bool, after *int) (choiceSend, bool) {
 	s.towerMu.Lock()
 	defer s.towerMu.Unlock()
-	return s.choiceTakenLocked(ask, rev, after)
+	return s.choiceTakenLocked(ask, rev, reply, heavy, after)
+}
+
+// choiceWaiting is the answer to this revision that has not reached tower yet, if there is one.
+func (s *server) choiceWaiting(ask, rev string) (choiceSend, bool) {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	s.loadChoicesLocked()
+	c, found := s.choices[ask]
+	return c, found && c.Rev == rev && c.State == choiceSending
 }
 
 // reserveChoice claims the one send for this ask revision. When it is already taken the existing
 // record comes back with ok=false. undo puts back what was there, for a send that was not queued.
-func (s *server) reserveChoice(ask, rev, reply string, after *int) (rec choiceSend, undo func(), ok bool) {
+func (s *server) reserveChoice(ask, rev, reply string, heavy bool, after *int) (rec choiceSend, undo func(), ok bool) {
 	s.towerMu.Lock()
 	defer s.towerMu.Unlock()
-	if c, taken := s.choiceTakenLocked(ask, rev, after); taken {
+	if c, taken := s.choiceTakenLocked(ask, rev, reply, heavy, after); taken {
 		return c, nil, false
 	}
 	prior, had := s.choices[ask]
 	rec = choiceSend{Rev: rev, Reply: reply, State: choiceSending}
 	if had && prior.Rev == rev {
-		rec.N = prior.N
+		rec.N, rec.Over = prior.N, prior.Over
 		if prior.State != choiceFailed { // that one never reached tower: this one takes its place
 			rec.N++
+			rec.Over = prior.Over || prior.State != choiceSending // a replaced one was not typed either
 		}
 	}
 	s.choices[ask] = rec
@@ -185,13 +187,19 @@ func (s *server) settleChoice(ask string, rec choiceSend, state, msg string) cho
 
 // choiceSends is the snapshot GET /api/rc/tower carries; its presence also tells the page
 // that this server checks taps.
-func (s *server) choiceSends() map[string]choiceSend {
+func (s *server) choiceSends() map[string]waitingChoice {
 	s.towerMu.Lock()
 	defer s.towerMu.Unlock()
 	s.loadChoicesLocked()
-	out := make(map[string]choiceSend, len(s.choices))
+	out := make(map[string]waitingChoice, len(s.choices))
 	for k, v := range s.choices {
-		out[k] = v
+		out[k] = waitingChoice{choiceSend: v}
+		if v.State != choiceSending {
+			continue
+		}
+		if it := s.outChoiceLocked(k, v); it != nil {
+			out[k] = waitingChoice{v, it.At, it.Why, it.swappable()}
+		}
 	}
 	return out
 }

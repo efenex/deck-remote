@@ -27,10 +27,7 @@ func newHeavyEnv(t *testing.T) heavyEnv {
 	e.s.passkeys.now = func() time.Time { return pk.clock }
 	h := heavyEnv{cardEnv: e, pk: pk, tok: mintTok(t, e.s, "phone-pk", "act"), a: newSoftAuth(t)} // no run capability: act is enough
 	pk.enrol(h.a, h.tok)
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" + h.log + "\ncat >>" + h.log + "\necho '{\"success\":true,\"delivery\":\"submitted\"}'\n" // with the line to tower
-	if err := os.WriteFile(h.s.cfg.bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	h.deck.put("both", "1") // the log has the line to tower too
 	return h
 }
 
@@ -340,16 +337,8 @@ func TestResendAfterAFailedSend(t *testing.T) {
 		all, _ := os.ReadFile(h.log)
 		return string(all)[strings.LastIndex(string(all), "[deck-remote reply]"):]
 	}
-	ok, _ := os.ReadFile(h.s.cfg.bin)
 	agentDeck := func(works bool) {
-		t.Helper()
-		script := string(ok)
-		if !works {
-			script = strings.Replace(script, `{"success":true,"delivery":"submitted"}`, `{"success":false,"delivery":"target_busy","error":"busy"}`, 1) + "exit 1\n"
-		}
-		if err := os.WriteFile(h.s.cfg.bin, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		h.deck.put("state", map[bool]string{false: `"state":"cancelled"`}[works])
 	}
 	const replaces = "replaces the earlier answer"
 	agentDeck(false)

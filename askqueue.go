@@ -52,6 +52,8 @@ type queuedSend struct {
 	Settled           bool      `json:"settled"`
 	LandedRowID       string    `json:"landed_row_id"`
 	Tool              string    `json:"tool"`
+	Message           string    `json:"message"`
+	Verdict           string    `json:"verdict"` // "delivered": the harness confirmed that it took the text
 	RedeliveryOutcome string    `json:"-"`
 	SSH               bool      `json:"-"` // SSH placeholder target: landing is unverifiable
 }
@@ -67,6 +69,10 @@ func (s *server) enqueueSend(ctx context.Context, id, text string, images ...str
 	for _, path := range images {
 		flags = append(flags, "--image", path)
 	}
+	return s.enqueue(ctx, id, text, flags...)
+}
+
+func (s *server) enqueue(ctx context.Context, id, text string, flags ...string) (queuedSend, error) {
 	out, execErr := s.adeckIn(ctx, []byte(text), append(sendArgs(id, flags...), "--json")...)
 	var rec queuedSend
 	decErr := json.NewDecoder(bytes.NewReader(out)).Decode(&rec)
