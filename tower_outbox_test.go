@@ -325,6 +325,7 @@ func TestAnotherButtonReplacesTheWaitingOne(t *testing.T) {
 // one that does not count, the waiting one stays.
 func TestReplacingWithAHeavyAnswerNeedsItsOwnFaceID(t *testing.T) {
 	h := newHeavyEnv(t)
+	h.s.outPace = time.Second // the next try is not in the middle of what follows
 	h.deck.put("refuse", `{"success":false,"error":"target not running"}`)
 	first := tap("card heavy")
 	first["assertion"] = h.faceID(t, h.tok, h.a, first)
