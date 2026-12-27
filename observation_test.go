@@ -139,6 +139,8 @@ func TestLegacyStallTransitions(t *testing.T) {
 	if _, _, err := s.buildSessions(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	check(3, true) // the list captures nothing, so it is no poll
+	sweep()
 	check(1, false)
 	sweep()
 	check(2, true)

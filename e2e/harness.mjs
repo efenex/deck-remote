@@ -121,3 +121,28 @@ export async function openApp(page, url, ready = '.card[data-id="s1"]', state = 
     for (const [ev, fn] of Object.entries(on)) page.off(ev, fn);
   }
 }
+
+// An agent-deck with a durable send queue, as a shell script; every call goes into log, with what it got
+// on stdin. Files in dir change it: lost (nobody knows whether tower got it), busy (tower works on),
+// stopped (tower does not run: nothing is taken in).
+export function queueDeck(dir, log) {
+  return `#!/bin/sh
+D=${dir}
+all="$*"
+case "$all" in
+*"session send-status "*)
+  id=\${all#*send-status }; id=\${id%% *}
+  st='"state":"landed"'
+  [ -e $D/busy ] && st='"state":"submitted","verdict":"delivered","target_status":"running"'
+  [ -e $D/lost ] && st='"state":"typed","verdict":"unknown","sent_at":"2026-01-01T00:00:00Z"'
+  echo "{\\"send_id\\":\\"$id\\",\\"session_id\\":\\"sid\\",$st}"; exit 0;;
+*"session send "*)
+  printf '%s\\n' "$all" >> ${log}
+  sed 's/^/stdin: /' >> ${log}
+  [ -e $D/stopped ] && { echo '{"success":false,"error":"target not running"}'; exit 1; }
+  echo "{\\"success\\":true,\\"send_id\\":\\"S$$\\",\\"session_id\\":\\"sid\\",\\"state\\":\\"queued\\"}"; exit 0;;
+esac
+printf '%s\\n' "$all" >> ${log}
+echo '[]'
+`;
+}

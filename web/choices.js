@@ -15,6 +15,9 @@
   const AGAIN_FOR_MS = 20000; // no connection: how long the same answer is sent again by itself
   const AGAIN_WAIT_MS = [1000, 2000, 3000, 4000, 5000];
 
+  const net = typeof module !== 'undefined' && module.exports ? require('./network.js') : root.DeckNetwork;
+  // "since 07:57, tower is busy": from when an answer waits, and what for
+  const waits = (since, why) => [since ? 'since ' + net.clock(since) : '', why || ''].filter(Boolean).join(', ');
   const oneLine = (s) => typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s);
 
   // The ask's buttons, or null. No field, no buttons; anything off, no buttons.
@@ -36,6 +39,8 @@
     // ask id -> {rev, reply, phase: sending|waiting|sent|unknown|failed|stale, error, n, after, prior, again, lost}
     //   n      the server's count of sends for this revision    after  the n that this answer follows ("Answer again")
     //   prior  the record before it    again  no connection, being sent again    mine  tapped and confirmed on this phone since the app was loaded
+    //   since, why, swap  of a waiting one, as the server says: from when, what for, and whether another answer can still take its place
+    //   early  what the server said of it before its response came    note  why the answer that was to take its place did not
     //   lost   one tap may send it again: only one that is mine    maybe  a request with it got no answer: it may be there
     const sends = new Map();
     const reopened = new Map(); // ask id -> the record after which the operator wants to answer again
@@ -44,22 +49,27 @@
     const isOpen = (id, r) => !!r && (r.phase === 'sent' || r.phase === 'unknown') && same(reopened.get(id), r);
     const fromServer = (c) => c && typeof c.rev === 'string' && typeof c.reply === 'string' && {
       rev: c.rev, reply: c.reply, error: c.error || '', n: c.n || 0,
+      t: c.t || 0, since: c.at || 0, why: c.why || '', swap: c.swap === true,
       phase: ['failed', 'unknown', 'sent'].includes(c.state) ? c.state : 'waiting', // accepted, not delivered yet
     };
     // The server's record; what this phone confirmed itself stays known as such.
     const take = (id, next) => {
       const r = sends.get(id);
+      if (r && r.t && next.t && next.t < r.t) return; // word of an earlier answer, to an older revision or a replaced one
       next.mine = !!r && !!r.mine && r.reply === next.reply && same(r, next);
       next.lost = next.mine && next.phase === 'failed';
+      if (r && r.note && next.phase === 'waiting' && same(r, next)) next.note = r.note;
       sends.set(id, next);
     };
+    // nothing of the waiting one was typed yet: another answer takes its place
+    const canSwap = (r, reply) => r.phase === 'waiting' && r.swap && r.reply !== reply;
     const store = {
       supported: false, // true once the server has shown it checks taps
       armed: (id, rev, reply, now) => !!armed && armed.id === id && armed.rev === rev && armed.reply === reply && now - armed.at <= ARM_MAX_MS,
       // -> 'send' (and the ask is locked from this moment), 'arm' or 'ignore'
       tap(id, rev, choice, now) {
         const r = sends.get(id);
-        if (r && (r.phase === 'sending' || (r.rev === rev && r.phase !== 'failed' && !(choice.heavy && isOpen(id, r))))) return 'ignore';
+        if (r && (r.phase === 'sending' || (r.rev === rev && r.phase !== 'failed' && !canSwap(r, choice.reply) && !(choice.heavy && isOpen(id, r))))) return 'ignore';
         // the confirm step makes a button grow: a tap right after it may land where it did not aim
         if (armed && armed.id === id && armed.reply !== choice.reply && now - armed.at < ARM_MIN_MS) return 'ignore';
         if (choice.confirm) {
@@ -88,9 +98,12 @@
       // No connection: the same request goes out again by itself.
       again(id, rev, reply) { const r = sends.get(id); if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.again = true; },
       // The POST was accepted. A verdict that arrived before the response stays.
-      accepted(id, rev, reply) {
+      accepted(id, rev, reply, res) {
         const r = sends.get(id);
-        if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) r.phase = 'waiting';
+        if (!r || r.phase !== 'sending' || r.rev !== rev || r.reply !== reply) return;
+        r.phase = 'waiting';
+        r.t = (res && res.t) || 0;
+        if (r.early) take(id, r.early);
       },
       // already_sent, and what the server has is this very answer. Its verdict can be here already.
       isMine(id, rev, reply, err) {
@@ -108,6 +121,11 @@
         const r = sends.get(id);
         if (!r || r.phase !== 'sending' || r.rev !== rev || r.reply !== reply) return;
         const msg = (err && err.message) || 'request failed';
+        // it did not take the place of the one that waits: that one still goes
+        if (r.prior && r.prior.phase === 'waiting' && !(err && err.unsure) && !r.maybe && !['ask_closed', 'ask_changed'].includes(data.code)) {
+          sends.set(id, Object.assign(r.prior, { note: 'Not replaced: ' + msg }));
+          return;
+        }
         if (data.code === 'ask_closed' || data.code === 'ask_changed') { r.phase = 'stale'; r.error = msg; return; }
         r.phase = 'failed';
         r.again = false;
@@ -125,12 +143,17 @@
         if (r && r.phase === 'sending' && r.rev === rev && r.reply === reply) { if (r.prior) sends.set(id, r.prior); else sends.delete(id); }
       },
       // The delivery verdict (SSE).
-      verdict(id, c) { const next = fromServer(c); if (next) take(id, Object.assign(next, { final: true })); },
+      verdict(id, c) {
+        const next = fromServer(c), r = sends.get(id);
+        if (!next || (r && r.phase === 'sending' && !(same(r, next) && r.reply === next.reply))) return; // of the answer before this one
+        take(id, Object.assign(next, { final: true }));
+      },
       // The server's records as of an overview read. A POST of our own in flight stays.
       sync(map) {
         Object.keys(map || {}).forEach((id) => {
           const r = sends.get(id), next = fromServer(map[id]);
-          if (!next || (r && r.phase === 'sending')) return;
+          if (!next) return;
+          if (r && r.phase === 'sending') { if (same(r, next) && r.reply === next.reply) r.early = next; return; }
           // a read that left before the verdict arrived after it
           if (r && r.final && next.phase === 'waiting' && r.rev === next.rev && r.reply === next.reply && r.n === next.n) return;
           if (r && r.rev === next.rev && r.n > next.n && r.phase !== 'failed') return; // from before "Answer again"
@@ -150,14 +173,18 @@
         const r = sends.get(id);
         const none = { locked: false, kind: '', text: '' };
         if (!r) return none;
-        const sent = 'sent: ' + r.reply;
+        const sent = 'sent: ' + r.reply, on = r.phase === 'waiting' && waits(r.since, r.why);
+        const waiting = 'waiting for tower: ' + r.reply + (on ? ' (' + on + ')' : '');
         if (r.phase === 'sending') return { locked: true, kind: 'warn', text: (r.again ? 'No connection, sending again: ' : 'sending: ') + r.reply };
         if (r.phase === 'stale') return { locked: r.rev === rev, kind: 'err', text: r.error };
         if (r.rev !== rev) {
-          if (r.phase === 'waiting') return { locked: false, kind: 'warn', text: 'waiting for tower: ' + r.reply + '. The ask has changed since.' };
+          if (r.phase === 'waiting') return { locked: false, kind: 'warn', text: waiting + '. The ask has changed since.' };
           return r.phase === 'failed' ? none : { locked: false, kind: 'warn', text: 'sent earlier: ' + r.reply + '. The ask has changed since.' };
         }
-        if (r.phase === 'waiting') return { locked: true, kind: 'warn', text: 'waiting for tower: ' + r.reply };
+        if (r.phase === 'waiting') {
+          const v = { locked: true, kind: 'warn', text: (r.note ? r.note + '. Still ' : '') + waiting };
+          return r.swap ? Object.assign(v, { swap: r.reply, text: v.text + '. Another button takes its place.' }) : v;
+        }
         if (r.phase === 'sent') return { locked: true, kind: 'sent', text: sent };
         if (r.phase === 'unknown') {
           return { locked: true, kind: 'warn', text: 'not confirmed: ' + r.reply + ' (tower may or may not have it. To send again, type it in the Tower tab, or “Answer again” if it needs Face ID.)' };
@@ -215,7 +242,7 @@
       reopen.hidden = !(store.mayReopen(id, data.rev) && data.choices.some((c) => c.heavy));
       data.choices.forEach((c, i) => {
         const b = buttons[i];
-        const locked = v.locked && !(open && c.heavy);
+        const locked = v.locked && !(open && c.heavy) && !(v.swap && v.swap !== c.reply);
         b.disabled = locked;
         const confirming = !locked && store.armed(id, data.rev, c.reply, now);
         b.textContent = confirming ? 'Tap again to confirm: ' + c.label : c.label;
@@ -294,7 +321,7 @@
   const heldApi = (api, confirmFn) => (method, path, body, ...rest) => (method === 'POST' && /\/tower\/runner\/(start|gate)$/.test(path)
     ? held(api, confirmFn, path, body, 'Run it anyway?') : api(method, path, body, ...rest));
 
-  const api = { read, createStore, box, held, heldApi, persist, isLost, ARM_MIN_MS, ARM_MAX_MS };
+  const api = { read, waits, createStore, box, held, heldApi, persist, isLost, ARM_MIN_MS, ARM_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DeckChoices = api;
 }(typeof window !== 'undefined' ? window : globalThis));

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { freePort, waitHttp, launchBrowser, withDefaults, openApp } from './harness.mjs';
+import { freePort, waitHttp, launchBrowser, withDefaults, openApp, queueDeck } from './harness.mjs';
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OPERATOR = 'op@example.com', SHARED = 'shared-e2e-token';
@@ -49,7 +49,7 @@ items = [{"kind": "ask", "id": w["id"], "key": "ask:" + w["id"], "status": "wait
 print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "sections": [{"id": "waiting", "title": "WAITING", "count": len(items), "items": items}]}))
 `);
   const deck = path.join(dir, 'agent-deck');
-  fs.writeFileSync(deck, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${log}\ncase "$*" in *"session send"*) sed 's/^/stdin: /' >> ${log}; if [ -e ${dir}/lost ]; then echo '{"success":false,"delivery":"typed","error":"typed, not submitted"}'; exit 1; fi; echo '{"success":true,"delivery":"submitted","submitted":true}';; *) echo '[]';; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(deck, queueDeck(dir, log), { mode: 0o755 });
   const bin = path.join(dir, 'deck-remote');
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
   const port = await freePort(), base = 'http://127.0.0.1:' + port, origin = 'http://localhost:' + port; // passkeys: http only on localhost
@@ -91,10 +91,11 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
     return v;
   };
   const lines = (what) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter((l) => l.includes(what)).length;
-  const sends = () => lines('session send');
+  const sends = () => lines('session send ');
   const sent = async (n) => { for (let i = 0; i < 200 && (sends() < n || lines('stdin: (answered by') < n); i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(sends(), n); };
   const lose = (on) => (on ? fs.writeFileSync(path.join(dir, 'lost'), '') : fs.rmSync(path.join(dir, 'lost'))); // agent-deck cannot say whether tower got it
-  return { tower, phone, sends, sent, post, page, put, log, lose, base };
+  const deckIs = (what, on) => (on ? fs.writeFileSync(path.join(dir, what), '') : fs.rmSync(path.join(dir, what)));
+  return { tower, phone, sends, sent, post, page, put, log, lose, deckIs, base, state };
 }
 
 test('one ask at a time: what it shows, what a tap sends, and what it never sends', { timeout: 180e3 }, async (t) => {
@@ -552,4 +553,38 @@ test('the text of an ask is drawn: bold and code in the list, lines to the lette
   assert.equal(await body.locator('a.doclink').innerText(), 'reports/page.md');
   assert.equal(await body.locator('img').count(), 0);
   assert.match(await body.innerText(), /<img src=x onerror=alert\(1\)> too/);
+});
+
+// 27 December 2026: "dr told me to resend it but i couldn't because it's still queued".
+test('an answer waits as long as tower is busy, says so, and can be replaced until it is typed', { timeout: 120e3 }, async (t) => {
+  const r = await rig(t), file = path.join(r.state, 'deck-remote-tower-outbox.json');
+  const a = await r.phone('one', { view: 'list' });
+  a.yes = true;
+  await a.list();
+  const shot = (name) => (process.env.E2E_SHOTS ? a.pg.screenshot({ path: path.join(process.env.E2E_SHOTS, name + '.png') }) : null);
+
+  // typed, tower is busy: it is with tower, nothing to send again
+  r.deckIs('busy', true);
+  await a.typed('second', 'purple, please');
+  await a.line('second').getByText(/^Waiting for tower since \d\d:\d\d, tower is busy: “purple, please”$/).waitFor();
+  assert.match(fs.readFileSync(file, 'utf8'), /purple, please/);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  await shot('waiting-typed');
+  r.deckIs('busy', false);
+  await a.line('second').getByText(/^Delivered to tower/).waitFor();
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /purple/);
+
+  // a button, tower does not run: the other button takes its place, and only that one arrives
+  r.deckIs('stopped', true);
+  const box = a.box('second'), status = box.locator('.tchoice-status');
+  await box.locator('.tchoice').nth(0).tap();
+  await status.getByText(/^waiting for tower: .* \(since \d\d:\d\d, tower is not running\)\. Another button takes its place\.$/).waitFor();
+  assert.deepEqual(await box.locator('.tchoice').evaluateAll((b) => b.map((x) => x.disabled)).then((d) => d.slice(0, 2)), [true, false]);
+  await shot('waiting-button');
+  const first = await box.locator('.tchoice').nth(0).innerText(), other = await box.locator('.tchoice').nth(1).innerText();
+  await box.locator('.tchoice').nth(1).tap();
+  await status.getByText(new RegExp('^waiting for tower: ' + other.split('\n')[0].toLowerCase())).waitFor();
+  r.deckIs('stopped', false);
+  await status.getByText(/^sent: /).waitFor({ timeout: 90e3 });
+  assert.ok(!(await status.innerText()).includes(first.split('\n')[0].toLowerCase()));
 });

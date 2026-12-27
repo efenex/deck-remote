@@ -409,7 +409,19 @@ func (s *server) sendNamedKey(ctx context.Context, id, key string) error {
 
 // findSession resolves an id-or-title to a sessionInfo via the list.
 func (s *server) findSession(ctx context.Context, idOrTitle string) (sessionInfo, error) {
-	sessions, err := s.listSessions(ctx)
+	if se, err := s.findSessionMax(ctx, idOrTitle, listStaleMax); err == nil {
+		return se, nil
+	}
+	return s.findSessionNow(ctx, idOrTitle) // it may be newer than the list
+}
+
+// findSessionNow is for a request that presses keys in a session: never from an old list.
+func (s *server) findSessionNow(ctx context.Context, idOrTitle string) (sessionInfo, error) {
+	return s.findSessionMax(ctx, idOrTitle, 0)
+}
+
+func (s *server) findSessionMax(ctx context.Context, idOrTitle string, stale time.Duration) (sessionInfo, error) {
+	sessions, err := s.listSessionsMax(ctx, stale)
 	if err != nil {
 		return sessionInfo{}, err
 	}

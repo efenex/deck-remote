@@ -165,7 +165,8 @@ func TestTowerOperatorUnsetRefusesEveryone(t *testing.T) {
 }
 
 func TestTowerReplySendsToTowerSession(t *testing.T) {
-	bin, argvLog := fakeAdeckSend(t, `{"success":true,"delivery":"queued_socket","session_id":"tower"}`, 0)
+	deck := newDeckFake(t)
+	bin, argvLog := deck.bin, filepath.Join(deck.dir, "argv")
 	dir := t.TempDir()
 	ov := filepath.Join(dir, "overview.json")
 	if err := os.WriteFile(ov, []byte(towerFixture), 0o600); err != nil {
@@ -209,7 +210,7 @@ func TestTowerReplySendsToTowerSession(t *testing.T) {
 	}
 	argv, _ := os.ReadFile(argvLog)
 	line := string(argv)
-	for _, want := range []string{"session send tower --message-file - --defer-if-busy --defer-timeout 5m --no-tag --json"} {
+	for _, want := range []string{"session send tower --message-file - --queue --no-tag --json"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("argv %q lacks %q", line, want)
 		}
@@ -222,7 +223,7 @@ func TestTowerReplySendsToTowerSession(t *testing.T) {
 // A reply that never reached the queue must not block an immediate retry of the
 // same text as a "double tap" (ultrareview #10).
 func TestTowerReplyRetryAfterQueueFull(t *testing.T) {
-	bin, _ := fakeAdeckSend(t, `{"success":true,"delivery":"queued_socket","session_id":"tower"}`, 0)
+	bin := newDeckFake(t).bin
 	dir := t.TempDir()
 	ov := filepath.Join(dir, "overview.json")
 	if err := os.WriteFile(ov, []byte(towerFixture), 0o600); err != nil {
@@ -231,10 +232,7 @@ func TestTowerReplyRetryAfterQueueFull(t *testing.T) {
 	t.Setenv("DECK_REMOTE_STATE_DIR", dir)
 	s := testServer(t, config{bin: bin, token: "shared-secret", homeDir: dir, towerOverview: ov, towerOperator: "ruben@example.com", towerSession: "tower"})
 	_, actRaw, _ := s.tokens.mint("phone-act", "act")
-	// An unbuffered channel with no worker: every submit fails as "queue full".
-	s.queue.mu.Lock()
-	s.queue.q["tower:tower"] = make(chan func())
-	s.queue.mu.Unlock()
+	s.fillOutbox()
 
 	do := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/rc/tower/reply", strings.NewReader(`{"ask":"radiomics-qms-export","text":"yes"}`))
@@ -252,9 +250,9 @@ func TestTowerReplyRetryAfterQueueFull(t *testing.T) {
 		t.Fatalf("retry after a refused submit must be tried again (503), not deduped: got %d %s", w.Code, w.Body.String())
 	}
 	// Queue drains: the retry goes through, and only then does dedupe apply.
-	s.queue.mu.Lock()
-	delete(s.queue.q, "tower:tower")
-	s.queue.mu.Unlock()
+	s.towerMu.Lock()
+	s.outbox = []*outItem{}
+	s.towerMu.Unlock()
 	if w := do(); w.Code != 202 {
 		t.Fatalf("retry after queue drained: got %d %s", w.Code, w.Body.String())
 	}

@@ -91,7 +91,7 @@ func (s *server) refreshSessions(key, profile string, all bool) <-chan struct{} 
 			c.mu.Unlock()
 			close(ch)
 		}()
-		ctx, cancel := cliCtx(withProfile(context.Background(), profile), 30*time.Second)
+		ctx, cancel := cliCtx(withProfile(context.Background(), profile), listFetchFor)
 		defer cancel()
 		build := s.sessBuild
 		if build == nil {
@@ -164,11 +164,13 @@ func (s *server) warmSessions() {
 // TUI view filter) and returns the JSON body plus a Server-Timing value.
 func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, error) {
 	t0 := time.Now()
-	sessions, err := s.listSessions(ctx)
+	sessions, err := s.listSessionsMax(ctx, 0) // the age that the phone gets counts from here
 	if err != nil {
 		return nil, "", err
 	}
 	tList := time.Since(t0)
+	ctx, cancel := context.WithTimeout(withPaneMemory(ctx), 30*time.Second)
+	defer cancel()
 
 	// Context % / model per session and the per-account quota, from the
 	// statusline records (one cached sqlite3 read; nil → the PWA shows no bars).

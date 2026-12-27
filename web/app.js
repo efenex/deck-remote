@@ -93,7 +93,7 @@
     }
     try {
       return await DeckNetwork.request(fetch, withProfileParam(path), opts, async (res) => {
-        connection.lastContact = Date.now();
+        if (res.status < 500) heard();
         if (res.status === 401) {
           // A refresh is not a request to unpair. Keep the credential and drafts;
           // Settings still offers the explicit Forget token action for re-pairing.
@@ -105,6 +105,7 @@
         const text = await res.text();
         if (raw && res.ok) return text;
         if (text) { try { data = JSON.parse(text); } catch (_) { data = { raw: text }; } }
+        if (res.status >= 500 && data && typeof data.error === 'string') heard(); // its own error, not that of a proxy in front of a dead server
         if (!res.ok) {
           const msg = (data && (data.error || data.raw)) || ('HTTP ' + res.status);
           const e = new Error(msg);
@@ -118,9 +119,11 @@
     } catch (e) {
       e.unsure = DeckNetwork.unsure(method, path, e.status, e.data);
       if (!e.status && e.message !== 'unauthorized') {
-        connection.error = e.message || 'Network request failed';
-        connection.offline = true;
-        if (evRC && evRC.readyState === 1) startStreams();
+        // One slow answer says nothing about the connection. A request that could not be made does, and
+        // so does an event stream that seems open while nothing has come for a while (iOS).
+        const slow = /did not respond/.test(e.message || '');
+        if (!slow) connection.offline = true;
+        if (evRC && evRC.readyState === 1 && (!slow || Date.now() - connection.lastContact > 30000)) { connection.lost = true; startStreams(); }
         renderConnection();
       }
       throw e;
@@ -686,6 +689,7 @@
     b.classList.toggle('k-needs', !!(c && c.urgent));
   }
 
+  const towerStamp = (gen) => (gen ? 'Data from ' + DeckNetwork.clock(Date.parse(gen)) + ' · ' + towerAgo(gen) + ' ago' : 'Data, time unknown') + (connection.offline ? ' · no connection' : '');
   function towerAgo(iso) {
     if (!iso) return '?';
     const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
@@ -823,8 +827,8 @@
   async function sendChoice(askId, rev, choice) {
     later(paintChoices); // a word when it takes long
     try {
-      await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
-      choiceStore.accepted(askId, rev, choice.reply);
+      const res = await postAnswer({ ask: askId, text: choice.reply, choice_rev: rev }, choice, 'Send "' + choice.reply + '" for ' + askId + ' anyway?');
+      choiceStore.accepted(askId, rev, choice.reply, res);
       paintChoices();
     } catch (e) {
       if (e.cancelled) { choiceStore.cancel(askId, rev, choice.reply); paintChoices(); return; }
@@ -1741,7 +1745,7 @@
     const gen = m.generated_at || '';
     const ageMin = Math.round((Date.now() - Date.parse(gen)) / 60000);
     const asOf = $('#towerAsOf');
-    if (asOf) { asOf.textContent = 'Data ' + (gen || 'time unknown') + ' · ' + towerAgo(gen) + ' ago' + (connection.offline ? ' · OFFLINE / STALE' : ''); asOf.classList.toggle('stale', ageMin > 30); }
+    if (asOf) { asOf.textContent = towerStamp(gen); asOf.classList.toggle('stale', ageMin > 30); }
     list.append(el('div', 'thint', m.header + (ageMin > 30 ? ' · STALE data' : '')));
     if (!tower.act) list.append(el('div', 'thint', 'Read-only here' + (tower.actReason ? ': ' + tower.actReason : '') + '. Queue / close / fold need an act-capable device token.'));
     towerDraftBox(list);
@@ -1970,7 +1974,7 @@
     const gen = o.generated_at || '';
     const ageMin = Math.round((Date.now() - Date.parse(gen)) / 60000);
     const asOf = $('#towerAsOf');
-    if (asOf) { asOf.textContent = 'Data ' + (gen || 'time unknown') + ' · ' + towerAgo(gen) + ' ago' + (connection.offline ? ' · OFFLINE / STALE' : ''); asOf.classList.toggle('stale', ageMin > 30); }
+    if (asOf) { asOf.textContent = towerStamp(gen); asOf.classList.toggle('stale', ageMin > 30); }
     const c = o.counts || {};
     const head = el('div', 'thint', 'waiting ' + (c.waiting || 0) + (c.waiting_folded ? ' [' + c.waiting_folded + ' folded]' : '') + ' (urgent ' + (c.urgent || 0) + ') · requests open ' + (c.requests_open || 0) + ' · in flight ' + (c.in_flight || 0) + (ageMin > 30 ? ' · STALE data' : ''));
     list.append(head);
@@ -4158,7 +4162,9 @@
     } catch (e) {
       if (!current()) return;
       if (!mount.querySelector('.approve-card')) mount.innerHTML = '';
-      mount.appendChild(approveNote('Couldn\'t check attention: ' + e.message));
+      // no answer to a look that he did not ask for: the next one comes by itself, and the line above
+      // the list says it when it lasts
+      if (e.status || userInitiated) mount.appendChild(approveNote('Couldn\'t check attention: ' + e.message));
       if (userInitiated) toast('Attention refresh failed', e.message);
     } finally {
       if (btn && mount.attnRead === read) { btn.classList.remove('busy'); btn.disabled = false; }
@@ -4490,7 +4496,17 @@
   // ---------------------------------------------------------------------------
   let evRC = null;
   let reconnectTimer = null, connectDeadline = null;
-  const connection = { offline: true, attempt: 0, failures: 0, nextRetry: 0, lastContact: 0, error: '' };
+  // offline: no connection, as far as this page knows    lost: the event stream broke, so events were missed
+  // watchFrom: since when somebody looks, for hostState (recovery.js)
+  const connection = { offline: true, lost: true, failures: 0, lastContact: 0, watchFrom: Date.now() };
+  // Any answer of the server, also a refusal.
+  function heard() {
+    connection.lastContact = Date.now();
+    if (!connection.offline) return;
+    connection.offline = false;
+    connectionIsBack();
+    renderConnection();
+  }
 
   function teardownStreams() {
     clearTimeout(reconnectTimer); reconnectTimer = null;
@@ -4504,18 +4520,17 @@
     const strip = $('#connStrip');
     if (strip) { strip.className = 'conn ' + cls; strip.hidden = cls === 'live'; $('#connText').textContent = text; }
     const sheet = $('#sheetConnection');
-    if (sheet) { sheet.hidden = cls === 'live'; sheet.textContent = text; }
+    if (sheet) { sheet.className = 'conn ' + cls; sheet.hidden = cls === 'live'; sheet.textContent = text; }
   }
-  const listFreshness = { at: 0, cached: false, serverStale: false, loading: false, error: '' };
+  const listFreshness = { at: 0, cached: false, serverStale: false, loading: false, error: '', denied: false };
   function renderConnection() {
-    const listStale = DeckRecovery.listIsStale(listFreshness, document.visibilityState === 'visible');
-    const networkText = connection.offline ? DeckNetwork.feedback(connection) : 'Live';
-    setConn(networkText + (listStale ? ' · ' + DeckRecovery.listFeedback(listFreshness) : ''),
-      connection.offline || listStale ? 'bad' : 'live');
+    if (document.visibilityState !== 'visible') return; // the timers stand still: an old list means nothing
+    const now = DeckRecovery.hostState(connection, listFreshness, tower.host);
+    setConn(now.text, now.kind);
     const stamp = $('#towerAsOf');
     const gen = (tower.model || tower.data || {}).generated_at;
     if (stamp && gen) {
-      stamp.textContent = 'Data ' + gen + ' · ' + towerAgo(gen) + ' ago' + (connection.offline ? ' · OFFLINE / STALE' : '');
+      stamp.textContent = towerStamp(gen);
       stamp.classList.toggle('stale', connection.offline || Date.now() - Date.parse(gen) > 1800000);
     }
   }
@@ -4540,36 +4555,32 @@
     if (leaving) return;
     teardownStreams();
     if (!TOKEN) return;
-    connection.attempt++;
-    connection.nextRetry = 0;
-    renderConnection();
     const es = new EventSource(tokenURL('/api/rc/events'));
     evRC = es;
-    const failed = (message) => {
+    const failed = () => {
       if (evRC !== es) return;
       teardownStreams();
-      connection.offline = true;
+      connection.lost = true;
       connection.failures++;
-      connection.error = message;
+      if (Date.now() - connection.lastContact > 12000) connection.offline = true; // else other answers do come
       const delay = DeckNetwork.retryDelay(connection.failures);
-      connection.nextRetry = Date.now() + delay;
       renderConnection();
       reconnectTimer = setTimeout(startStreams, delay);
     };
-    connectDeadline = setTimeout(() => failed('Event stream connection timed out after 12 s'), 12000);
+    connectDeadline = setTimeout(failed, 12000);
     es.onopen = () => {
       if (evRC !== es) return;
       clearTimeout(connectDeadline); connectDeadline = null;
-      const recovering = connection.offline;
-      connection.offline = false; connection.failures = 0; connection.attempt = 0;
-      connection.lastContact = Date.now(); connection.error = ''; connection.nextRetry = 0;
+      const recovering = connection.lost || connection.offline;
+      connection.lost = false; connection.failures = 0;
+      heard();
       renderConnection();
       if (recovering) { connectionIsBack(); resyncAll(); }
     };
-    es.onerror = () => failed('Event stream lost (network or host unavailable)');
+    es.onerror = failed;
     es.onmessage = (m) => {
       if (evRC !== es) return;
-      connection.lastContact = Date.now();
+      heard();
       let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
       handleRCEvent(ev);
     };
@@ -4609,6 +4620,11 @@
         tower.unseen = true; renderTowerBadge();
         if (!$('#screenInbox').hidden) refreshTowerData();
       }
+      return;
+    }
+    if (ev.type === 'tower-reply-waiting') {
+      if (ev.choice) { if (choiceStore) { choiceStore.sync({ [ev.ask]: ev.choice }); paintChoices(); } }
+      else { tower.sends.waiting(ev.ask, ev.requestId, ev.at, ev.why); paintTyped(); }
       return;
     }
     if (ev.type === 'tower-reply-result') {
@@ -5275,14 +5291,13 @@
         putRow(state.sessions, s);
       });
       Array.from(state.sessions.keys()).forEach((id) => { if (!seen.has(id) && id !== state.openSheetId) state.sessions.delete(id); });
-      Object.assign(listFreshness, freshness, { loading: false, error: freshness.serverStale ? listFreshness.error : '' });
+      Object.assign(listFreshness, freshness, { loading: false, denied: false, error: freshness.serverStale ? listFreshness.error : '' });
       clearTimeout(retryTimer); retryTimer = null;
       if (freshness.serverStale) retryListSoon(); else listRetryAttempt = 0;
       if (!showAll) saveDeckCache(list);
       // The auxiliary hidden-row lookup must not delay painting the successful list.
       hiddenRows = loadAllSessions();
       updateInbox();
-      if (evRC && evRC.readyState === 1) connection.offline = false;
       renderConnection();
       renderQuota();
       refreshSheetPulse();
@@ -5290,6 +5305,7 @@
       if (!current()) return;
       listFreshness.loading = false;
       listFreshness.error = e.message || 'Network request failed';
+      listFreshness.denied = e.status === 401;
       renderConnection();
       // Retry manual failures too. Only a successful *list* fetch clears its error.
       // A rejected token will not fix itself: leave that to the 20 s poll / a resume.
@@ -5421,7 +5437,7 @@
   // Re-arm timers rather than depending on callbacks frozen while backgrounded.
   function recoverConnection() {
     clearTimeout(retryTimer); retryTimer = null; listRetryAttempt = 0;
-    connection.failures = 0; connection.attempt = 0; connection.nextRetry = 0;
+    connection.failures = 0; connection.watchFrom = Date.now();
     startStreams();
     startRefresh();
     return resyncAll();

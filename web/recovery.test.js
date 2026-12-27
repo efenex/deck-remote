@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { listFeedback, listResponse, listIsStale, updateWorker } = require('./recovery.js');
+const { listFeedback, listResponse, hostState, updateWorker } = require('./recovery.js');
 
 test('list age and failure are independent of healthy generic contact', () => {
   const now = Date.now();
@@ -76,12 +76,26 @@ test('service worker never intercepts session-list API and caches the matching s
   for (const [, script] of html.matchAll(/<script src="([^"]+)"/g)) assert.ok(sw.includes("'" + script + "'"), script + ' precached');
 });
 
-test('Live is not claimed over a list older than 90 s while visible', () => {
-  const now = 1000000;
-  assert.equal(listIsStale({ at: now - 30000 }, true, now), false);
-  assert.equal(listIsStale({ at: now - 91000 }, true, now), true, 'frozen timers / hung poll');
-  assert.equal(listIsStale({ at: now - 91000 }, false, now), false, 'hidden: polling is paused by design');
-  assert.equal(listIsStale({ at: 0 }, true, now), true);
-  assert.equal(listIsStale({ at: now, cached: true }, true, now), true);
-  assert.equal(listIsStale({ at: now, error: 'x' }, true, now), true);
+// 27 December 2026: two red bars while the host was only slow.
+test('slow is a grey line, red is for a host that says nothing or a list that stays old', () => {
+  const now = new Date(2026, 11, 27, 8, 2).getTime(), ago = (s) => now - s * 1000;
+  const at = (heard, list, from, more) => hostState({ lastContact: heard && ago(heard), watchFrom: ago(from) }, Object.assign({ at: list && ago(list) }, more), 'griffin', now);
+  // the two photos: one answer missed after 12 s, and a list of 54 s old
+  assert.equal(at(14, 20, 600).kind, 'live');
+  assert.deepEqual(at(2, 54, 600, { cached: true, serverStale: true }), { kind: 'slow', text: 'griffin is slow, list 54 s old' });
+  assert.equal(at(59, 70, 600).kind, 'slow');
+  assert.deepEqual(at(61, 75, 600), { kind: 'bad', text: 'griffin has not answered since 08:00, trying again · list 1 min old' });
+  // it answers, but the list fails: grey for a while
+  assert.deepEqual(at(2, 200, 600, { error: 'HTTP 502' }), { kind: 'slow', text: 'griffin is slow, list 3 min old' });
+  assert.deepEqual(at(2, 301, 600, { error: 'HTTP 502' }), { kind: 'bad', text: 'griffin answers, but its list does not get newer · list 5 min old · HTTP 502' });
+  assert.equal(at(2, 3600, 200).kind, 'slow', 'opened three minutes ago with an old list: the first new one can take a while');
+  assert.equal(at(2, 0, 200).kind, 'slow');
+  // out of the pocket after an hour, and a first start: nobody has been waiting yet
+  assert.equal(at(3600, 3600, 1).kind, 'live');
+  assert.deepEqual(at(3600, 3600, 10), { kind: 'slow', text: 'griffin is slow, list 1 h old' });
+  assert.deepEqual(at(0, 0, 10), { kind: 'slow', text: 'griffin is slow, no list yet' });
+  assert.deepEqual(at(0, 0, 61), { kind: 'bad', text: 'griffin does not answer, trying again · no list yet' });
+  // that is for him to repair, at once
+  assert.deepEqual(at(1, 10, 2, { denied: true, error: 'Unauthorized' }), { kind: 'bad', text: 'Unauthorized' });
+  assert.equal(hostState({ lastContact: now, watchFrom: ago(9) }, { at: ago(50) }, '', now).text, 'the server is slow, list 50 s old');
 });

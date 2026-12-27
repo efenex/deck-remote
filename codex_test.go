@@ -386,8 +386,29 @@ func testServer(t *testing.T, cfg config) *server {
 	u, _ := url.Parse("http://127.0.0.1:1")
 	s := newServer(cfg, u)
 	s.recall.follow = false // tests opt in; a follower is a background process
-	s.tmux.interval = 0     // unpaced; the budget tests set their own
-	s.hub.tap = nil         // the phone-row log writes from background turns, racing TempDir cleanup; its tests install it
+	s.outPace, s.outOrphan = 10*time.Millisecond, 50*time.Millisecond
+	s.tmux.interval = 0 // unpaced; the budget tests set their own
+	s.hub.tap = nil     // the phone-row log writes from background turns, racing TempDir cleanup; its tests install it
+	t.Cleanup(func() {  // the outbox worker ends before its fake CLI and folder go
+		s.towerMu.Lock()
+		if s.outbox != nil {
+			s.outbox = []*outItem{}
+		}
+		s.towerMu.Unlock()
+		select {
+		case s.outWake <- struct{}{}:
+		default:
+		}
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			s.towerMu.Lock()
+			runs := s.outRunning
+			s.towerMu.Unlock()
+			if !runs {
+				return
+			}
+		}
+		t.Error("the outbox worker still runs")
+	})
 	t.Cleanup(func() {
 		// All submitters have returned. Drain each worker before its fake CLI
 		// and state directory disappear, then end its range loop.

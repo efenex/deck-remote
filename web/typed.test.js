@@ -17,7 +17,7 @@ function loadApi(token) {
   const authEnd = src.indexOf('\n  }\n', start) + 4;
   const calls = [];
   const body = 'let TOKEN = ' + JSON.stringify(token) + '; let CURRENT_PROFILE = "";' +
-    'function withProfileParam(p) { return p; } function forgetToken() {}' +
+    'function withProfileParam(p) { return p; } function forgetToken() {} function heard() {}' +
     src.slice(start, authEnd) + src.slice(apiStart, apiEnd) + 'return api;';
   const fetch = async (url, opts) => { calls.push({ url, opts }); return { status: 202, ok: true, text: async () => '{}' }; };
   return { api: new Function('fetch', 'DeckNetwork', 'connection', 'renderConnection', body)(fetch, require('./network.js'), {}, () => {}), calls };

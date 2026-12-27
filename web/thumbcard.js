@@ -253,8 +253,8 @@
       setTimeout(() => { if (busy && card === c) paint(); }, 2050); // a word when it takes long
       let failed = null;
       try {
-        await o.answer({ ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev }, a);
-        store.accepted(c.ask, c.choices_rev, a.reply);
+        const res = await o.answer({ ask: c.ask, text: a.reply, choice_rev: c.choices_rev, card_rev: c.card_rev }, a);
+        store.accepted(c.ask, c.choices_rev, a.reply, res);
       } catch (e) {
         failed = e;
         // Only this card is out of date (title, page, hold). It is taken out of use below; the revision

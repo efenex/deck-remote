@@ -129,6 +129,50 @@ test('waiting, delivered, failed and unknown read differently', () => {
   assert.strictEqual(s.view('sync', 'r1').text, 'sent: go left');
 });
 
+// An answer that waits says from when and what for; while nothing of it was typed another one may take its place.
+test('a waiting answer says why, and another button takes its place', () => {
+  const s = C.createStore(), at = new Date(2026, 11, 27, 7, 57).getTime(), real = Date.now;
+  Date.now = () => at + 300000;
+  try {
+    const rec = (more) => Object.assign({ rev: 'r1', reply: TWO.reply, state: 'sending', at, why: 'tower is busy' }, more);
+    const other = Object.assign({}, TWO, { reply: 'another', confirm: false, heavy: false });
+    s.sync({ sync: rec() });
+    assert.deepStrictEqual(s.view('sync', 'r1'), { locked: true, kind: 'warn', text: 'waiting for tower: ' + TWO.reply + ' (since 07:57, tower is busy)' });
+    assert.strictEqual(s.tap('sync', 'r1', other, 0), 'ignore', 'typed already');
+    s.sync({ sync: rec({ swap: true }) });
+    assert.match(s.view('sync', 'r1').text, /tower is busy\)\. Another button takes its place\.$/);
+    assert.strictEqual(s.tap('sync', 'r1', Object.assign({}, TWO, { confirm: false }), 0), 'ignore', 'the same answer waits already');
+    assert.strictEqual(s.tap('sync', 'r1', other, 0), 'send');
+    assert.deepStrictEqual(s.extra('sync'), { after: 0 });
+    // no Face ID: the first one still goes, and the page says both
+    s.refused('sync', 'r1', 'another', Object.assign(new Error('Face ID was cancelled'), { unsure: false }));
+    assert.match(s.view('sync', 'r1').text, /^Not replaced: Face ID was cancelled\. Still waiting for tower: .*since 07:57/);
+    s.sync({ sync: rec({ swap: true }) });
+    assert.match(s.view('sync', 'r1').text, /^Not replaced/, 'a refresh does not take the reason away');
+    // it does take its place; its own word came before the response
+    assert.strictEqual(s.tap('sync', 'r1', other, 0), 'send');
+    s.sync({ sync: rec({ reply: 'another', n: 1, why: 'tower is not running' }) });
+    assert.match(s.view('sync', 'r1').text, /^sending/);
+    s.accepted('sync', 'r1', 'another');
+    assert.strictEqual(s.view('sync', 'r1').text, 'waiting for tower: another (since 07:57, tower is not running)');
+    assert.strictEqual(s.outcome('sync', 'r1'), 'answered');
+  } finally { Date.now = real; }
+});
+
+test('word of an answer to an older revision does not hide the present one', () => {
+  const s = C.createStore(), A = { rev: 'r1', reply: 'old', state: 'sending', t: 5, why: 'tower is busy' };
+  s.sync({ sync: A });
+  assert.strictEqual(s.tap('sync', 'r2', Object.assign({}, TWO, { confirm: false }), 0), 'send');
+  s.verdict('sync', Object.assign({}, A, { state: 'sent' }));
+  assert.match(s.view('sync', 'r2').text, /^sending/);
+  s.accepted('sync', 'r2', TWO.reply, { t: 9 });
+  s.sync({ sync: A });
+  s.verdict('sync', Object.assign({}, A, { state: 'sent' }));
+  assert.deepStrictEqual(s.view('sync', 'r2'), { locked: true, kind: 'warn', text: 'waiting for tower: ' + TWO.reply });
+  s.verdict('sync', { rev: 'r2', reply: TWO.reply, state: 'sent', t: 9 });
+  assert.strictEqual(s.view('sync', 'r2').kind, 'sent');
+});
+
 // --- the DOM box, on a minimal element stub ---------------------------------
 function stubDoc() {
   const mk = (tag) => {

@@ -247,15 +247,21 @@ type server struct {
 	replyMu    sync.Mutex   // one answer to tower at a time, from its checks to the queue (handleTowerReply)
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
-	armDiag    armDiagRing                                                 // the phone's arm self-diagnostic reports (armdiag.go)
-	webVer     webVersionCache                                             // git HEAD of the --web checkout (version.go)
-	towerM     towerModel                                                  // cached tower_model.py output (tower_actions.go)
-	towerActMu sync.Mutex                                                  // serialises journal writes from the phone
-	towerExec  func(ctx context.Context, argv []string) (int, string)      // test seam; nil = exec
-	towerLast  map[string]time.Time                                        // reply dedup (tower.go)
-	typed      []typedReply                                                // typed answers until tower has them (tower_typed.go)
-	lostSends  []lostSend                                                  // answers a restart left without a verdict
-	choices    map[string]choiceSend                                       // one tap per ask revision (tower_choices.go)
+	armDiag    armDiagRing                                            // the phone's arm self-diagnostic reports (armdiag.go)
+	webVer     webVersionCache                                        // git HEAD of the --web checkout (version.go)
+	towerM     towerModel                                             // cached tower_model.py output (tower_actions.go)
+	towerActMu sync.Mutex                                             // serialises journal writes from the phone
+	towerExec  func(ctx context.Context, argv []string) (int, string) // test seam; nil = exec
+	towerLast  map[string]time.Time                                   // reply dedup (tower.go)
+	typed      []typedReply                                           // typed answers until tower has them (tower_typed.go)
+	lostSends  []lostSend                                             // answers a restart left without a verdict
+	choices    map[string]choiceSend                                  // one tap per ask revision (tower_choices.go)
+	outbox     []*outItem                                             // answers until tower has them (tower_outbox.go); guarded by towerMu
+	outRunning bool                                                   // its worker runs; guarded by towerMu
+	outBad     error                                                  // the file could not be read, nor put aside
+	outWake    chan struct{}
+	outPace    time.Duration                                               // how often it looks
+	outOrphan  time.Duration                                               // how long an agent-deck that we no longer hear may still be at work
 	sessBuild  func(ctx context.Context, all bool) ([]byte, string, error) // test seam; nil = buildSessions
 	sess       *sessionsCache                                              // stale-while-revalidate session-list bodies (sessions.go)
 	lists      *listCache                                                  // TTL-cached session list (agent-deck web HTTP first, CLI fallback)
@@ -335,6 +341,9 @@ func newServer(cfg config, upstream *url.URL) *server {
 		views:     newViewCache(),
 		replies:   newReplyCache(),
 		pulse:     newStatuslineStore(cfg.homeDir),
+		outWake:   make(chan struct{}, 1),
+		outPace:   2 * time.Second,
+		outOrphan: outEnqueueFor,
 	}
 	s.phones = newPhoneLog(home)
 	s.hub.tap = s.phones.tap

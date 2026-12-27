@@ -161,7 +161,14 @@ func (s *server) childNative(ctx context.Context, se sessionInfo, now time.Time)
 	c.mu.Lock()
 	b, cached := c.bindings[key]
 	c.mu.Unlock()
-	if !cached || b.listed != se.ClaudeSessionID || now.Sub(b.at) >= envRecheckEvery {
+	memory := paneMemory(ctx)
+	if memory {
+		// The count on a card of the list: no tmux slot for it. What the watcher read of this session
+		// does, for the profile that it watches; nothing is kept, so opening the session reads it anew.
+		if id := s.replies.read(se.ID).envID; id != "" && profileFrom(ctx, s.cfg.profile) == s.cfg.profile {
+			b.envID = id
+		}
+	} else if !cached || b.listed != se.ClaudeSessionID || now.Sub(b.at) >= envRecheckEvery {
 		if se.TmuxSession != "" && se.SSHHost == "" {
 			if id, err := s.tmuxEnvironmentOnSocket(ctx, se.TmuxSocket, se.TmuxSession, "CLAUDE_SESSION_ID"); err == nil && id != "" {
 				b.envID = id
@@ -178,7 +185,7 @@ func (s *server) childNative(ctx context.Context, se sessionInfo, now time.Time)
 			break
 		}
 	}
-	if ctx.Err() != nil {
+	if memory || ctx.Err() != nil {
 		return native // do not pin a deadline-induced fallback for 60 s
 	}
 	c.mu.Lock()

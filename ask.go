@@ -122,6 +122,9 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request, slash bool) {
 	// Resolve to a concrete session id and reject unknown sessions early.
 	rctx, cancel := cliCtx(withProfile(r.Context(), req.Profile), 10*time.Second)
 	se, err := s.findSession(rctx, req.SessionID)
+	if err == nil && snapshotHarness(se.Tool) { // these get keys from here; agent-deck looks up the others itself
+		se, err = s.findSessionNow(rctx, req.SessionID)
+	}
 	cancel()
 	if err != nil {
 		httpError(w, http.StatusNotFound, err.Error())

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -29,20 +30,45 @@ type typedReply struct {
 	State   string `json:"state"`
 	Error   string `json:"error,omitempty"`
 	At      int64  `json:"at"`                // unix ms
-	Started bool   `json:"started,omitempty"` // handed to agent-deck: no longer certain that nothing was sent
+	Started bool   `json:"started,omitempty"` // when the outbox does not have it, nobody can say that it was not sent
+	Sum     string `json:"sum,omitempty"`     // of the text, once tower has it: the text itself goes
+	Why     string `json:"why,omitempty"`     // for the phone, never on disk: what a waiting one waits for
+}
+
+func textSum(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
+
+func (r *typedReply) settle(state, msg string) {
+	r.State, r.Error = state, msg
+	if state == choiceSent && r.Text != "" { // not a second time, after a crash
+		r.Text, r.Sum = "", textSum(r.Text)
+	}
+}
+
+func (r *typedReply) says(text string) bool {
+	return r.Text == text || r.Sum != "" && r.Sum == textSum(text)
 }
 
 func (s *server) typedPath() string {
 	return filepath.Join(stateDir(s.cfg.homeDir), "deck-remote-tower-replies.json")
 }
 
-// loadTypedLocked reads the records once. The queue died with the process that wrote them:
-// what was not handed over yet did not go out, of the rest nobody knows.
+// loadTypedLocked reads the records once. An answer in the outbox still goes. One that waits and is
+// not there is from a version without an outbox, or the outbox could not be read: what was certainly
+// not handed over did not go out, of the rest nobody knows.
 func (s *server) loadTypedLocked() {
 	if s.typed != nil {
 		return
 	}
+	s.loadOutboxLocked()
 	s.typed = []typedReply{}
+	// what waits in the outbox counts, also when this file lacks it
+	defer func() {
+		for _, it := range s.outbox {
+			if it.State == typedWaiting && it.Choice == nil && !slices.ContainsFunc(s.typed, func(r typedReply) bool { return r.ID == it.ID }) {
+				s.typed = append(s.typed, typedReply{ID: it.ID, Client: it.Client, Ask: it.Ask, Text: it.Text, State: typedWaiting, At: it.At, Started: true})
+			}
+		}
+	}()
 	b, err := os.ReadFile(s.typedPath())
 	if err != nil {
 		return
@@ -52,7 +78,7 @@ func (s *server) loadTypedLocked() {
 		s.typed = []typedReply{}
 	}
 	for i := range s.typed {
-		if r := &s.typed[i]; r.State == typedWaiting {
+		if r := &s.typed[i]; r.State == typedWaiting && !s.outWaitingLocked(r.ID) {
 			r.State, r.Error = choiceFailed, "deck-remote restarted before it was sent"
 			if r.Started {
 				r.State, r.Error = choiceUnknown, "deck-remote restarted while sending"
@@ -83,7 +109,7 @@ func (s *server) priorTyped(client, ask, text string) (typedReply, bool) {
 	defer s.towerMu.Unlock()
 	s.loadTypedLocked()
 	for _, r := range s.typed {
-		if client != "" && r.Ask == ask && r.Text == text && (r.Client == client || r.State == typedWaiting) {
+		if client != "" && r.Ask == ask && r.says(text) && (r.Client == client || r.State == typedWaiting) {
 			return r, true
 		}
 	}
@@ -142,6 +168,10 @@ func (s *server) typedSends(act bool) []typedReply {
 	s.loadTypedLocked()
 	out := make([]typedReply, len(s.typed))
 	for i, r := range s.typed {
+		if it := s.outItemLocked(r.ID); it != nil && r.State == typedWaiting {
+			r.Why = it.Why
+		}
+		r.Sum = ""
 		if !act {
 			r.Text, r.Error, r.Client = "", "", ""
 		}
@@ -153,8 +183,8 @@ func (s *server) typedSends(act bool) []typedReply {
 // lostSend is an answer that a restart left without a verdict.
 type lostSend struct{ ask, state string }
 
-// resumeTowerSends runs once at start: answers that were under way when the process stopped
-// get their verdict now, with a notice, not when somebody happens to look.
+// resumeTowerSends runs once at start: the answers that wait go on, and those of which a version
+// without an outbox left no trace get their verdict now, with a notice, not when somebody looks.
 func (s *server) resumeTowerSends() {
 	if s.tower == nil {
 		return
@@ -169,6 +199,7 @@ func (s *server) resumeTowerSends() {
 		s.saveChoicesLocked()
 	}
 	s.towerMu.Unlock()
+	s.kickOutbox()
 	for _, l := range lost {
 		s.notifyTowerSend(l.ask, l.state)
 	}

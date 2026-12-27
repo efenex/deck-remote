@@ -238,10 +238,11 @@ test('all tab refresh buttons stop spinning and toast when the host stops respon
     assert.equal(env.els.get(sel).disabled, false);
     assert.ok(env.ctx.document.body.children.some(c => c.innerHTML.includes(label + ' refresh failed') && c.innerHTML.includes('Host did not respond')));
   }
-  assert.match(env.els.get('#towerAsOf').textContent, /2026-10-25T15:02:00Z.*OFFLINE \/ STALE/);
+  assert.match(env.els.get('#towerAsOf').textContent, /^Data from 25 Oct \d\d:02 · [\d.]+ d ago$/, 'a time for a person; three slow answers are no lost connection');
+  assert.equal(env.els.get('#connStrip').hidden, true, 'and no bar');
 });
 
-test('event stream retries have an owned deadline and growing, visible attempts', async () => {
+test('event stream retries have an owned deadline and grow, without a red bar', async () => {
   const env = makeEnv([]);
   const sockets = [], timers = new Map(); let seq = 0;
   env.ctx.EventSource = function () { this.close = () => {}; sockets.push(this); };
@@ -250,16 +251,33 @@ test('event stream retries have an owned deadline and growing, visible attempts'
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
   await new Promise(r => setImmediate(r));
   for (let i = 1; i <= 3; i++) {
+    const n = sockets.length;
     sockets.at(-1).onerror();
-    assert.match(env.els.get('#connText').textContent, new RegExp('attempt ' + i + '.*next retry in'));
+    assert.ok(!/bad/.test(env.els.get('#connStrip').className), 'red after ' + i);
     const retry = [...timers.entries()].find(([, t]) => t.delay === Math.min(30000, 1000 * 2 ** i));
     assert.ok(retry, 'retry scheduled');
     timers.delete(retry[0]); retry[1].fn();
+    assert.equal(sockets.length, n + 1);
   }
-  assert.match(env.els.get('#connText').textContent, /Host may be asleep/);
   sockets.at(-1).onopen();
   assert.equal(env.els.get('#connStrip').hidden, true);
   assert.ok(![...timers.values()].some(t => t.delay === 12000), 'connection deadline cleared on recovery');
+});
+
+test('a 502 of the proxy is no word from the server, its own error is; a stream that is opened again catches up', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const i = src.indexOf('  async function api('), body = src.slice(i, src.indexOf('\n  }\n', i) + 4);
+  const run = async (status, text, fail) => {
+    const seen = { heard: 0, started: 0 }, connection = { lastContact: 0 };
+    const api = new Function('fetch', 'DeckNetwork', 'connection', 'heard', 'startStreams', 'evRC', 'renderConnection', 'authHeaders', 'withProfileParam', body + 'return api;')(
+      async () => { if (fail) throw new Error('Failed to fetch'); return { status, ok: false, text: async () => text }; }, require('./network.js'), connection, () => { seen.heard++; }, () => { seen.started++; }, { readyState: 1 }, () => {}, () => ({}), (p) => p);
+    await assert.rejects(api('GET', '/x'));
+    return Object.assign(seen, { lost: connection.lost });
+  };
+  return Promise.all([run(502, 'Bad Gateway'), run(502, '{"error":"session list unavailable"}'), run(404, 'no'), run(0, '', true)]).then(([proxy, own, no, gone]) => {
+    assert.deepEqual([proxy.heard, own.heard, no.heard], [0, 1, 1]);
+    assert.deepEqual([gone.started, gone.lost], [1, true]);
+  });
 });
 
 // A synced agent-deck view filter hides rows from /api/rc/sessions; the unfiltered

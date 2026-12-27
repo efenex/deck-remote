@@ -80,3 +80,19 @@ test('an older read does not undo a verdict; a refusal is a refusal', () => {
   s.refused('a', d, true, 'read-only token');
   assert.match(s.view('a').text, /^Not delivered \(read-only token\)/);
 });
+
+test('a waiting answer says from when and what for, never "send it again"', () => {
+  const s = make(storage()), at = Date.now();
+  const c = s.begin('a', 'yes');
+  s.accepted('a', c, { requestId: 'r1' });
+  assert.equal(s.view('a').text, 'Waiting for tower: “yes”');
+  s.waiting('a', 'r1', at, 'tower is busy');
+  const v = s.view('a');
+  assert.match(v.text, /^Waiting for tower since \d\d:\d\d, tower is busy: “yes”$/);
+  assert.ok(!v.resend && !v.restore && s.busy('a', 'yes'));
+  s.sync([{ id: 'r1', client: c, ask: 'a', text: 'yes', state: 'waiting', at, why: 'tower is not running' }]);
+  assert.match(s.view('a').text, /tower is not running/);
+  s.sync([{ id: 'r1', client: c, ask: 'a', state: 'sent', at }]); // the server no longer has the text
+  assert.equal(s.takeDelivered('a'), 'yes');
+  assert.equal(s.view('a').text, 'Delivered to tower: “yes”');
+});

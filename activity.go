@@ -152,6 +152,18 @@ func (s *server) liveActivity(ctx context.Context, se sessionInfo) activityInfo 
 	return snap.Activity
 }
 
+// The session list takes the activity from memory. Captures are paced at two a second for the whole
+// server (tmuxbudget.go), so a list that captured each of 75 live panes took 37 s and more, on an idle
+// machine too, and took those slots from the watcher, which captures the same panes. What the watcher
+// has not seen yet is left out, as for a capture that the budget refuses.
+type paneMemoryKey struct{}
+
+func withPaneMemory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, paneMemoryKey{}, true)
+}
+
+func paneMemory(ctx context.Context) bool { return ctx.Value(paneMemoryKey{}) != nil }
+
 func (s *server) observeActivity(ctx context.Context, se sessionInfo, pane string, paneOK bool) observation {
 	obs := observation{sampledAt: time.Now()}
 	if !paneOK {
@@ -160,7 +172,11 @@ func (s *server) observeActivity(ctx context.Context, se sessionInfo, pane strin
 			obs.Activity.Stalled = false
 			return obs
 		}
-		pane, obs.paneErr = s.paneFor(ctx, se)
+		if paneMemory(ctx) {
+			obs.paneErr = errTmuxThrottled
+		} else {
+			pane, obs.paneErr = s.paneFor(ctx, se)
+		}
 		if obs.paneErr != nil {
 			if st, ok := s.acts.get(se.ID); ok {
 				obs.Activity, obs.cachedStall = st.info(), st.Stalled

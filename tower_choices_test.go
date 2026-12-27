@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,13 +20,18 @@ const choiceFixture = `{"generated_at":"2026-12-23T09:00:00Z","counts":{"waiting
 type choiceEnv struct {
 	s       *server
 	ov, log string
+	deck    deckFake
 	events  chan []byte
 	do      func(body string) (int, map[string]any)
 }
 
 func newChoiceEnv(t *testing.T, payload string, exit int) choiceEnv {
 	t.Helper()
-	bin, argvLog := fakeAdeckSend(t, payload, exit)
+	deck := newDeckFake(t)
+	if exit != 0 {
+		deck.put("refuse", payload)
+	}
+	bin, argvLog := deck.bin, filepath.Join(deck.dir, "argv")
 	dir := t.TempDir()
 	ov := filepath.Join(dir, "overview.json")
 	if err := os.WriteFile(ov, []byte(choiceFixture), 0o600); err != nil {
@@ -47,27 +53,43 @@ func newChoiceEnv(t *testing.T, payload string, exit int) choiceEnv {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	return choiceEnv{s: s, ov: ov, log: argvLog, events: events, do: do}
+	return choiceEnv{s: s, ov: ov, log: argvLog, deck: deck, events: events, do: do}
 }
 
+// result is the next verdict; what an answer waits for is skipped.
 func (e choiceEnv) result(t *testing.T) map[string]any {
 	t.Helper()
-	select {
-	case raw := <-e.events:
-		var ev map[string]any
-		if err := json.Unmarshal(raw[strings.Index(string(raw), "{"):strings.LastIndex(string(raw), "}")+1], &ev); err != nil {
-			t.Fatalf("event %s: %v", raw, err)
+	late := time.After(5 * time.Second)
+	for {
+		select {
+		case raw := <-e.events:
+			var ev map[string]any
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				t.Fatalf("event %s: %v", raw, err)
+			}
+			if ev["type"] != "tower-reply-waiting" {
+				return ev
+			}
+		case <-late:
+			t.Fatal("no tower-reply-result event")
+			return nil
 		}
-		return ev
-	case <-time.After(5 * time.Second):
-		t.Fatal("no tower-reply-result event")
-		return nil
+	}
+}
+
+// fillOutbox: as many answers wait as there is room for, and nobody hands them over.
+func (s *server) fillOutbox() {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	s.outbox = nil
+	for i := range outboxMax {
+		s.outbox = append(s.outbox, &outItem{ID: fmt.Sprint("full", i), State: typedWaiting, swapping: true})
 	}
 }
 
 func (e choiceEnv) sends() int {
 	b, _ := os.ReadFile(e.log)
-	return strings.Count(string(b), "session send")
+	return strings.Count(string(b), "session send ")
 }
 
 // forgetDup drops the 10 s same-text window, so a test sees what the choice record
@@ -99,7 +121,7 @@ func TestTowerChoiceOneSendPerRevision(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	e.s.handleTower(w, httptest.NewRequest("GET", "/api/rc/tower", nil))
-	if !strings.Contains(w.Body.String(), `"choice_sends":{"sync":{"rev":"r1","reply":"git sync two","state":"sent"}}`) {
+	if !strings.Contains(w.Body.String(), `"choice_sends":{"sync":{"rev":"r1","reply":"git sync two","state":"sent","t":`) {
 		t.Fatalf("overview lacks the record: %s", w.Body.String())
 	}
 	// the text field stays for another answer or a question
@@ -129,39 +151,26 @@ func TestTowerChoiceRefusesClosedAndChanged(t *testing.T) {
 	}
 }
 
-// Buttons come back only for agent-deck's own safe outcomes (notSentDeliveries, and a
-// menu_open refused before typing) and for a refusal that names no delivery at all.
+// The buttons come back only when nothing was typed. What may have been typed locks them.
 func TestTowerChoiceFailureReturnsOnlyWhenNothingLanded(t *testing.T) {
-	for _, c := range []struct {
-		delivery, msg, state string
-		retry                int
+	old := time.Now().Add(-outProofFor - time.Minute).UTC().Format(time.RFC3339Nano)
+	for name, c := range map[string]struct {
+		status, state string
+		retry         int
 	}{
-		{"target_busy", "another send held it", "failed", 202},
-		{"composer_blocked", "composer is occupied", "failed", 202},
-		{"acceptance_refused", "unresolved submission", "failed", 202},
-		{"menu_open", "input prompt unavailable; no keys typed", "failed", 202},
-		{"", "session 'tower' is not running", "failed", 202},
-		{"menu_open", "a permission dialog is open", "unknown", 409},
-		{"send_failed", "failed to send message", "unknown", 409},
-		{"line_too_long", "too long for one line", "unknown", 409},
-		{"typed_not_submitted", "typed", "unknown", 409},
-		{"no_evidence", "dropped", "unknown", 409},
-		{"pane_gone", "pane gone", "unknown", 409},
-		{"socket_write_failed", "do not resend", "unknown", 409},
-		{"deferred_target_busy", "never reported for a send", "unknown", 409},
-		{"a_state_of_tomorrow", "?", "unknown", 409},
+		"taken out on griffin":      {`"state":"cancelled"`, "failed", 202},
+		"the typing process died":   {`"state":"typed","settled":true,"verdict":"unknown","sent_at":"` + old + `"`, "unknown", 409},
+		"typed, no word from tower": {`"state":"typed","verdict":"unknown","sent_at":"` + old + `"`, "unknown", 409},
+		"confirmed, never read":     {`"state":"submitted","settled":true,"verdict":"delivered","sent_at":"` + old + `"`, "sent", 409},
 	} {
-		t.Run(c.delivery+"/"+c.state, func(t *testing.T) {
-			payload, err := json.Marshal(map[string]any{"success": false, "delivery": c.delivery, "error": c.msg})
-			if err != nil {
-				t.Fatal(err)
-			}
-			e := newChoiceEnv(t, strings.ReplaceAll(string(payload), `\u0027`, "'"), 1)
+		t.Run(name, func(t *testing.T) {
+			e := newChoiceEnv(t, "", 0)
+			e.deck.put("state", c.status)
 			if code, out := e.do(tapTwo); code != 202 {
 				t.Fatalf("tap: %d %v", code, out)
 			}
 			ev := e.result(t)
-			if ev["error"] == nil || ev["choice"].(map[string]any)["state"] != c.state {
+			if (ev["error"] == nil) != (c.state == "sent") || ev["choice"].(map[string]any)["state"] != c.state {
 				t.Fatalf("event %v", ev)
 			}
 			e.forgetDup()
@@ -178,22 +187,13 @@ func TestTowerChoiceFailureReturnsOnlyWhenNothingLanded(t *testing.T) {
 // L1: tower can tell that the ask was reworded while the tap waited for it.
 func TestTowerChoiceMessageNamesTheRevision(t *testing.T) {
 	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
-	stdin := e.log + ".stdin"
-	script := "#!/bin/sh\ncat >>" + stdin + "\necho >>" + stdin + "\necho '{\"success\":true}'\n"
-	if err := os.WriteFile(e.s.cfg.bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, body := range []string{tapTwo, `{"ask":"sync","text":"a typed one"}`} {
 		if code, out := e.do(body); code != 202 {
 			t.Fatalf("%s: %d %v", body, code, out)
 		}
 		e.result(t)
 	}
-	b, err := os.ReadFile(stdin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs := strings.Split(strings.TrimSpace(string(b)), "[deck-remote reply] ")[1:]
+	msgs := strings.Split(strings.TrimSpace(e.deck.get("in")), "[deck-remote reply] ")[1:]
 	if len(msgs) != 2 || !strings.Contains(msgs[0], "; ask revision r1; journal it") {
 		t.Fatalf("tap lacks the revision: %q", msgs)
 	}
@@ -204,9 +204,7 @@ func TestTowerChoiceMessageNamesTheRevision(t *testing.T) {
 
 func TestTowerChoiceQueueFullReleases(t *testing.T) {
 	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
-	e.s.queue.mu.Lock()
-	e.s.queue.q["tower:tower"] = make(chan func())
-	e.s.queue.mu.Unlock()
+	e.s.fillOutbox()
 	for i := 0; i < 2; i++ {
 		if code, out := e.do(tapTwo); code != 503 {
 			t.Fatalf("try %d: %d %v", i, code, out)
@@ -245,9 +243,10 @@ func TestTowerModelPassesChoicesThrough(t *testing.T) {
 
 func TestTowerChoiceSurvivesRestart(t *testing.T) {
 	e := newChoiceEnv(t, `{"success":true,"delivery":"queued_socket"}`, 0)
-	if _, _, free := e.s.reserveChoice("sync", "r1", "git sync two", nil); !free {
+	if _, _, free := e.s.reserveChoice("sync", "r1", "git sync two", true, nil); !free {
 		t.Fatal("reserve")
 	}
+	e.s.keepChoices()
 	e.s.towerMu.Lock()
 	e.s.choices = nil // a new process
 	e.s.towerMu.Unlock()
