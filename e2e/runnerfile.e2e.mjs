@@ -239,7 +239,7 @@ else:
     await shot('7-run');
     put('gate.json', { pending: true, step: 0, attempt: 2, kind: 'look-first', nonce: '1'.repeat(32), title: 'Say hello', class: 'prog', body: LINE, decisions: ['quit'] });
     await sheet.locator('[data-rm="gate"]', { hasText: 'Look first' }).waitFor({ timeout: 15e3 });
-    assert.deepStrictEqual(await sheet.locator('[data-rm="gate"] button').allTextContents(), ['Quit']);
+    assert.deepStrictEqual(await sheet.locator('[data-rm="gate"] button').allTextContents(), ['Close']);
     await shot('8-gate-look-first');
     setVerify((r) => { r.elevation = { state: 'ended', reason: 'setting-changed' }; });
     await sheet.locator('[data-rm="gate"]', { hasText: 'setting for runner files changed' }).waitFor({ timeout: 15e3 });
@@ -262,7 +262,7 @@ else:
   await t.test('a good run stays on screen with its output, until it is closed', async () => {
     await begin('a');
     finished({ state: 'done', rc: 0 });
-    await sheet.locator('[data-rm="gate"]', { hasText: 'Done: the script ran to its end' }).waitFor({ timeout: 15e3 });
+    await sheet.locator('[data-rm="gate"]', { hasText: '✓ Ran on testbox' }).waitFor({ timeout: 15e3 });
     await sheet.locator('[data-rm="out"]', { hasText: 'hello world' }).waitFor({ timeout: 15e3 });
     assert.strictEqual(await sheet.locator('[data-rm="out"]').textContent(), 'hello world\nsecond line\n');
     assert.strictEqual(await sheet.locator('[data-rm="banner"]').textContent(), 'Say hello · done');
