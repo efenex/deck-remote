@@ -395,6 +395,10 @@ func testServer(t *testing.T, cfg config) *server {
 			s.outbox = []*outItem{}
 		}
 		s.towerMu.Unlock()
+		select {
+		case s.outWake <- struct{}{}:
+		default:
+		}
 		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 			s.towerMu.Lock()
 			runs := s.outRunning
