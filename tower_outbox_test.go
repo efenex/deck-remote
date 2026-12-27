@@ -340,9 +340,19 @@ func TestReplacingWithAHeavyAnswerNeedsItsOwnFaceID(t *testing.T) {
 	if w := h.s.choiceSends()["card"]; w.Reply != "card heavy" || w.State != choiceSending || !w.Swap {
 		t.Fatalf("the waiting one: %+v", w)
 	}
-	b := tap("card bare", m{"after": 0})
-	b["assertion"] = h.faceID(t, h.tok, h.a, b)
-	waitUntil(t, "the replacement", func() bool { code, _ := h.post(h.tok, b); return code == 202 })
+	// refused while the first one is just being handed over; each tap has a Face ID of its own
+	waitUntil(t, "the replacement", func() bool {
+		b := tap("card bare", m{"after": 0})
+		h.pk.clock = h.pk.clock.Add(time.Minute)
+		w := h.pk.req("POST", "/api/rc/tower/reply/challenge", h.tok, b)
+		if w.Code != 200 {
+			return false
+		}
+		h.a.count++
+		b["assertion"] = h.a.get(t, h.pk.options(w))
+		code, _ := h.post(h.tok, b)
+		return code == 202
+	})
 	h.deck.put("refuse", "")
 	if ev := h.result(t); ev["state"] != "sent" || ev["choice"].(m)["reply"] != "card bare" {
 		t.Fatalf("event %v", ev)
