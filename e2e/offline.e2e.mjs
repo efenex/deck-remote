@@ -39,7 +39,7 @@ test('phone: offline refresh feedback, transcript failure and resume layout reco
   assert.doesNotMatch(await note.getAttribute('class'), /bad/, 'nothing came for less than a minute: not red');
   if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/no-connection-short.png' });
   await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 61000; });
-  await note.getByText(/^(griffin|the server) has not answered since \d\d:\d\d, trying again · list \d+ min old$/).waitFor();
+  await note.getByText(/^No connection to (griffin|the server)\. Is Tailscale on\? If it is, (griffin|the server) does not answer\. Last contact: \d\d:\d\d$/).waitFor();
   assert.match(await note.getAttribute('class'), /bad/);
   if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/no-connection-long.png' });
   await page.click('#sheetCheckPerm');

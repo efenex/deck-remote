@@ -407,6 +407,10 @@ func (s *server) sendNamedKey(ctx context.Context, id, key string) error {
 	return err
 }
 
+// errNoSession: a list was read and the session is not in it. Every other error of findSession says
+// nothing about the session.
+var errNoSession = errors.New("not found")
+
 // findSession resolves an id-or-title to a sessionInfo via the list.
 func (s *server) findSession(ctx context.Context, idOrTitle string) (sessionInfo, error) {
 	if se, err := s.findSessionMax(ctx, idOrTitle, listStaleMax); err == nil {
@@ -430,7 +434,7 @@ func (s *server) findSessionMax(ctx context.Context, idOrTitle string, stale tim
 			return se, nil
 		}
 	}
-	return sessionInfo{}, fmt.Errorf("session %q not found", idOrTitle)
+	return sessionInfo{}, fmt.Errorf("session %q %w", idOrTitle, errNoSession)
 }
 
 // cliCtx returns a context with a sane default timeout for quick CLI calls.

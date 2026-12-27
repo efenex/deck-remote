@@ -51,17 +51,23 @@ test('notificationclick: a cold start URL carries the session and kind, not only
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const code = source.slice(source.indexOf('  async function openNotification('), source.indexOf("  $('#inboxRefresh')"));
 
-function appEnv({ sheetOpenFor, sessions }) {
+function appEnv({ sheetOpenFor, sessions, api }) {
   const calls = [];
+  const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, remove() { calls.push('cardAway'); }, set textContent(t) { calls.push('says:' + t); } });
   const state = { sessions: new Map(sessions.map((id) => [id, { id }])), allSessions: new Map(), openSheetId: sheetOpenFor || null };
   let sheet = !!sheetOpenFor;
   const ctx = {
-    state, inbox: { focusId: null }, NEEDS_KINDS: new Set(['approval', 'question', 'stall']),
-    $: (sel) => (sel === '#sheet' && sheet ? {} : null),
+    state, inbox: { focusId: null, items: [] }, NEEDS_KINDS: new Set(['approval', 'question', 'stall']),
+    $: (sel, root) => (root ? node() : sel === '#sheet' && sheet ? {} : null),
     closeSheet: () => { calls.push('closeSheet'); sheet = false; state.openSheetId = null; },
     showTab: (t) => calls.push('showTab:' + t),
     openSheet: (id) => { if (sheet) ctx.closeSheet(); sheet = true; state.openSheetId = id; calls.push('openSheet:' + id); },
-    loadSessions: async () => {}, api: async () => ({ sessions: [] }), toast: (t) => calls.push('toast:' + t),
+    lookupSession: (id) => state.sessions.get(id) || state.allSessions.get(id), putRow: (rows, s) => rows.set(s.id, s),
+    api: async (m, p) => { calls.push('api:' + p); if (api) return api(p); throw Object.assign(new Error('gone'), { status: 404, data: { gone: true } }); },
+    DeckRecovery: require('./recovery.js'), connectionNow: () => ({ lastContact: 0 }), connection: { offline: true }, connectionBack: new Set(), listFreshness: { at: 0 }, tower: { host: 'griffin' },
+    hostName: () => 'griffin', onIOS: false, connActs: () => node(), el: node, document: { body: { appendChild() {} } }, setTimeout: () => 0, clearTimeout() {},
+    CURRENT_PROFILE: 'default', isInboxPrompt: () => true, cardResolved: () => false, loadInbox: async () => {}, closedBy: new Map(),
+    toast: (t) => calls.push('toast:' + t),
   };
   vm.runInNewContext(code + '\nthis.openNotification = openNotification;', ctx);
   return { ctx, calls, state };
@@ -85,9 +91,16 @@ test('tap on a reply shows the inbox entry and closes the sheet that covered it'
 test('tap on an approval for a session that is gone falls back to the inbox entry', async () => {
   const e = appEnv({ sheetOpenFor: null, sessions: ['tower'] });
   await e.ctx.openNotification('n3', 'gone', 'approval');
-  assert.ok(e.calls.some((c) => c.startsWith('toast:')));
+  assert.ok(e.calls.includes('says:This session is gone'), e.calls.join(' | '));
   assert.equal(e.calls[e.calls.length - 1], 'showTab:inbox');
   assert.equal(e.ctx.inbox.focusId, 'n3');
+});
+
+test('a session that is not on this phone is asked for by its id, not by the list', async () => {
+  const e = appEnv({ sessions: ['tower'], api: async () => ({ profile: 'default', session: { id: 'new' } }) });
+  await e.ctx.openNotification('n4', 'new', 'approval');
+  assert.deepEqual(e.calls.filter((c) => c.startsWith('api:')), ['api:/api/rc/status?id=new']);
+  assert.equal(e.state.openSheetId, 'new');
 });
 
 // --- approval card countdown -----------------------------------------------------------
