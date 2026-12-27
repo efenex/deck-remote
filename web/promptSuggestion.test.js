@@ -32,7 +32,7 @@ function setup(tool = 'claude') {
   const noop = () => {};
   const s = { id: 's1', tool, capabilities: { ask: true, images: true } };
   const state = { openSheetId: s.id, sessions: new Map([[s.id, s]]), lastWorking: new Map() };
-  const ctx = { el, $: get, Event, state, window: { innerHeight: 600 }, ACTIVITY_MS: 3000, CURRENT_PROFILE: 'default',
+  const ctx = { connActs: () => el('span'), connAgain: noop, el, $: get, Event, state, window: { innerHeight: 600 }, ACTIVITY_MS: 3000, CURRENT_PROFILE: 'default',
     Date: { now: () => now }, setTimeout: noop, setInterval(fn) { tick = fn; return fn; }, stopActivityPoll: noop,
     renderConnection: noop, renderLiveActivity: noop, renderConvo: noop, loadHistory: noop, checkAttention: noop,
     syncAttentionFromProbe: noop, reconcileTranscriptTail: noop, onCodeAction: noop, updateSlashPop: noop, hideSlashPop: noop,

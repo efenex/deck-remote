@@ -159,6 +159,13 @@ func (s *server) listIsNew(profile string) bool {
 	return time.Since(s.lists.m[profile].at) < 2*watchInterval
 }
 
+// listAt is when the list that is held for this profile came in.
+func (s *server) listAt(profile string) time.Time {
+	s.lists.mu.Lock()
+	defer s.lists.mu.Unlock()
+	return s.lists.m[profile].at
+}
+
 // listSessionsMax waits for a new list when the last one is older than stale.
 func (s *server) listSessionsMax(ctx context.Context, stale time.Duration) ([]sessionInfo, error) {
 	profile := profileFrom(ctx, s.cfg.profile)

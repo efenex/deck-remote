@@ -93,7 +93,7 @@
     }
     try {
       return await DeckNetwork.request(fetch, withProfileParam(path), opts, async (res) => {
-        if (res.status < 500) heard();
+        if (res.status < 500) heard(); else connection.proxyAt = Date.now(); // taken back below when it is the server's own error
         if (res.status === 401) {
           // A refresh is not a request to unpair. Keep the credential and drafts;
           // Settings still offers the explicit Forget token action for re-pairing.
@@ -105,7 +105,7 @@
         const text = await res.text();
         if (raw && res.ok) return text;
         if (text) { try { data = JSON.parse(text); } catch (_) { data = { raw: text }; } }
-        if (res.status >= 500 && data && typeof data.error === 'string') heard(); // its own error, not that of a proxy in front of a dead server
+        if (res.status >= 500 && data && typeof data.error === 'string') { connection.proxyAt = 0; heard(); } // its own error, not that of a proxy in front of a dead server
         if (!res.ok) {
           const msg = (data && (data.error || data.raw)) || ('HTTP ' + res.status);
           const e = new Error(msg);
@@ -569,7 +569,7 @@
   const during = (node, run, o) => (node && node.after ? DeckTaps.during(node, run, Object.assign({ doc: document, word: () => waitWord('send') }, o)) : run());
   const later = (fn) => setTimeout(fn, DeckTaps.SLOW_MS + 30);
 
-  const tower = { enabled: false, host: '', data: null, model: null, mtime: '', act: false, actReason: '', unseen: false, loaded: false, open: new Set(), localFold: new Map(), runRo: false, runMut: false, runProg: false, profPower: false, runLocal: new Map(),
+  const tower = { enabled: false, host: localStorage.getItem('dr-host') || '', data: null, model: null, mtime: '', act: false, actReason: '', unseen: false, loaded: false, open: new Set(), localFold: new Map(), runRo: false, runMut: false, runProg: false, profPower: false, runLocal: new Map(),
     // BACKLOG section (backlog.js): collapsed by default; the row whose defer picker is open;
     // request ids posted from this tab (shown "queued with tower" until the overview has them).
     backlogOpen: false, backlogDefer: null, backlogQueued: new Set(),
@@ -641,6 +641,7 @@
       tower.act = !!(who.value.actions_enabled && who.value.act && !who.value.would_refuse);
       tower.actReason = who.value.would_refuse || '';
       tower.host = who.value.host || '';
+      try { localStorage.setItem('dr-host', tower.host); } catch (_) {}
       // run-bang phase 1: Run needs act (above) AND the run:ro cap; the server checks both again.
       tower.runRo = tower.act && (who.value.caps || []).includes('run:ro');
       tower.runMut = tower.act && (who.value.caps || []).includes('run:mut');
@@ -2159,7 +2160,11 @@
     }
     rows.set(id, row);
   }
-  function listed(n) { return !n.sessionId || !state.sessions.size || !!lookupSession(n.sessionId); }
+  // Not in the list of this phone: that only says something when the list is newer than the entry, and complete.
+  function listed(n) {
+    return !n.sessionId || !state.sessions.size || !!lookupSession(n.sessionId) || n.at > listFreshness.at ||
+      !!(state.view && state.view.hidden > 0) && !state.showAll && !state.allSessions.size;
+  }
   function updateInbox(changed = false) {
     // Don't rebuild the list on every poll while someone is reading it.
     for (const n of inbox.items) {
@@ -2363,35 +2368,102 @@
   // one that rang.
   async function openNotification(id, sessionId, kind) {
     if (sessionId && NEEDS_KINDS.has(kind)) {
-      if (await openSession(sessionId)) return;
+      if (await openSession(sessionId, id)) return;
     }
     if ($('#sheet')) closeSheet();
     inbox.focusId = id || null;
     showTab('inbox');
   }
-  // Open a session's sheet, loading the session list first when the app was
-  // cold-started from a notification (openSheet is a no-op for unknown ids).
-  async function openSession(id) {
+  // Open a session's sheet. A session that this phone does not have in its list (a cold start, a new
+  // session, one that the agent-deck filter hides, another profile) is asked for by its id: a list
+  // that is old or did not come says nothing about it. note: the notification that was tapped.
+  // false: it is not open, and a card on the screen says why.
+  async function openSession(id, note) {
     if (!id) return false;
-    if (!state.sessions.has(id)) {
-      try { await loadSessions(false); } catch (_) {}
-    }
-    if (!state.sessions.has(id) && state.allSessions.has(id)) putRow(state.sessions, state.allSessions.get(id));
-    if (!state.sessions.has(id)) {
-      // Hidden by the synced agent-deck filter: fetch it unfiltered.
-      try {
-        const r = await api('GET', '/api/rc/sessions?all=1');
-        const s = ((r && r.sessions) || []).find((x) => x.id === id);
-        if (s) putRow(state.sessions, s);
-      } catch (_) {}
-    }
-    if (!state.sessions.has(id)) {
-      toast('Session not found', 'It may have been removed, or it belongs to another profile.');
-      return false;
-    }
+    dropSeek();
+    const row = lookupSession(id);
+    if (!row) return seekSession(seek = { id, note, tries: 0, el: null, timer: null, go: null });
+    if (!state.sessions.has(id)) putRow(state.sessions, row);
+    return showSession(id, note);
+  }
+  function showSession(id, note) {
     showTab('deck');
     if (state.openSheetId !== id || !$('#sheet')) openSheet(id);
+    if (note) sayClosed(note);
     return true;
+  }
+  let seek = null; // the session that is being looked for; its card is on the screen
+  function dropSeek() {
+    if (!seek) return;
+    clearTimeout(seek.timer);
+    connectionBack.delete(seek.go);
+    if (seek.el) seek.el.remove();
+    seek = null;
+  }
+  async function seekSession(f, quiet) {
+    const n = ++f.tries;
+    clearTimeout(f.timer);
+    if (!quiet) paintSeek(f, { busy: true, title: 'Opening the session…', text: 'Asking ' + hostName() + ' for it.' });
+    let row = null, profile = '', err = null;
+    try {
+      const r = await api('GET', '/api/rc/status?id=' + encodeURIComponent(f.id));
+      row = r && r.session; profile = (r && r.profile) || '';
+      if (!row) err = new Error('no answer about this session'); // an older server
+    } catch (e) { err = e; }
+    if (seek === f && err && err.status !== 401 && (err.status || !connection.offline) && !(err.data && err.data.gone)) {
+      try { // the last list that the server made may have it
+        const r = await api('GET', '/api/rc/sessions?all=1');
+        row = ((r && r.sessions) || []).find((x) => x.id === f.id) || null;
+      } catch (_) {}
+    }
+    if (seek !== f) return true; // he went on to something else, or another try found it
+    if (row) {
+      dropSeek();
+      if (profile && CURRENT_PROFILE && profile !== CURRENT_PROFILE) {
+        onProfileChange(profile);
+        renderProfileSelector();
+        toast('Profile: ' + profile, 'This session belongs to it.');
+      }
+      putRow(state.sessions, row);
+      return showSession(f.id, f.note);
+    }
+    if (n !== f.tries) return false; // a newer try is under way
+    const s = DeckRecovery.seekState(err, connectionNow(), listFreshness, tower.host);
+    paintSeek(f, s);
+    if (s.gone && f.note) sayClosed(f.note);
+    if (s.again) {
+      connectionBack.delete(f.go);
+      f.go = () => { if (seek === f) seekSession(f, true); };
+      connectionBack.add(f.go);
+      f.timer = setTimeout(f.go, 5000);
+    }
+    return false;
+  }
+  function paintSeek(f, s) {
+    if (!f.el) {
+      f.el = el('div', 'seek');
+      f.el.setAttribute('role', 'status');
+      const x = el('button', 'seek-x', '×');
+      x.type = 'button'; x.setAttribute('aria-label', 'Close');
+      x.addEventListener('click', dropSeek);
+      const acts = connActs(() => seekSession(f, true));
+      f.el.append(x, el('div', 'pt-title'), el('div', 'pt-body'), acts);
+      document.body.appendChild(f.el);
+    }
+    $('.pt-title', f.el).textContent = s.title;
+    $('.pt-body', f.el).textContent = s.text;
+    $('.conn-acts', f.el).hidden = !s.again;
+    $('.conn-ts', f.el).hidden = !s.away || !onIOS;
+  }
+  // A question that was tapped after it was closed: say so, over whatever is open now.
+  async function sayClosed(note) {
+    const entry = () => inbox.items.find((n) => n.id === note && isInboxPrompt(n));
+    if (!entry() || !cardResolved(entry())) await loadInbox();
+    const n = entry();
+    if (!n || !cardResolved(n)) return;
+    const by = closedBy.get(n.id);
+    toast(by === 'phone' ? 'Already answered from the phone' : 'This question is no longer open',
+      (n.title ? n.title + ': ' : '') + (by === 'phone' ? 'nothing left to do.' : by === 'gone' ? 'its session or pane ended.' : 'it was answered somewhere else, or it went away by itself.'));
   }
   $('#inboxRefresh').addEventListener('click', () => refreshButton($('#inboxRefresh'), 'Inbox refresh', refreshInbox));
   $('#inboxMarkRead').addEventListener('click', () => markAllRead());
@@ -2917,6 +2989,7 @@
     const s = state.sessions.get(id);
     if (!s) return;
 
+    dropSeek(); // he opened something himself
     if ($('#sheet')) closeSheet();
     state.openSheetId = id;
     markSeen(id);
@@ -3051,6 +3124,7 @@
     const connectionNote = el('div', 'conn bad');
     connectionNote.id = 'sheetConnection';
     connectionNote.setAttribute('role', 'status');
+    connectionNote.append(el('span', 'conn-text'), connActs(connAgain));
     sheet.appendChild(connectionNote);
     renderConnection();
     const convo = el('div', 'convo');
@@ -4514,19 +4588,38 @@
     if (evRC) { evRC.close(); evRC = null; }
   }
 
-  function setConn(text, cls) {
+  function setConn(text, cls, away) {
     const led = $('#titleLed');
     if (led) { led.className = 'title-led' + (cls ? ' ' + cls : ''); led.title = text; }
     const strip = $('#connStrip');
     if (strip) { strip.className = 'conn ' + cls; strip.hidden = cls === 'live'; $('#connText').textContent = text; }
     const sheet = $('#sheetConnection');
-    if (sheet) { sheet.className = 'conn ' + cls; sheet.hidden = cls === 'live'; sheet.textContent = text; }
+    if (sheet) { sheet.className = 'conn ' + cls; sheet.hidden = cls === 'live'; $('.conn-text', sheet).textContent = text; }
+    for (const n of [strip, sheet]) if (n) $('.conn-acts', n).hidden = !away;
   }
+  // "Try again", and on an iPhone a way to the Tailscale app. A link cannot switch it on
+  // (tailscale/tailscale#14679). That this one opens the app on iOS is what Tailscale's support told others
+  // (delize/tailscale-chrome-helper#1); not tried on an iPhone here.
+  const onIOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '') || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  function connActs(again) {
+    const box = el('span', 'conn-acts'), go = el('button', 'conn-again', 'Try again'), ts = el('a', 'conn-ts', 'Open Tailscale');
+    go.type = 'button';
+    go.addEventListener('click', (e) => { e.stopPropagation(); during(go, again, { say: 'Trying…' }); });
+    ts.href = 'tailscale://navigate/main/devices';
+    ts.hidden = !onIOS;
+    box.hidden = true;
+    box.append(go, ts);
+    return box;
+  }
+  // Without a new start of the clock in hostState: the line stays until something came.
+  function connAgain() { connection.failures = 0; startStreams(); return resyncAll(); }
+  if ($('#connStrip')) $('#connStrip').append(connActs(connAgain));
+  const connectionNow = () => Object.assign({ noNetwork: navigator.onLine === false }, connection);
   const listFreshness = { at: 0, cached: false, serverStale: false, loading: false, error: '', denied: false };
   function renderConnection() {
     if (document.visibilityState !== 'visible') return; // the timers stand still: an old list means nothing
-    const now = DeckRecovery.hostState(connection, listFreshness, tower.host);
-    setConn(now.text, now.kind);
+    const now = DeckRecovery.hostState(connectionNow(), listFreshness, tower.host);
+    setConn(now.text, now.kind, now.away);
     const stamp = $('#towerAsOf');
     const gen = (tower.model || tower.data || {}).generated_at;
     if (stamp && gen) {
@@ -5548,10 +5641,9 @@
     checkVersion();
     setInterval(checkVersion, VERSION_RECHECK_MS);
     initTower().then(() => { if (tower.enabled) loadTower(); });
-    await Promise.all([loadProfiles(), loadSessions(true)]);
-    if (CURRENT_PROFILE !== profile0) await loadSessions(true); // profile defaulted/reset by loadProfiles
-    // Deep links from a tapped notification on a cold start (the service worker
-    // opens /?notif=<id>, or /?session=<id> for pushes from older servers).
+    // Deep links from a tapped notification on a cold start (the service worker opens /?notif=<id>, or
+    // /?session=<id> for pushes from older servers). Not after the lists: without a connection those take
+    // their full time, and what he tapped is known by its id.
     const params = new URL(location.href).searchParams;
     if (params.has('notif')) {
       const u = new URL(location.href);
@@ -5561,6 +5653,8 @@
     } else if (params.has('session')) {
       openSession(params.get('session'));
     }
+    await Promise.all([loadProfiles(), loadSessions(true)]);
+    if (CURRENT_PROFILE !== profile0) await loadSessions(true); // profile defaulted/reset by loadProfiles
     refreshPushUI();
   }
 

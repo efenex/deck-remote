@@ -965,10 +965,25 @@ test('Inbox hidden_row_arrival_enables_open', async () => {
   const refreshing = env.listeners.get('#inboxRefresh').click();
   await new Promise(resolve => setImmediate(resolve));
   const card = () => env.els.get('#inboxList').children.find(c => c.dataset.id === 'n');
-  assert.match(card().innerHTML, /Session no longer listed/);
+  assert.doesNotMatch(card().innerHTML, /no longer listed/, 'the full list is not here yet: nothing is known');
   release();
   await refreshing;
   assert.match(card().innerHTML, /Open session/);
+});
+
+test('Inbox says "no longer listed" only from a list that is newer than the entry', async () => {
+  for (const [name, at, gone] of [['rang after the list was made', Date.now() + 60000, false], ['the list is newer', 1000, true]]) {
+    const env = makeEnv([{ id: 'n', at, sessionId: 'new', kind: 'approval' }], null, async u => {
+      if (u.startsWith('/api/rc/sessions')) return { sessions: [{ id: 'other', title: 'Other' }] };
+    });
+    env.ctx.DeckThread = require('./thread.js');
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), env.ctx);
+    env.els.get('#screenInbox').hidden = false;
+    await new Promise(resolve => setImmediate(resolve));
+    await env.listeners.get('#inboxRefresh').click();
+    const card = env.els.get('#inboxList').children.find(c => c.dataset.id === 'n');
+    assert.equal(/no longer listed/.test(card.innerHTML), gone, name);
+  }
 });
 
 test('Inbox probes at most four sessions and skips only missing rows', async () => {

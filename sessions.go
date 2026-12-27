@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -191,39 +193,7 @@ func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, e
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			rctx, rc := context.WithTimeout(ctx, 5*time.Second)
-			defer rc()
-			adapter := s.adapterFor(sessions[i])
-			snap, snapErr := s.snapshot(rctx, sessions[i], "", false)
-			if snapErr == nil {
-				if snap.DegradedReason == "" {
-					sessions[i].Capabilities = adapter.Capabilities(rctx, sessions[i])
-				}
-				sessions[i].LastReply = preview(snap.LastReply, 160)
-				sessions[i].LastActivity = snap.LastActivity
-				sessions[i].Working = snap.Activity.Working
-				sessions[i].Activity = snap.Activity.Activity
-				sessions[i].CurrentTool = snap.Activity.CurrentTool
-				sessions[i].Stalled = snap.Activity.Stalled
-				sessions[i].State = snap.State
-				sessions[i].DegradedReason = snap.DegradedReason
-			}
-			sessions[i].Capabilities.Images = photoHarness(sessions[i].Tool) && sessions[i].SSHHost == ""
-			sessions[i].Capabilities.Subagents = childCapabilities(sessions[i])
-			sessions[i].Subagents = s.childSummary(rctx, sessions[i])
-			attn, ok := s.attn.get(sessions[i].ID)
-			sessions[i].AttentionState = "none"
-			if !ok || attn.Unavailable {
-				sessions[i].AttentionState = "unknown"
-			} else if attn.Pending {
-				sessions[i].AttentionState = "pending"
-			}
-			sessions[i].AttentionObs, sessions[i].PromptID = attn.Obs, attn.PromptID
-			sessions[i].NeedsAttention = attn.Pending
-			sessions[i].AttentionKind, sessions[i].AttentionN = "", 0
-			if attn.Pending {
-				sessions[i].AttentionKind, sessions[i].AttentionN = attn.Kind, len(attn.Questions)
-			}
+			s.fillRow(ctx, &sessions[i])
 		}(i)
 	}
 	wg.Wait()
@@ -244,6 +214,43 @@ func (s *server) buildSessions(ctx context.Context, all bool) ([]byte, string, e
 	}
 	timing := "list;dur=" + ms(tList) + ", snapshots;dur=" + ms(tSnap) + ", view;dur=" + ms(tView) + ", build;dur=" + ms(time.Since(t0))
 	return body, timing, nil
+}
+
+// fillRow adds to a row of agent-deck's list what the page shows of a session, best effort.
+func (s *server) fillRow(ctx context.Context, se *sessionInfo) {
+	rctx, rc := context.WithTimeout(ctx, 5*time.Second)
+	defer rc()
+	adapter := s.adapterFor(*se)
+	snap, snapErr := s.snapshot(rctx, *se, "", false)
+	if snapErr == nil {
+		if snap.DegradedReason == "" {
+			se.Capabilities = adapter.Capabilities(rctx, *se)
+		}
+		se.LastReply = preview(snap.LastReply, 160)
+		se.LastActivity = snap.LastActivity
+		se.Working = snap.Activity.Working
+		se.Activity = snap.Activity.Activity
+		se.CurrentTool = snap.Activity.CurrentTool
+		se.Stalled = snap.Activity.Stalled
+		se.State = snap.State
+		se.DegradedReason = snap.DegradedReason
+	}
+	se.Capabilities.Images = photoHarness(se.Tool) && se.SSHHost == ""
+	se.Capabilities.Subagents = childCapabilities(*se)
+	se.Subagents = s.childSummary(rctx, *se)
+	attn, ok := s.attn.get(se.ID)
+	se.AttentionState = "none"
+	if !ok || attn.Unavailable {
+		se.AttentionState = "unknown"
+	} else if attn.Pending {
+		se.AttentionState = "pending"
+	}
+	se.AttentionObs, se.PromptID = attn.Obs, attn.PromptID
+	se.NeedsAttention = attn.Pending
+	se.AttentionKind, se.AttentionN = "", 0
+	if attn.Pending {
+		se.AttentionKind, se.AttentionN = attn.Kind, len(attn.Questions)
+	}
 }
 
 func ms(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
@@ -290,19 +297,51 @@ func (s *server) handleReply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// GET /api/rc/status?id=<id|title> — quick status for one session.
+// findOrGone is findSession, but its errNoSession comes from a list that came in after this call began:
+// a list of a moment ago is new enough for everything else, not to say that a session does not exist.
+func (s *server) findOrGone(ctx context.Context, id string) (sessionInfo, error) {
+	asked := time.Now()
+	for {
+		se, err := s.findSession(ctx, id)
+		if !errors.Is(err, errNoSession) || s.listAt(profileFrom(ctx, s.cfg.profile)).After(asked) {
+			return se, err
+		}
+		select {
+		case <-time.After(listCacheTTL / 4):
+		case <-ctx.Done():
+			return sessionInfo{}, fmt.Errorf("session list: %w", ctx.Err())
+		}
+	}
+}
+
+// GET /api/rc/status?id=<id|title> — one session, as its row in the list. A tapped notification asks
+// this when the phone does not know the session. It is 404 with "gone" only when a list that was made
+// after the question does not have it; a list that could not be read is 502. The watcher rings for the
+// server's own profile, so a session that the asked profile does not have is looked for there too.
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
 		httpError(w, http.StatusBadRequest, "missing id")
 		return
 	}
-	ctx, cancel := cliCtx(withProfile(r.Context(), reqProfile(r)), 10*time.Second)
+	profile := profileFrom(withProfile(r.Context(), reqProfile(r)), s.cfg.profile)
+	ctx, cancel := cliCtx(withProfile(r.Context(), profile), 10*time.Second)
 	defer cancel()
-	se, err := s.findSession(ctx, id)
-	if err != nil {
-		httpError(w, http.StatusNotFound, err.Error())
+	se, err := s.findOrGone(ctx, id)
+	if errors.Is(err, errNoSession) && profile != s.cfg.profile {
+		profile = s.cfg.profile
+		ctx = withProfile(ctx, profile)
+		se, err = s.findOrGone(ctx, id)
+	}
+	if errors.Is(err, errNoSession) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "gone": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": se.ID, "title": se.Title, "status": se.Status, "tool": se.Tool})
+	if err != nil {
+		httpError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.fillRow(withPaneMemory(ctx), &se)
+	writeJSON(w, http.StatusOK, map[string]any{"id": se.ID, "title": se.Title, "status": se.Status, "tool": se.Tool,
+		"profile": profile, "session": se})
 }
