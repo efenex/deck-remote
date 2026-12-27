@@ -117,6 +117,8 @@ type runChallenge struct {
 	runnerSHA string
 	// a heavy answer only: exactly this answer, to this revision (rev), on this card
 	answer answerBinding
+	// runner files only: faceid or vault, as the sheet showed it
+	runnerMode string
 }
 
 // needCaps are the caps the presenting token must still hold when the assertion arrives.

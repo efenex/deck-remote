@@ -414,6 +414,7 @@ func (s *server) routes() http.Handler {
 	// gates are answered through the runner loop's nonce socket, never as keystrokes
 	mux.Handle("POST /api/rc/tower/runner/challenge", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerChallenge))))
 	mux.Handle("POST /api/rc/tower/runner/start", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerStart))))
+	mux.Handle("GET /api/rc/tower/runner/text", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerText))))
 	mux.Handle("GET /api/rc/tower/runner/gate", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerGatePoll))))
 	mux.Handle("POST /api/rc/tower/runner/gate", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerGate))))
 	mux.Handle("POST /api/rc/tower/runner/end", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerEnd))))

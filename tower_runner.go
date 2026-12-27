@@ -18,6 +18,7 @@ package main
 //   GET  /api/rc/tower/runner/gate?elevation=                → `runner gate --pending` (the nonce
 //        travels only here, never in verify, which run:ro tokens read)
 //   POST /api/rc/tower/runner/gate {elevation, nonce, decision, word?}   → `runner gate …`
+//   GET  /api/rc/tower/runner/text?ask=&rev=&name=           tower_runner_file.go
 //   POST /api/rc/tower/runner/end {elevation}                → `runner end --reason operator`
 //
 // All behind authAct plus the device token's run:mut AND run:prog. One action-log line per call
@@ -117,6 +118,15 @@ func runnerOK(v *runVerify, rev string, dt deviceToken) (*runnerBlock, *runnerRe
 	}
 	if seqRev != rev {
 		return rb, &runnerRefusal{http.StatusConflict, "the runner was re-signed since the sheet loaded (rev " + seqRev + "): reload", map[string]any{"refused": "seq-rev-changed", "stale": true}}
+	}
+	f, why := v.runnerFile()
+	if why != "" {
+		return rb, &runnerRefusal{http.StatusForbidden, "this kind of runner is not known here: use the laptop", map[string]any{"refused": why}}
+	}
+	if f != nil {
+		if bad := f.refusal(); bad != nil {
+			return rb, bad
+		}
 	}
 	if rb.NeedsArm && !dt.hasCap("run:prog") {
 		return rb, &runnerRefusal{http.StatusForbidden, "device token " + dt.Name + " lacks run:prog: this runner has steps that need the Vault arm",
@@ -225,6 +235,9 @@ type runnerChallengeReq struct {
 	Ask  string `json:"ask"`
 	Rev  string `json:"rev"`
 	Cred string `json:"cred"`
+	// Runner files only: what the sheet showed. An app from before runner files sends neither.
+	Source string `json:"source_sha256"`
+	Mode   string `json:"mode"`
 }
 
 // POST /api/rc/tower/runner/challenge — see the file comment. Gated by authAct.
@@ -262,6 +275,9 @@ func (s *server) handleRunnerChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rb, bad := runnerOK(v, req.Rev, dt)
+	if f, _ := v.runnerFile(); bad != nil && f.modeMoved(req.Mode) != nil {
+		bad = f.modeMoved(req.Mode)
+	}
 	if rb != nil {
 		entry["sha8"] = rb.Source.SHA256[:min(8, len(rb.Source.SHA256))]
 	}
@@ -269,13 +285,25 @@ func (s *server) handleRunnerChallenge(w http.ResponseWriter, r *http.Request) {
 		refuse(bad.code, bad.reason, bad.extra)
 		return
 	}
+	mode := ""
+	if f, _ := v.runnerFile(); f != nil {
+		mode = f.blk.Mode
+		if bad := f.modeMoved(req.Mode); bad != nil {
+			refuse(bad.code, bad.reason, bad.extra)
+			return
+		}
+		if req.Source != f.src.SHA256 || req.Mode != mode {
+			refuse(http.StatusConflict, "this phone did not show this file as it is signed now: reload the app", map[string]any{"refused": "runner-file-not-shown", "stale": true})
+			return
+		}
+	}
 	assertion, session, code, why := s.beginPasskey(wa, dt, req.Cred, entry)
 	if why != "" {
 		refuse(code, why, nil)
 		return
 	}
 	ch := s.passkeys.storeChallenge(session.Challenge, runChallenge{
-		id: challengeID8(session.Challenge), kind: "runner", ask: req.Ask, item: -1, rev: req.Rev, runnerSHA: rb.Source.SHA256,
+		id: challengeID8(session.Challenge), kind: "runner", ask: req.Ask, item: -1, rev: req.Rev, runnerSHA: rb.Source.SHA256, runnerMode: mode,
 		device: dt.ID, session: *session,
 	})
 	entry["allowed"], entry["challenge"] = true, ch.id
@@ -291,6 +319,7 @@ type runnerStartReq struct {
 	Rev       string          `json:"rev"`
 	Assertion json.RawMessage `json:"assertion"`
 	HoldOK    string          `json:"hold_ok"`
+	Mode      string          `json:"mode"` // runner files: as in the challenge, only to say it well; the challenge binds it
 }
 
 // POST /api/rc/tower/runner/start — see the file comment. Gated by authAct.
@@ -325,6 +354,9 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rb, bad := runnerOK(v, req.Rev, dt)
+	if f, _ := v.runnerFile(); bad != nil && f.modeMoved(req.Mode) != nil {
+		bad = f.modeMoved(req.Mode)
+	}
 	if rb != nil {
 		entry["sha8"] = rb.Source.SHA256[:min(8, len(rb.Source.SHA256))]
 	}
@@ -347,16 +379,25 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return ""
 	}
+	moved := map[string]any{"assertion": "refused"}
+	var modeArg []string // runner files: the approval the sheet showed, for tower to compare with its setting
 	recheck := func(ch runChallenge) (int, string) {
 		if ch.runnerSHA != rb.Source.SHA256 {
 			return http.StatusConflict, "re-signed since the challenge: try again"
+		}
+		if f, _ := v.runnerFile(); f != nil {
+			if ch.runnerMode != f.blk.Mode {
+				moved = map[string]any{"assertion": "refused", "refused": "runner-files-mode-changed", "stale": true}
+				return http.StatusConflict, "the setting for runner files changed since the challenge: look again"
+			}
+			modeArg = []string{"--expect-mode", ch.runnerMode}
 		}
 		return 0, ""
 	}
 	rcpt, code, why := s.spendAssertion(r, dt, req.Assertion, aEntry, bind, recheck)
 	if why != "" {
 		entry["outcome"] = "assertion-refused"
-		refuse(code, why, map[string]any{"assertion": "refused"})
+		refuse(code, why, moved)
 		return
 	}
 	entry["cred"], entry["challenge"] = rcpt.Cred, rcpt.Challenge
@@ -366,8 +407,8 @@ func (s *server) handleRunnerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth, _ := json.Marshal(map[string]string{"method": rcpt.Method, "cred": rcpt.Cred, "challenge": rcpt.Challenge})
-	res := s.runnerExec("start", "--ask", req.Ask, "--expect-rev", req.Rev, "--via", "phone", "--device", dt.ID,
-		"--login", tsLogin(r), "--auth", string(auth))
+	res := s.runnerExec(append([]string{"start", "--ask", req.Ask, "--expect-rev", req.Rev, "--via", "phone", "--device", dt.ID,
+		"--login", tsLogin(r), "--auth", string(auth)}, modeArg...)...)
 	id := res.str("id")
 	entry["elevation"] = id
 	if res.rc != 0 || id == "" {
