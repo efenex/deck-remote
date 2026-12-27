@@ -322,3 +322,10 @@ test('the shell serves the file, and nothing on the card is HTML from data', () 
   assert.match(read('sw.js'), /'\/thumbcard\.js\?v=\d+'/);
   assert.doesNotMatch(read('thumbcard.js'), /innerHTML|insertAdjacentHTML|outerHTML/);
 });
+
+test('the one-ask card keeps the word of a good run, whatever the state of the answer', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'thumbcard.js'), 'utf8'), app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.match(src, /'thumb-ran'/);
+  assert.match(app, /ran: \(a\) => towerRan\(a\)/);
+  assert.match(app, /const ran = towerRan\(it\)/);
+});

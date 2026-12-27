@@ -95,13 +95,32 @@
     return run.killed === 'output-cap' ? 'This was stopped because it printed too much. It may be half done.' : '';
   }
 
-  // runState(run) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
-  function runState(run) {
+  // when(run, now) -> 'at 20:14', with the day when it was not today; '' without a time.
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function when(run, now) {
+    const d = new Date(run && typeof run.finished === 'string' ? run.finished : NaN);
+    if (isNaN(d)) return '';
+    const two = (n) => String(n).padStart(2, '0');
+    const today = new Date(now === undefined ? Date.now() : now).toDateString() === d.toDateString();
+    return (today ? '' : 'on ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ') + 'at ' + two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+
+  // ranWords(runs, host) -> '' | the line an ask keeps once everything in it ran well, apart from the state of his answer.
+  function ranWords(runs, host, now) {
+    if (!runs.length || !runs.every((r) => runOk(r) && r.expect_ok !== false)) return '';
+    const last = runs.reduce((a, b) => (Date.parse(b.finished) > Date.parse(a.finished) ? b : a));
+    const at = when(last, now), on = host ? ' on ' + host : '';
+    return '✓ ' + (runs.length === 1 ? 'Ran' + on + (at ? ' ' + at : '') : 'All ' + runs.length + ' lines ran' + on + (at ? ', the last ' + at : ''))
+      + '. Tower has not closed this ask yet. Nothing left to run.';
+  }
+
+  // runState(run, host) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
+  function runState(run, host, now) {
     if (!run || typeof run !== 'object') return null;
     if (run.state === 'running') return { glyph: '⏳', tone: 'warn', text: 'running (attempt ' + (run.attempt || 1) + ')' };
     if (run.state === 'refused') return { glyph: '⊘', tone: 'dim', text: 'refused: ' + (run.reason || '') };
     if (run.state !== 'done') return null;
-    if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: 'ran, rc=0' };
+    if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: when(run, now) ? 'ran' + (host ? ' on ' + host : '') + ' ' + when(run, now) : 'ran, rc=0' };
     // YubiKey C (tower runner): ssh did not authenticate within its 30 s deadline; the runner journals the hint with it.
     if (run.auth_reason) return { glyph: '✗', tone: 'urgent', text: (run.hint || 'YubiKey locked or not touched: unlock it on the laptop, or run this from the laptop') + ' (rc=' + run.rc + ')' };
     return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') + (limitWords(run) ? ' · ' + limitWords(run) : '') };
@@ -435,7 +454,7 @@
   }
 
   const api = {
-    badge, runState, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
+    badge, runState, ranWords, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
     visibleParts, hasInvisible, age, sheet, b64uToBuf, bufToB64u, creationOptions, requestOptions, credentialJSON,
     ARM_TTL, pyStr, canonJSON, armString, sha256Hex, canonSha256, armCheck, armDiff, b64, utf8,
     vaultAuthURL, vaultLogin, vaultSign, vaultInit, nonce,

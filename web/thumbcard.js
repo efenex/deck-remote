@@ -363,6 +363,8 @@
       }
       const r = read(card);
       m.append(el('h2', 'thumb-q', r.question));
+      const mine = all.find((a) => a.id === card.ask), ran = mine && o.ran ? o.ran(mine) : '';
+      if (ran) m.append(el('p', 'thumb-ran', ran));
       if (r.advice || r.silent) {
         const adv = el('p', 'thumb-advice');
         if (!r.advice) adv.textContent = 'Tower gives no advice here.';

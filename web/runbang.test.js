@@ -347,3 +347,18 @@ test('a stop by the time limit is said in words; rc 124 alone is a code of the s
   assert.match(R.runState({ state: 'done', rc: 125, killed: 'output-cap' }).text, /^rc=125 · .*printed too much/);
   for (const run of [null, { state: 'done', rc: 3 }, { state: 'done', rc: 0 }, { state: 'done', rc: 124 }, { state: 'done', rc: 1, killed: 'runner-error' }, { state: 'done', rc: 124, auth_reason: 'x' }, { state: 'running' }]) assert.strictEqual(R.limitWords(run), '');
 });
+
+test('a good run says where and when, and the ask keeps it apart from his answer', () => {
+  const at = (h, m, d = 27) => new Date(2026, 11, d, h, m).toISOString(), now = new Date(2026, 11, 27, 21, 0).getTime();
+  const ok = { state: 'done', rc: 0, finished: at(20, 14) };
+  assert.strictEqual(R.runState(ok, 'griffin', now).text, 'ran on griffin at 20:14');
+  assert.strictEqual(R.runState({ state: 'done', rc: 0, finished: at(9, 5, 26) }, 'griffin', now).text, 'ran on griffin on 26 Dec at 09:05');
+  assert.strictEqual(R.runState({ state: 'done', rc: 0 }).text, 'ran, rc=0'); // no time given: nothing made up
+  assert.strictEqual(R.ranWords([ok], 'griffin', now), '✓ Ran on griffin at 20:14. Tower has not closed this ask yet. Nothing left to run.');
+  assert.strictEqual(R.ranWords([ok, { state: 'done', rc: 0, finished: at(20, 30) }], 'griffin', now), '✓ All 2 lines ran on griffin, the last at 20:30. Tower has not closed this ask yet. Nothing left to run.');
+  // one line that did not run, failed, was stopped, is lost or still runs: no such word
+  for (const bad of [null, { state: 'running' }, { state: 'done', rc: 1 }, { state: 'done', rc: 0, stale: true }, { state: 'done', rc: 0, expect_ok: false, finished: at(20, 1) }, { state: 'refused' }]) {
+    assert.strictEqual(R.ranWords([ok, bad], 'griffin', now), '', JSON.stringify(bad));
+  }
+  assert.strictEqual(R.ranWords([], 'griffin', now), '');
+});
