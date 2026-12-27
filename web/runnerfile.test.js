@@ -14,7 +14,7 @@ const BASE = {
   items: [{ index: 0, class: 'prog', sha256: 'b'.repeat(64), run: null }],
   seq: { title: 'Say hello', rev: REV, sig: 'ok', pointer: 0, state: 'ready', arm: { state: 'missing' }, steps: [{ index: 0, title: 'Say hello' }] },
   runner: {
-    source: { kind: 'file', v: 1, host: 'testbox', path: '/home/op/runs/hello.py', sha256: SUM, interpreter: 'python3', args: [],
+    source: { kind: 'file', v: 2, copy: 'locked', host: 'testbox', path: '/home/op/runs/hello.py', sha256: SUM, interpreter: 'python3', args: [],
       files: [{ name: 'hello.py', sha256: 'a'.repeat(64), size: 40 }, { name: 'helper.py', sha256: 'c'.repeat(64), size: 2048 }], rerun: 'no',
       about: { goal: 'print a greeting', eta: '5 s', asks: 'nothing', reader: 'session b', report: { path: '/r/hello.md', sha256: 'd'.repeat(64) }, undo: 'nothing to undo' } },
     kind: 'file', line: '/usr/bin/python3 -I /home/op/runs/hello.py', here: 'testbox', mode: 'faceid', policy: { ok: true }, file: 'ok', needs_arm: false, look_first: false, elevation: { state: 'none' },
@@ -33,7 +33,7 @@ test('runner file: everything the sheet shows comes from verify, with one side f
   assert.deepStrictEqual(m.file, {
     command: '/usr/bin/python3 -I /home/op/runs/hello.py', host: 'testbox', goal: 'print a greeting', eta: '5 s', asks: 'nothing', reader: 'session b', report: '/r/hello.md',
     undo: 'nothing to undo', rerun: 'not known to be safe: after a failure you look first', approval: 'Face ID', mode: 'faceid',
-    path: '/home/op/runs/hello.py', sha256: SUM, missing: [], refused: '',
+    copy: 'Locked copy: nobody can change it while it runs. sudo does not work in it.', path: '/home/op/runs/hello.py', sha256: SUM, missing: [], refused: '',
     files: [{ name: 'hello.py', sha256: 'a'.repeat(64), size: '40 bytes' }, { name: 'helper.py', sha256: 'c'.repeat(64), size: '2.0 KB (2048 bytes)' }],
   });
 });
@@ -71,7 +71,7 @@ test('runner file: refusals block Run, in ordinary words', () => {
     [(r) => { r.policy = { ok: false, code: 'constructor' }; }, /Tower refused this \(constructor\)/],
     [(r) => { delete r.kind; }, /does not know this kind/],
     [(r) => { r.source.kind = 'tree'; }, /does not know this kind/],
-    [(r) => { r.source.v = 2; }, /does not know this kind/],
+    [(r) => { r.source.v = 3; }, /does not know this kind/],
     [(r) => { delete r.source.kind; }, /does not know this kind/],
     [(r, t) => { t.seq.sig = 'expired'; }, /signature is not valid \(expired\)/],
     [(r, t) => { t.seq.state = 'complete'; }, /the file ran, or you skipped it/],
@@ -97,7 +97,7 @@ test('runner file: Face ID alone or with a Vault login is what verify says', () 
 });
 
 test('runner file: an unknown kind shows no made-up facts', () => {
-  assert.deepStrictEqual(model((r) => { r.source.v = 2; }), { ok: false, why: M.fileWords('runner-kind'), steps: [] });
+  assert.deepStrictEqual(model((r) => { r.source.v = 3; }), { ok: false, why: M.fileWords('runner-kind'), steps: [] });
 });
 
 test('runner file: tower leaves the runner block out when the signature does not hold', () => {

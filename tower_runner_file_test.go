@@ -32,7 +32,7 @@ const (
 )
 
 // fileList is written out as the interface says, not with the code under test.
-var fileList = hexSum(fmt.Sprintf("run-bang-file/v1\ninterpreter python3\narg --check\nfile %s %d hello.py\nfile %s %d helper.py\n",
+var fileList = hexSum(fmt.Sprintf("run-bang-file/v2\ncopy locked\ninterpreter python3\narg --check\nfile %s %d hello.py\nfile %s %d helper.py\n",
 	hexSum(fileMain), len(fileMain), hexSum(fileHelper), len(fileHelper)))
 
 func hexSum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -42,7 +42,7 @@ func fileVerify() map[string]any {
 		return map[string]any{"name": name, "sha256": hexSum(text), "size": len(text)}
 	}
 	return map[string]any{
-		"source": map[string]any{"kind": "file", "v": 1, "host": "testbox", "path": "/home/op/runs/hello.py", "sha256": fileList, "interpreter": "python3", "args": []string{"--check"},
+		"source": map[string]any{"kind": "file", "v": 2, "copy": "locked", "host": "testbox", "path": "/home/op/runs/hello.py", "sha256": fileList, "interpreter": "python3", "args": []string{"--check"},
 			"files": []any{entry("hello.py", fileMain), entry("helper.py", fileHelper)}, "rerun": "no",
 			"about": map[string]any{"goal": "print a greeting", "eta": "5 s", "asks": "nothing", "reader": "session b", "report": map[string]any{"path": "/r/hello.md", "sha256": hexSum("ok")}, "undo": "nothing to undo"}},
 		"kind": "file", "line": "/usr/bin/python3 -I /home/op/runs/hello.py --check", "here": "testbox", "mode": "faceid", "policy": map[string]any{"ok": true},
@@ -163,7 +163,11 @@ func TestRunnerFileRefusals(t *testing.T) {
 		"files not checked":       {rn("file", ""), "runner-file-changed"},
 		"look first":              {rn("look_first", true), "look-first"},
 		"unknown kind":            {src("kind", "tree"), "runner-kind"},
-		"later version":           {src("v", 2), "runner-kind"},
+		"earlier version":         {src("v", 1), "runner-kind"},
+		"later version":           {src("v", 3), "runner-kind"},
+		"no copy named":           {src("copy", nil), "which copy"},
+		"unknown copy":            {src("copy", "open"), "which copy"},
+		"another copy than read":  {src("copy", "private"), "runner-file-contradiction"},
 		"no kind, more keys":      {func(_, _, s map[string]any) { delete(s, "kind") }, "runner-kind"},
 		"unknown key":             {src("cwd", "/"), "runner-kind"},
 		"no command":              {rn("line", ""), "give: command"},
@@ -331,7 +335,7 @@ func TestRunnerFileModeMoved(t *testing.T) {
 func TestRunnerFileEmptySideFile(t *testing.T) {
 	fr := newFileRig(t)
 	fr.disk["helper.py"] = ""
-	sum := hexSum(fmt.Sprintf("run-bang-file/v1\ninterpreter python3\narg --check\nfile %s %d hello.py\nfile %s 0 helper.py\n", hexSum(fileMain), len(fileMain), hexSum("")))
+	sum := hexSum(fmt.Sprintf("run-bang-file/v2\ncopy locked\ninterpreter python3\narg --check\nfile %s %d hello.py\nfile %s 0 helper.py\n", hexSum(fileMain), len(fileMain), hexSum("")))
 	fr.patch = func(_, _, s map[string]any) {
 		f := s["files"].([]any)[1].(map[string]any)
 		f["sha256"], f["size"], s["sha256"] = hexSum(""), 0, sum

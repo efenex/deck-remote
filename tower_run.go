@@ -20,6 +20,7 @@ package main
 // signing key never reach argv or the runner's env.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,8 +95,11 @@ func outlivesRestart(goos, invocation string, argv, env []string) ([]string, []s
 // runBang execs run_bang.py with the minimal env and returns (exit code, stdout). Not bound to
 // the request: `run` detaches its supervisor and returns at once, and a phone that drops the
 // connection mid-call must not kill the runner between its checks and its journal write.
-func (s *server) runBang(argv []string) (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), towerExecTimeout)
+func (s *server) runBang(argv []string) (int, string) { return s.runBangIn(argv, nil) }
+
+// runBangIn gives the runner `in` on its standard input (nil: nothing).
+func (s *server) runBangIn(argv []string, in []byte) (int, string) {
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), towerStdin{}, in), towerExecTimeout)
 	defer cancel()
 	if s.towerExec != nil {
 		return s.towerExec(ctx, argv)
@@ -104,6 +108,9 @@ func (s *server) runBang(argv []string) (int, string) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = s.cfg.towerRootDir()
 	cmd.Env = env
+	if in != nil {
+		cmd.Stdin = bytes.NewReader(in)
+	}
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -429,6 +436,11 @@ func (s *server) handleTowerRunVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(v.Runner) > 0 && string(v.Runner) != "null" {
 		out["runner"] = v.Runner
+		if rb := v.runner(); rb != nil && rb.Elevation.Device != "" {
+			if d, ok := s.tokens.byID(rb.Elevation.Device); ok {
+				out["runner_device"] = d.Name // "started from <name>" on his other phone
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

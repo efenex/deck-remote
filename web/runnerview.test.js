@@ -165,7 +165,7 @@ test('a screen lock granted after the end is given back', async (t) => {
 const fileTop = (elevation) => {
   const file = top([null], elevation);
   Object.assign(file.runner, { kind: 'file', line: '/usr/bin/bash /h/a.sh', here: 'box', mode: 'faceid', policy: { ok: true }, look_first: false, phone_steps: [0], laptop_steps: [],
-    source: { kind: 'file', v: 1, host: 'box', path: '/h/a.sh', sha256: 'e'.repeat(64), interpreter: 'bash', args: [], files: [{ name: 'a.sh', sha256: 'a'.repeat(64), size: 4 }], rerun: 'no',
+    source: { kind: 'file', v: 2, copy: 'locked', host: 'box', path: '/h/a.sh', sha256: 'e'.repeat(64), interpreter: 'bash', args: [], files: [{ name: 'a.sh', sha256: 'a'.repeat(64), size: 4 }], rerun: 'no',
       about: { goal: 'g', eta: '5 s', asks: 'nothing', reader: 'b', report: { path: '/r', sha256: 'd'.repeat(64) }, undo: 'nothing' } } });
   return file;
 };

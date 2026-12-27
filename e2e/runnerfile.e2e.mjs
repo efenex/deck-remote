@@ -23,14 +23,14 @@ const FILES = {
   'helper.py': 'NAME = "world"\n',
 };
 const LINE = '/usr/bin/python3 -I /home/op/runs/greet.py --check';
-const LIST = sum('run-bang-file/v1\ninterpreter python3\narg --check\n' + Object.entries(FILES).map(([n, t]) => 'file ' + sum(t) + ' ' + Buffer.byteLength(t) + ' ' + n + '\n').join(''));
+const LIST = sum('run-bang-file/v2\ncopy locked\ninterpreter python3\narg --check\n' + Object.entries(FILES).map(([n, t]) => 'file ' + sum(t) + ' ' + Buffer.byteLength(t) + ' ' + n + '\n').join(''));
 
 function verify() {
   return {
     ask: 'ask1', status: 'open', items: [{ index: 0, sha256: sum(LINE), class: 'prog', sig: 'ok', runnable: false, why: 'phone-runner-only', run: null }],
     seq: { title: 'Say hello', rev: REV, sig: 'ok', pointer: 0, state: 'ready', arm: { state: 'missing' }, steps: [{ index: 0, title: 'Say hello' }] },
     runner: {
-      source: { kind: 'file', v: 1, host: 'testbox', path: '/home/op/runs/greet.py', sha256: LIST, interpreter: 'python3', args: ['--check'],
+      source: { kind: 'file', v: 2, copy: 'locked', host: 'testbox', path: '/home/op/runs/greet.py', sha256: LIST, interpreter: 'python3', args: ['--check'],
         files: Object.entries(FILES).map(([name, t]) => ({ name, sha256: sum(t), size: Buffer.byteLength(t) })), rerun: 'no',
         about: { goal: 'Print one greeting and stop.', eta: 'about 5 seconds', asks: 'nothing', reader: 'session b', report: { path: '/r/greet.md', sha256: 'd'.repeat(64) }, undo: 'Nothing to undo: it only prints.' } },
       kind: 'file', line: LINE, here: 'testbox', mode: 'faceid', policy: { ok: true }, file: 'ok', look_first: false, needs_arm: false, phone_steps: [0], laptop_steps: [], elevation: { state: 'none' },

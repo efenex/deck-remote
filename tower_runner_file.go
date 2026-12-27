@@ -45,6 +45,7 @@ type runnerListed struct {
 type runnerFileSource struct {
 	Kind        string         `json:"kind"`
 	V           int            `json:"v"`
+	Copy        string         `json:"copy"` // locked | private: which copy runs
 	Host        string         `json:"host"`
 	Path        string         `json:"path"`
 	SHA256      string         `json:"sha256"` // over the whole list, the interpreter and the arguments
@@ -101,7 +102,7 @@ func (v *runVerify) runnerFile() (*runnerFile, string) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(f.blk.Source))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&f.src) != nil || f.blk.Kind != "file" || f.src.Kind != "file" || f.src.V != 1 {
+	if dec.Decode(&f.src) != nil || f.blk.Kind != "file" || f.src.Kind != "file" || f.src.V != 2 {
 		return nil, "runner-kind"
 	}
 	return &f, ""
@@ -129,6 +130,7 @@ func (f *runnerFile) missing() []string {
 	need("second run", s.Rerun == "no" || s.Rerun == "safe" || s.Rerun == "checkpoints")
 	need("last start", f.blk.LookFirst != nil)
 	need("Vault login", f.blk.NeedsArm != nil)
+	need("which copy", s.Copy == "locked" || s.Copy == "private")
 	need("interpreter", s.Interpreter == "python3" || s.Interpreter == "bash")
 	need("arguments", s.Args != nil)
 	need("checksum", runSHARe.MatchString(s.SHA256))
@@ -144,10 +146,10 @@ func (f *runnerFile) missing() []string {
 	return out
 }
 
-// listSum is the checksum the signature must carry: over the files, the interpreter and the arguments.
+// listSum is the checksum the signature must carry: over the copy, the files, the interpreter and the arguments.
 func (f *runnerFile) listSum() string {
 	var b strings.Builder
-	b.WriteString("run-bang-file/v1\ninterpreter " + f.src.Interpreter + "\n")
+	b.WriteString("run-bang-file/v2\ncopy " + f.src.Copy + "\ninterpreter " + f.src.Interpreter + "\n")
 	for _, a := range f.src.Args {
 		b.WriteString("arg " + a + "\n")
 	}

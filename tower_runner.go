@@ -19,6 +19,7 @@ package main
 //        travels only here, never in verify, which run:ro tokens read)
 //   POST /api/rc/tower/runner/gate {elevation, nonce, decision, word?}   → `runner gate …`
 //   GET  /api/rc/tower/runner/text?ask=&rev=&name=           tower_runner_file.go
+//   POST /api/rc/tower/runner/input, runner/stop             tower_runner_input.go
 //   POST /api/rc/tower/runner/end {elevation}                → `runner end --reason operator`
 //
 // All behind authAct plus the device token's run:mut AND run:prog. One action-log line per call
@@ -187,8 +188,10 @@ type runnerResult struct {
 	out string
 }
 
-func (s *server) runnerExec(args ...string) runnerResult {
-	rc, out := s.runBang(s.runBangArgv(append([]string{"runner"}, args...)...))
+func (s *server) runnerExec(args ...string) runnerResult { return s.runnerExecIn(nil, args...) }
+
+func (s *server) runnerExecIn(in []byte, args ...string) runnerResult {
+	rc, out := s.runBangIn(s.runBangArgv(append([]string{"runner"}, args...)...), in)
 	res := runnerResult{rc: rc, out: out}
 	if ln := lastLine(out); json.Unmarshal([]byte(ln), &res.m) == nil && res.m != nil {
 		res.raw = json.RawMessage(ln)
@@ -475,7 +478,7 @@ func (s *server) handleRunnerGatePoll(w http.ResponseWriter, r *http.Request) {
 		s.towerLog(entry)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, res.raw)
+	writeJSON(w, http.StatusOK, withInputRoute(res.raw))
 }
 
 type runnerGateReq struct {

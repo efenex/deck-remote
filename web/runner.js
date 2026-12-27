@@ -16,6 +16,8 @@
   // A request without a clear answer may have worked (e.unsure, app.js api).
   const refusal = (e) => (e && e.unsure ? 'Not confirmed, it may have worked: ' : 'Refused: ');
 
+  const RB = () => (typeof module !== 'undefined' && module.exports ? require('./runbang.js') : root.DeckRunBang);
+
   const POLL_MS = 2000;
   const POLL_MAX_MS = 30000;
   const START_WAIT_MS = 15000; // how long a gate that never answered yet may say no-loop: tower's loop is still starting
@@ -36,7 +38,13 @@
     'setting-changed': 'The setting for runner files changed, so your approval no longer counts. Open the ask again and approve it again.',
     'runner-files-host': 'This file is for another machine.',
     'runner-files-report': 'The report of the session that read this file is gone, changed, or does not say ok for exactly these files. Tower has to have it read again and make a new ask.',
-    'runner-files-no-copy': 'This machine cannot make the read-only copy, so nothing runs.',
+    'runner-files-no-copy': 'This machine cannot make the copy that was signed, so nothing runs.',
+    'runner-files-no-group': 'This machine cannot keep together what the script starts, so a stop could miss something. Nothing runs.',
+    'input-moved': 'The question changed before your answer came. Nothing was sent. Look, then type it again.',
+    'input-wait': 'Not sent: the script has not said anything new since your last answer.',
+    'input-ended': 'The script ended. Nothing was sent.',
+    'input-bad': 'Not sent: it has to be one line of at most 1000 bytes, without control characters.',
+    'input-unsure': 'The terminal did not take all of it. Look at what the script says before you go on.',
     'runner-file-changed': 'A file changed after it was signed. Nothing runs; tower has to make a new ask.',
     'runner-file-missing': 'A signed file is gone or cannot be read. Nothing runs.',
     'runner-file-linked': 'The file or its folder is now a link to another place. Nothing runs.',
@@ -87,6 +95,11 @@
     safe: 'safe: it may run again after a failure',
     checkpoints: 'safe: it goes on after the last finished part',
   };
+  // which copy runs (signed, and part of the checksum the reader approved)
+  const COPY_WORDS = {
+    locked: 'Locked copy: nobody can change it while it runs. sudo does not work in it.',
+    private: 'Private copy: sudo works. A session on HOST that cheats could change it during the run.',
+  };
   const MODE_WORDS = { faceid: 'Face ID', vault: 'Face ID and a Vault login' };
   // hiddenParts(line) -> [{esc, s}] as runbang.js visibleParts, with all that cannot be seen: every
   // control, format, private or unassigned character, every space but the ordinary one, fillers.
@@ -126,11 +139,11 @@
   function sourceKind(rn) {
     const src = rn.source;
     if (!own(src, 'kind') && !rn.kind) return Object.keys(src).every((k) => k === 'path' || k === 'sha256') ? 'old' : 'unknown';
-    return rn.kind === 'file' && src.kind === 'file' && src.v === 1 ? 'file' : 'unknown';
+    return rn.kind === 'file' && src.kind === 'file' && src.v === 2 ? 'file' : 'unknown';
   }
 
   // the keys of a signed file source (tower_runner_file.go runnerFileSource refuses any other)
-  const KNOWN = { source: ['kind', 'v', 'host', 'path', 'sha256', 'interpreter', 'args', 'files', 'about', 'rerun'],
+  const KNOWN = { source: ['kind', 'v', 'copy', 'host', 'path', 'sha256', 'interpreter', 'args', 'files', 'about', 'rerun'],
     about: ['goal', 'eta', 'asks', 'reader', 'report', 'undo'], report: ['path', 'sha256'], file: ['name', 'sha256', 'size'] };
   function unknownFields(src) {
     const out = [];
@@ -162,7 +175,7 @@
       goal: text('goal', about.goal), eta: text('how long', about.eta), asks: text('what it asks', about.asks),
       reader: text('who read it', about.reader), report: text("reader's report", HEX64.test(report.sha256) ? report.path : ''), undo: text('the way back', about.undo),
       rerun: word('second run', src.rerun, RERUN_WORDS), approval: word('Face ID or Vault', rn.mode, MODE_WORDS), mode: rn.mode,
-      path: text('path', src.path), sha256: HEX64.test(src.sha256) ? src.sha256 : '', files: [], missing,
+      copy: word('which copy', src.copy, COPY_WORDS).replace('HOST', String(src.host || 'this machine')), path: text('path', src.path), sha256: HEX64.test(src.sha256) ? src.sha256 : '', files: [], missing,
     };
     if (!f.sha256) missing.push('checksum');
     if (src.interpreter !== 'python3' && src.interpreter !== 'bash') missing.push('interpreter');
@@ -215,7 +228,9 @@
     }));
     const armState = (seq.arm && seq.arm.state) || 'missing';
     const el = rn.elevation && typeof rn.elevation === 'object' ? rn.elevation : { state: 'none' };
-    const mine = el.state === 'elevated' && !!el.device && el.device === top.arm_device;
+    // the time of an approval can run out while its script still runs: that is still this phone's to answer and to stop
+    const still = el.state === 'elevated' || (el.state === 'expired' && kind === 'file' && !!(rn.gate && rn.gate.running));
+    const mine = still && !!el.device && el.device === top.arm_device;
     const out = {
       ok: true, why: '', title: seq.title || askId,
       source: { path: rn.source.path || '', sha8: sha8(rn.source.sha256) },
@@ -238,7 +253,10 @@
     if (seq.sig !== 'ok') { out.why = 'The sequence signature is ' + (seq.sig || 'missing') + ': re-sign it on the laptop.'; return out; }
     if (!/^[0-9a-f]{16}$/.test(out.rev)) { out.why = 'verify reports no revision for this runner'; return out; }
     if (el.state === 'elevated') {
-      if (!mine) out.why = 'Runner mode is on from another device (' + (el.device || '?') + '): end it there or at the laptop.';
+      if (!mine && out.file) {
+        const who = typeof top.runner_device === 'string' && top.runner_device ? top.runner_device : 'another phone';
+        out.why = (seq.state === 'running' ? 'Running, started from ' : 'Approved, but not started yet, on ') + hiddenParts(who.slice(0, 60)).map((p) => p.s).join('') + '.';
+      } else if (!mine) out.why = 'Runner mode is on from another device (' + (el.device || '?') + '): end it there or at the laptop.';
       return out;
     }
     if (out.file && seq.state === 'running') { out.why = fileWords('seq-busy'); return out; }
@@ -329,6 +347,38 @@
     return null;
   }
 
+  const clock = (sec) => { const d = new Date(sec * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+
+  // askView(running) -> null (an older runner, or nothing to type into) | what the sheet shows of a script that runs, from the gate poll
+  // (tower live.py question). It says "waiting for your code" only when tower saw a hidden question that stands still; a terminal nobody
+  // can read, or an unfinished line, "may be asking". Not said to be visible = dots.
+  function askView(running) {
+    const q = running && running.input;
+    if (!q || typeof q !== 'object' || !/^[0-9a-f]{32}$/.test(String(q.ticket || ''))) return null;
+    const quiet = q.state === 'none';
+    const times = Number.isFinite(running.since) && Number.isFinite(running.until);
+    return {
+      head: q.state === 'waits' ? 'Waiting for your code.' : !quiet ? 'Running. It may be asking something.'
+        : times ? 'Running since ' + clock(running.since) + '. Stops by itself at ' + clock(running.until) + '.' : 'Running.',
+      until: !quiet && times ? 'Stops by itself at ' + clock(running.until) + '.' : '', waits: q.state === 'waits',
+      text: typeof q.text === 'string' ? q.text.slice(0, 400) : '', type: q.secret === false ? 'text' : 'password', fold: quiet, open: q.open === true,
+      ticket: q.ticket, last: typeof q.last === 'string' ? q.last : '', run: running.id,
+    };
+  }
+
+  // fileEnd(run, host) -> how the last start of a script file ended, in one or two sentences.
+  function fileEnd(run, host, now) {
+    if (!run || run.state !== 'done') return '';
+    const left = Number.isInteger(run.left) && run.left > 0 ? ' ' + run.left + (run.left === 1 ? ' program' : ' programs') + ' may still run.' : '';
+    const tail = left + ' It may be half done.' + (run.cut ? ' What ran under sudo was cut off without cleaning up.' : '');
+    if (run.stale) return 'Lost: look first. Nobody knows how it ended.';
+    if (run.killed === 'stopped') return RB().stopWords(run, now);
+    if (run.killed === 'timeout') return 'Stopped: over its time limit.' + tail;
+    if (run.killed === 'output-cap') return 'Stopped: it printed too much.' + tail;
+    if (run.killed) return 'Something went wrong while it ran.' + tail;
+    return run.rc === 0 ? RB().ranWords([run], host, now) : 'Ended with an error (' + run.rc + ').';
+  }
+
   // banner(m, gate, conn) -> one line: "Runner <title> · step k/n · ends HH:MMZ (idle HH:MMZ)" + the connection state.
   function banner(m, gate, conn) {
     const n = m.steps.length;
@@ -339,6 +389,8 @@
     const el = m.elevation || {};
     const parts = [m.file ? m.title : 'Runner ' + m.title];
     if (conn && conn.over) return parts.concat(conn.word || 'over').join(' · '); // nothing waits and nothing runs out any more
+    const asks = m.file && gate && !gate.pending ? askView(gate.running) : null;
+    if (asks) return parts.concat(conn && conn.reconnecting ? 'reconnecting…' : asks.waits ? 'waiting for your code' : 'running').join(' · ');
     if (k !== null && !m.file) parts.push('step ' + (k + 1) + '/' + n);
     if (el.exp) parts.push('ends ' + isoMin(el.exp) + (el.idle_exp ? ' (idle ' + isoMin(el.idle_exp) + ')' : ''));
     if (conn && conn.reconnecting) parts.push('reconnecting…');
@@ -372,6 +424,7 @@
         : ' ' + goesOn(m);
     const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
     if (end === 'refused' && (own(FILE_WORDS, note) || /^sig-[a-z0-9-]{1,30}$/.test(note))) return { word: 'over', text: 'Nothing started after your tap. ' + fileWords(note) };
+    if (end === 'no-loop') return { word: 'over', text: 'Lost: look first. Open the ask again.' + on };
     if (end && own(END_WORDS, end)) return { word: 'over', text: END_WORDS[end] + on };
     return { word: 'over', text: 'Runner mode is over' + (reason ? ': ' + reason : '') + '.' + (reason === 'no-loop' ? ' Open the ask again.' : '') + on };
   }
@@ -416,7 +469,8 @@
         this.top = await this.deps.verify();
         this.fails = 0;
         const el = (this.top && this.top.runner && this.top.runner.elevation) || {};
-        if (el.state && el.state !== 'elevated') { this.over = true; reason = el.state + (el.reason ? ' (' + el.reason + ')' : ''); }
+        const runs = el.state === 'expired' && this.gate && !this.gate.pending && askView(this.gate.running); // its time ran out, its script did not
+        if (el.state && el.state !== 'elevated' && !runs) { this.over = true; reason = el.state + (el.reason ? ' (' + el.reason + ')' : ''); }
       } catch (e) {
         const refused = e && e.status === 403 && e.data && e.data.refused;
         if (refused === 'no-loop') wait = await this.starting();
@@ -555,8 +609,9 @@
       row('report', f.report);
       row('run again', f.rerun);
       row('way back', f.undo);
+      row('copy', f.copy);
       row('approval', f.approval || (f.mode === 'off' ? 'switched off' : ''));
-      facts.append(el('div', 'rbnote', 'This runs a file. Goal, time, questions and way back are the author\'s words. The script runs from a read-only copy that holds only the signed files below, so it does not find its neighbours next to it. It can still reach everything you can reach on this machine.'));
+      facts.append(el('div', 'rbnote', 'This runs a file. Goal, time, questions and way back are the author\'s words. The script runs from a copy that holds only the signed files below, so it does not find its neighbours next to it. It can still reach everything you can reach on this machine.'));
       row('path', f.path);
       const reach = el('div', 'rbnote', 'The script can also read and change other files of this account; only the listed files are fixed.');
       reach.setAttribute('data-rm', 'reach');
@@ -726,6 +781,8 @@
       v.head.setAttribute('data-rm', 'banner');
       v.gateBox = el('div', 'rmgate');
       v.gateBox.setAttribute('data-rm', 'gate');
+      v.askBox = el('div', 'rmask');
+      v.askBox.setAttribute('data-rm', 'ask');
       v.outHead = el('div', 'rbnote', '');
       v.out = el('pre', 'rbout');
       v.out.setAttribute('data-rm', 'out');
@@ -737,11 +794,15 @@
       v.endBtn = el('button', 'tbtn', 'End runner mode');
       v.endBtn.setAttribute('data-rm', 'end');
       v.endBtn.addEventListener('click', () => end(v));
-      btns.append(v.minBtn, v.endBtn);
+      v.stopBtn = el('button', 'tbtn rmstop', 'Stop');
+      v.stopBtn.setAttribute('data-rm', 'stop');
+      v.stopBtn.hidden = true;
+      v.stopBtn.addEventListener('click', () => stop(v));
+      btns.append(v.minBtn, v.endBtn, v.stopBtn);
       // fixed-size sheet (CSS .rmsheet): banner on top, buttons at the bottom, only this area scrolls/changes
       v.detail = el('div', 'rmdetail');
       v.detail.setAttribute('data-rm', 'detail');
-      v.detail.append(v.gateBox, v.outHead, v.out, v.status, v.steps);
+      v.detail.append(v.gateBox, v.askBox, v.outHead, v.out, v.status, v.steps);
       v.sheet.append(v.head, v.detail, btns);
       v.pill = el('div', 'rmpill', '');
       v.pill.setAttribute('data-rm', 'pill');
@@ -762,14 +823,24 @@
 
     async function loop(v) {
       if (live !== v) return;
+      v.looking = true;
       const next = await v.poller.tick();
+      v.looking = false;
       if (live !== v) return;
       if (next === null) { finish(v, v.poller.reason); return; }
-      v.timer = setTimeout(() => loop(v), next);
+      const soon = v.soon;
+      v.soon = false;
+      v.timer = setTimeout(() => loop(v), soon ? 0 : next);
+    }
+    // look(v): now, not at the next turn; never two at a time
+    function look(v) {
+      if (v.looking) { v.soon = true; return; }
+      clearTimeout(v.timer);
+      loop(v);
     }
 
     function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; if (!v.over) wakeOn(v); }
-    function hide(v) { if (v.over) { drop(v); return; } v.back.remove(); v.pill.hidden = false; wakeOff(v); }
+    function hide(v) { wipe(v); if (v.over) { drop(v); return; } v.back.remove(); v.pill.hidden = false; wakeOff(v); }
     function drop(v) { // the operator closed an ended view
       v.back.remove();
       v.pill.remove();
@@ -790,11 +861,137 @@
       const line = banner(v.m, v.gate, v.conn);
       v.head.textContent = line;
       v.pill.textContent = '▶ ' + line;
-      v.pill.classList.toggle('rmwait', !!(v.gate && v.gate.pending));
+      const asks = v.m.file && v.gate && !v.gate.pending ? askView(v.gate.running) : null;
+      v.pill.classList.toggle('rmwait', !!((v.gate && v.gate.pending) || (asks && asks.waits)));
       if (v.conn.over) { finish(v, v.conn.reason); return; }
       drawGate(v);
+      if (v.m.file && !v.conn.reconnecting && !v.conn.waiting) drawAsk(v, asks);
       const cur = currentRun(v.gate, v.top);
       if (cur && cur.id !== v.streamId) stream(v, cur);
+    }
+
+    // --- the script that runs: what it asks, the row, stop ---
+    function wipe(v) { if (v.row) v.row.input.value = ''; }
+
+    function drawAsk(v, a) {
+      const route = !!(v.gate && v.gate.input_route === true);
+      v.stopBtn.hidden = !(a && route) || !!v.stopping;
+      v.endBtn.hidden = !!((a && route) || (v.gate && v.gate.pending));
+      if (!a) {
+        if (!v.row && !v.askOn) return;
+        // it ended, or it is a gate again
+        const half = v.row && v.row.input.value;
+        wipe(v);
+        const words = v.unsure ? "The script ended. I don't know whether your last answer was sent." : half ? 'The script ended. Nothing was sent.' : '';
+        v.row = null; v.askOn = false; v.unsure = ''; v.stopping = false;
+        v.askBox.replaceChildren(...(words ? [el('div', 'rbwarn', words)] : []));
+        return;
+      }
+      v.askOn = true;
+      if (!route) {
+        v.askBox.replaceChildren(el('div', 'rbnote', a.head), el('div', 'rbwarn', 'This server is older than the app: it cannot pass on what you type, and it cannot stop the script.'));
+        return;
+      }
+      if (!v.row) v.row = makeRow(v);
+      const r = v.row;
+      const moved = r.a && r.a.ticket !== a.ticket;
+      if (r.input.value && moved) {
+        r.msg.textContent = 'The question changed. Look before you send.';
+        if (r.input.type === 'password' && a.type === 'text') { wipe(v); r.msg.textContent = 'The question changed, and what you type would show. The row is empty again.'; }
+      }
+      if (v.unsure) {
+        r.msg.textContent = a.last && a.last === v.unsure.slice(0, 8) ? "Sent to the script's terminal." : 'It was not sent. Type it again.';
+        v.unsure = '';
+      }
+      r.a = a;
+      r.input.type = a.type;
+      r.head.textContent = v.stopping ? 'Stopping… it has 10 seconds to clean up.' : a.head;
+      r.until.textContent = v.stopping ? '' : a.until;
+      r.text.replaceChildren();
+      draw(r.text, a.text);
+      r.text.hidden = !a.text || !!v.stopping;
+      const folded = a.fold && !r.opened && !r.input.value;
+      r.openBtn.hidden = !folded || !!v.stopping;
+      r.box.hidden = folded || !!v.stopping;
+      r.signed.hidden = folded || !!v.stopping;
+      r.send.disabled = r.empty.disabled = !a.open || !!r.busy;
+      r.wait.textContent = a.open || r.busy ? '' : 'The row opens again when the script says something new.';
+    }
+
+    function makeRow(v) {
+      const r = { a: null, busy: false, opened: false };
+      const tag = (n, k) => { n.setAttribute('data-rm', k); return n; };
+      r.head = tag(el('div', 'rbtitle', ''), 'ask-head');
+      r.until = el('div', 'rbnote', '');
+      r.text = tag(el('pre', 'rbline', ''), 'ask-text');
+      r.signed = tag(el('div', 'rbnote', ''), 'ask-signed');
+      draw(r.signed, 'asks you: ' + v.m.file.asks);
+      r.input = tag(document.createElement('input'), 'ask-input');
+      r.input.type = 'password';
+      r.input.className = 'rmword';
+      r.input.autocomplete = 'off';
+      r.input.setAttribute('autocorrect', 'off');
+      r.input.setAttribute('autocapitalize', 'off');
+      r.input.spellcheck = false;
+      r.input.setAttribute('aria-label', 'Answer to the script');
+      r.send = tag(el('button', 'tbtn tprimary', 'Send'), 'ask-send');
+      r.empty = tag(el('button', 'tbtn', 'Send empty'), 'ask-empty');
+      r.send.addEventListener('click', () => sendRow(v, false));
+      r.empty.addEventListener('click', () => sendRow(v, true));
+      r.wait = el('div', 'rbnote', '');
+      r.msg = tag(el('div', 'rbnote', ''), 'ask-msg');
+      r.msg.setAttribute('role', 'status');
+      const btns = el('div', 'rbbtns');
+      btns.append(r.empty, r.send);
+      r.box = el('div', '');
+      r.box.append(r.input, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
+      r.openBtn = tag(el('button', 'tbtn', 'Type something'), 'ask-open');
+      r.openBtn.addEventListener('click', () => { r.opened = true; drawAsk(v, r.a); });
+      v.askBox.replaceChildren(r.head, r.until, r.text, r.signed, r.openBtn, r.box, r.msg);
+      return r;
+    }
+
+    // One line, once. It leaves the row before the request leaves the phone, and nothing here sends it again.
+    async function sendRow(v, empty) {
+      const r = v.row;
+      if (!r || !r.a || r.busy || !r.a.open || v.stopping) return;
+      const a = r.a;
+      let text = r.input.value;
+      if (empty && text) { r.msg.textContent = 'The row is not empty. Nothing was sent.'; return; }
+      if (!empty && !text) { r.msg.textContent = 'The row is empty. To send only Enter, use "Send empty".'; return; }
+      const body = { elevation: v.elevation, run: a.run, ticket: a.ticket, text };
+      wipe(v);
+      text = '';
+      r.busy = true;
+      r.send.disabled = r.empty.disabled = true;
+      r.msg.textContent = 'Sending…';
+      try {
+        const sent = api('POST', '/api/rc/tower/runner/input', body);
+        body.text = '';
+        await sent;
+        r.msg.textContent = "Sent to the script's terminal.";
+      } catch (e) {
+        const code = e.data && e.data.refused;
+        if (code) r.msg.textContent = fileWords(code);
+        else { v.unsure = a.ticket; r.msg.textContent = "I don't know whether it was sent. Looking…"; }
+      }
+      r.busy = false;
+      if (v.row === r && live === v) look(v);
+    }
+
+    async function stop(v) {
+      const a = v.row && v.row.a;
+      if (!a || !confirm('Stop the script? It gets 10 seconds to clean up. It may be half done.')) return;
+      wipe(v);
+      v.stopBtn.disabled = true;
+      try {
+        await api('POST', '/api/rc/tower/runner/stop', { elevation: v.elevation, run: a.run });
+        v.stopping = true;
+      } catch (e) {
+        if (v.row) v.row.msg.textContent = e.data && e.data.refused === 'input-ended' ? 'The script had already ended.' : e.data && e.data.refused ? fileWords(e.data.refused) : 'Not confirmed: tap Stop again.';
+      }
+      v.stopBtn.disabled = false;
+      if (live === v) look(v);
     }
 
     function drawGate(v) {
@@ -810,11 +1007,12 @@
       }
       const file = v.m.file;
       v.gateBox.append(el('div', 'rbtitle', (file ? '' : 'Step ' + (g.step + 1) + ': ') + (g.title || '(untitled)')));
-      const meta = el('div', 'rbnote', file ? (g.attempt > 1 ? 'attempt ' + g.attempt : 'approved, not started yet') : 'class ' + g.class + (g.attempt > 1 ? ' · attempt ' + g.attempt : ''));
+      const meta = el('div', 'rbnote', file ? (g.attempt > 1 ? 'attempt ' + g.attempt : 'Ready. Nothing runs yet.') : 'class ' + g.class + (g.attempt > 1 ? ' · attempt ' + g.attempt : ''));
       v.gateBox.append(meta);
       if (g.note) v.gateBox.append(el('div', g.word ? 'rbwarn' : 'rbnote', g.note));
       const before = g.attempt > 1 && v.top && Array.isArray(v.top.items) ? v.top.items.find((it) => it.index === g.step) : null;
-      if (before && R.limitWords(before.run)) v.gateBox.append(el('div', 'rbwarn', R.limitWords(before.run)));
+      const ended = before ? (file ? fileEnd(before.run, v.m.file.host) : R.limitWords(before.run)) : '';
+      if (ended) v.gateBox.append(el('div', 'rbwarn', ended));
       if (g.body !== null) {
         const pre = el('pre', file ? 'rbline' : 'rbline rmcode');
         pre.setAttribute('data-rm', 'body');
@@ -837,7 +1035,7 @@
       const row = el('div', 'rbbtns');
       const msg = el('div', 'rbnote', '');
       g.buttons.forEach((b) => {
-        const btn = el('button', 'tbtn' + (b.primary ? ' tprimary' : ''), b.label);
+        const btn = el('button', 'tbtn' + (b.primary ? ' tprimary' : ''), file && b.decision === 'quit' ? (g.attempt > 1 ? 'Close' : 'Not now') : b.label);
         btn.setAttribute('data-rm', 'decide-' + b.decision);
         btn.addEventListener('click', async () => {
           if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : 'Quit? The file does not start' + (g.attempt > 1 ? ' again' : '') + '; a later start needs Face ID again.')) return;
@@ -892,7 +1090,7 @@
             else if (ev.event === 'done') {
               done = true;
               const rs = R.runState(ev.data);
-              v.status.textContent = rs ? rs.glyph + ' ' + rs.text : 'finished';
+              v.status.textContent = (v.m.file && fileEnd(ev.data, v.m.file.host)) || (rs ? rs.glyph + ' ' + rs.text : 'finished');
               v.status.className = 'rbstatus trb-' + (rs ? rs.tone : 'dim');
             }
           }
@@ -938,6 +1136,9 @@
       document.removeEventListener('visibilitychange', v.onVis);
       wakeOff(v);
       const ended = endView(v.m, reason, v.top);
+      if (v.m.file && ended.word === 'done') ended.text = fileEnd(v.top.items[0].run, v.m.file.host) || ended.text;
+      if (v.m.file) drawAsk(v, null);
+      v.stopBtn.hidden = true;
       const good = ended.word === 'done';
       // The output goes on to its end, also when the approval is over. The last run of this approval may have come and gone between two polls.
       const at = ((v.top && v.top.items) || []).filter((it) => it.run && (it.run.state === 'done' || it.run.state === 'running') && typeof it.run.id === 'string' && !v.before.has(it.run.id)).pop();
@@ -958,7 +1159,7 @@
     return { open, active: () => (live ? { askId: live.askId, elevation: live.elevation } : null) };
   }
 
-  const api = { FILE_WORDS, END_WORDS, hiddenParts, fileWords, sourceKind, fileModel, ARM_FIX, cleanComplete, endView, START_WAIT_MS, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
+  const api = { FILE_WORDS, END_WORDS, hiddenParts, fileWords, sourceKind, fileModel, askView, fileEnd, ARM_FIX, cleanComplete, endView, START_WAIT_MS, sheetModel, gateView, decisionBody, currentRun, banner, backoff, Poller, mount, POLL_MS, POLL_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckRunner = api;
 })(typeof window !== 'undefined' ? window : globalThis);
