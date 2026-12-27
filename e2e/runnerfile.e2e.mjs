@@ -148,7 +148,7 @@ else:
     }
     assert.strictEqual(await sheet.locator('[data-rm="reach"] + [data-rm="file-0"]').count(), 1, 'the reach of the script stands right above the list of files');
     assert.ok(await sheet.locator('[data-rm="reach"]').isVisible());
-    assert.ok(await start.isVisible());
+    await start.waitFor(); // it comes after the check that this phone can show every file
     await shot('1-sheet');
     await start.scrollIntoViewIfNeeded();
     await shot('2-sheet-end');
