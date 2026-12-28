@@ -122,7 +122,7 @@ test('currentRun: the gate poll\'s running step wins, else a running item from v
 test('banner: title, step k/n, expiry and the connection state', () => {
   const m = M.sheetModel(top({ runner: { elevation: { state: 'elevated', id: ELEV, device: 'dev1', exp: 1792720983, idle_exp: 1792714683 } } }), 'ask1');
   const b = M.banner(m, { pending: true, step: 1 }, {});
-  assert.match(b, /^Runner A5 deploy · step 2\/3 · ends \d\d:\d\dZ \(idle \d\d:\d\dZ\) · waiting for you$/);
+  assert.match(b, /^Runner A5 deploy · step 2\/3 · ends \d\d:\d\d \(idle \d\d:\d\d\) · waiting for you$/);
   assert.match(M.banner(m, null, { reconnecting: true }), /reconnecting/);
 });
 

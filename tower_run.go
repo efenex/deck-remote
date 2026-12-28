@@ -95,11 +95,13 @@ func outlivesRestart(goos, invocation string, argv, env []string) ([]string, []s
 // runBang execs run_bang.py with the minimal env and returns (exit code, stdout). Not bound to
 // the request: `run` detaches its supervisor and returns at once, and a phone that drops the
 // connection mid-call must not kill the runner between its checks and its journal write.
-func (s *server) runBang(argv []string) (int, string) { return s.runBangIn(argv, nil) }
+func (s *server) runBang(argv []string) (int, string) {
+	return s.runBangIn(towerExecTimeout, argv, nil)
+}
 
-// runBangIn gives the runner `in` on its standard input (nil: nothing).
-func (s *server) runBangIn(argv []string, in []byte) (int, string) {
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), towerStdin{}, in), towerExecTimeout)
+// runBangIn gives the runner `in` on its standard input (nil: nothing) and at most `limit`.
+func (s *server) runBangIn(limit time.Duration, argv []string, in []byte) (int, string) {
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), towerStdin{}, in), limit)
 	defer cancel()
 	if s.towerExec != nil {
 		return s.towerExec(ctx, argv)

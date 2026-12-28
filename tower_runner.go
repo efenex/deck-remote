@@ -188,10 +188,12 @@ type runnerResult struct {
 	out string
 }
 
-func (s *server) runnerExec(args ...string) runnerResult { return s.runnerExecIn(nil, args...) }
+func (s *server) runnerExec(args ...string) runnerResult {
+	return s.runnerExecIn(towerExecTimeout, nil, args...)
+}
 
-func (s *server) runnerExecIn(in []byte, args ...string) runnerResult {
-	rc, out := s.runBangIn(s.runBangArgv(append([]string{"runner"}, args...)...), in)
+func (s *server) runnerExecIn(limit time.Duration, in []byte, args ...string) runnerResult {
+	rc, out := s.runBangIn(limit, s.runBangArgv(append([]string{"runner"}, args...)...), in)
 	res := runnerResult{rc: rc, out: out}
 	if ln := lastLine(out); json.Unmarshal([]byte(ln), &res.m) == nil && res.m != nil {
 		res.raw = json.RawMessage(ln)

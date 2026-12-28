@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The input row and stop of a script file (tower_runner_input.go). The value is made up.
@@ -164,5 +165,50 @@ func TestUnknownRCPathNeverReachesAgentDeck(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("agent-deck got %q", got)
+	}
+}
+
+// A Send without an answer: the phone takes the ticket back. No text goes along, and only tower's own word about it comes through.
+func TestRunnerInputVoid(t *testing.T) {
+	rc, out := 0, `{"ok": true, "used": false}`
+	fr, got := inputRig(t, &rc, &out)
+	body := inputBody(map[string]any{"text": nil, "void": true})
+	w := fr.req("POST", "/api/rc/tower/runner/input", fr.tok, body)
+	expectCode(t, "void", w, 200, `"used":false`)
+	dt, _ := fr.s.tokens.find(fr.tok)
+	want := "input --elevation " + runnerElev + " --device " + dt.ID + " --run ask1:0:bbbbbbbb:r50b7656d --ticket " + strings.Repeat("ab", 16) + " --void <"
+	if len(*got) != 1 || (*got)[0] != want {
+		t.Fatalf("got %q\nwant %q", *got, want)
+	}
+	out = `{"ok": true, "used": true, "part": true, "more": "` + typed + `"}`
+	w = fr.req("POST", "/api/rc/tower/runner/input", fr.tok, body)
+	expectCode(t, "used in part", w, 200, `"part":true`)
+	if strings.Contains(w.Body.String(), typed[:8]) {
+		t.Errorf("passed on: %s", w.Body)
+	}
+	out = `{"ok": true}`
+	expectCode(t, "tower does not say which", fr.req("POST", "/api/rc/tower/runner/input", fr.tok, body), 502, "unknown")
+	n := len(*got)
+	expectCode(t, "with text", fr.req("POST", "/api/rc/tower/runner/input", fr.tok, inputBody(map[string]any{"void": true})), 400, "input-bad")
+	if len(*got) != n {
+		t.Error("tower was called")
+	}
+}
+
+// The phone gives up after 12 seconds: tower gets less than that for one line or a stop, so that the answer still reaches the phone.
+func TestRunnerLiveIsShort(t *testing.T) {
+	fr := newFileRig(t)
+	var left time.Duration
+	fr.s.towerExec = func(ctx context.Context, argv []string) (int, string) {
+		d, _ := ctx.Deadline()
+		left = time.Until(d)
+		return 0, `{"ok": true}`
+	}
+	for _, op := range []string{"input", "stop"} {
+		left = 0
+		fr.req("POST", "/api/rc/tower/runner/"+op, fr.tok, inputBody(nil))
+		if left <= 0 || left > runnerLiveTimeout || runnerLiveTimeout >= 12*time.Second {
+			t.Errorf("%s: %v", op, left)
+		}
 	}
 }

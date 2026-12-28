@@ -1,6 +1,7 @@
 // Run: node --test web/runnerinput.test.js
 // The input row and stop of a script file (runner.js askView, and the view on a small stand-in for the DOM). The value is made up.
 'use strict';
+process.env.TZ = 'Asia/Kolkata'; // not UTC, and half an hour off: a time in UTC cannot pass for a local one
 const test = require('node:test');
 const assert = require('node:assert');
 const M = require('./runner.js');
@@ -50,16 +51,16 @@ async function view(t, w) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: at(20, 15) * 1000 });
   const calls = [];
   const asked = [];
-  global.document = { body: new Node('body'), createElement: (x) => new Node(x), createTextNode: (x) => new Node('#text', x), visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  global.document = { body: new Node('body'), createElement: (x) => new Node(x), createTextNode: (x) => new Node('#text', x), visibilityState: 'visible', on: {}, addEventListener(k, f) { this.on[k] = f; }, removeEventListener() {} };
   global.confirm = (q) => { asked.push(q); return true; };
-  global.fetch = async () => ({ ok: true, body: new ReadableStream({ start() {} }) });
+  global.fetch = async () => ({ ok: true, body: new ReadableStream({ start(c) { if (w.stream) w.stream(c); } }) });
   const stored = [];
   global.localStorage = { getItem: () => null, setItem: (k, v) => stored.push(v) };
   const ui = M.mount({ R, el, toast() {}, authHeaders: () => ({}), api: async (m, u, body) => {
     if (u.includes('verify')) return w.verify ? w.verify() : fileTop(RUNNING);
     if (m === 'GET') return w.gate();
     calls.push([u.split('/').pop(), JSON.parse(JSON.stringify(body))]);
-    return w.post ? w.post(u, body) : { ok: true };
+    return w.post ? w.post(u, body, calls.length) : { ok: true };
   } });
   await ui.open('ask1');
   await settle();
@@ -126,24 +127,85 @@ test('Send empty leaves what stands in the row where it is: nothing sent', async
   assert.match(rm('ask-msg').textContent, /row is not empty/);
 });
 
-test('a Send without an answer: not known, never sent again, and the next look says which', async (t) => {
-  for (const [last, words] of [[T1.slice(0, 8), "Sent to the script's terminal."], [undefined, 'It was not sent. Type it again.']]) {
+const VOID = ['input', { elevation: 'e1', run: RUN, ticket: T1, void: true }];
+const UNSURE = "I don't know whether it was sent. Looking…";
+
+test('a Send without an answer: not known until tower itself says so, and never sent again', async (t) => {
+  for (const [res, words] of [[{ used: true }, "Sent to the script's terminal."], [{ used: false }, 'It was not sent. Type it again.'], [{ used: true, part: true }, /did not take all of it/]]) {
     let q = Q();
-    let dead = false;
-    const v = await view(t, { gate: () => { if (dead) throw err(0); return running(q); }, post: () => { dead = true; throw err(0, '', { unsure: true }); } });
+    let reach = false;
+    const v = await view(t, { gate: () => running(q), post: (u, body) => { if (!body.void || !reach) throw err(0, '', { unsure: true }); q = Q({ ticket: T2 }); return Object.assign({ ok: true }, res); } });
     rm('ask-input').value = VALUE;
     await rm('ask-send').click();
     await settle();
-    assert.strictEqual(rm('ask-msg').textContent, "I don't know whether it was sent. Looking…");
-    assert.strictEqual(rm('ask-input').value, '');
-    assert.strictEqual(rm('ask-send').disabled, true);
-    dead = false;
-    q = last ? Q({ ticket: T2, last, text: 'Two:' }) : Q();
-    await v.tick(4000);
-    assert.strictEqual(rm('ask-msg').textContent, words);
-    assert.strictEqual(v.calls.length, 1);
+    // the gate can be read again and still shows the old ticket: that proves nothing, the Send may be on its way
+    for (let i = 0; i < 1; i++) {
+      assert.strictEqual(rm('ask-msg').textContent, UNSURE);
+      assert.strictEqual(rm('ask-input').value, '');
+      assert.deepStrictEqual([rm('ask-send').disabled, rm('ask-empty').disabled], [true, true]);
+      await v.tick();
+    }
+    reach = true;
+    await v.tick();
+    await v.tick(0); // the look after tower's word
+    if (words instanceof RegExp) assert.match(rm('ask-msg').textContent, words); else assert.strictEqual(rm('ask-msg').textContent, words);
+    assert.strictEqual(rm('ask-send').disabled, false);
+    assert.deepStrictEqual(v.calls.filter((c) => !c[1].void), [['input', { elevation: 'e1', run: RUN, ticket: T1, text: VALUE }]]);
+    assert.deepStrictEqual(v.calls.at(-1), VOID);
+    assert.ok(!JSON.stringify(v.calls.slice(1)).includes(VALUE.slice(0, 8)));
+    const n = v.calls.length;
+    await v.tick();
+    assert.strictEqual(v.calls.length, n); // settled once
     t.mock.timers.reset();
   }
+});
+
+test('a look that began before tower took the ticket back does not open the row', async (t) => {
+  let look = null; // resolves the look that is on its way
+  let back = null; // resolves tower's word about the ticket
+  let hold = false;
+  let q = Q();
+  const v = await view(t, { gate: () => (hold ? new Promise((r) => { look = r; }) : running(q)), post: (u, body) => { if (!body.void) throw err(0, '', { unsure: true }); return new Promise((r) => { back = r; }); } });
+  rm('ask-input').value = VALUE;
+  await rm('ask-send').click();
+  await settle();
+  hold = true;
+  await v.tick(); // this look starts now, before tower's word
+  back({ ok: true, used: false });
+  await settle();
+  hold = false;
+  q = Q({ ticket: T2 });
+  look(running(Q())); // and brings the old ticket after it
+  await settle();
+  assert.deepStrictEqual([rm('ask-msg').textContent, rm('ask-send').disabled], [UNSURE, true]);
+  await v.tick(0);
+  assert.deepStrictEqual([rm('ask-msg').textContent, rm('ask-send').disabled], ['It was not sent. Type it again.', false]);
+  assert.strictEqual(v.calls.length, 2);
+});
+
+test('tower keeps silent about a Send: the row stays shut and he reads what he can do', async (t) => {
+  const v = await view(t, { gate: () => running(Q()), post: () => { throw err(502, '', { unsure: true }); } });
+  await rm('ask-empty').click();
+  await settle();
+  for (let i = 0; i < 4; i++) await v.tick();
+  assert.match(rm('ask-msg').textContent, /^I don't know whether it was sent, and tower gives no answer\. .*Stop/);
+  assert.deepStrictEqual([rm('ask-send').disabled, rm('stop').shown], [true, true]);
+});
+
+test('the ticket of the Send is the last one that was used: it arrived, whatever else is unknown', async (t) => {
+  let q = Q();
+  const v = await view(t, { gate: () => running(q), post: () => { q = Q({ ticket: T2, last: T1.slice(0, 8), text: 'Two:' }); throw err(0, '', { unsure: true }); } });
+  await rm('ask-empty').click();
+  await settle();
+  await v.tick();
+  assert.strictEqual(rm('ask-msg').textContent, "Sent to the script's terminal.");
+});
+
+test('the server gives up on one line before the phone does', () => {
+  const fs = require('node:fs'), path = require('node:path'), read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const server = Number(read('../tower_runner_input.go').match(/runnerLiveTimeout = (\d+) \* time\.Second/)[1]);
+  const phone = Number(read('network.js').match(/timeout = (\d+)\)/)[1]);
+  assert.ok(server * 1000 < phone, server + ' s and ' + phone + ' ms');
 });
 
 test('refused: said in plain words, nothing kept', async (t) => {
@@ -257,4 +319,90 @@ test('his other phone sees that it runs and where it was started: no row, no sto
   await view(t, { gate: () => { throw new Error('not asked'); }, verify: () => fileTop(RUNNING, { device: 'dev2' }) });
   assert.match(rm('note').textContent, /Running, started from iPad\./);
   assert.deepStrictEqual([rm('ask-input'), rm('stop'), rm('start')], [undefined, undefined, undefined]);
+});
+
+test('the phone is locked with a half-typed answer: the row is empty, and it says why', async (t) => {
+  await view(t, { gate: () => running(Q()) });
+  rm('ask-input').value = VALUE;
+  document.visibilityState = 'hidden';
+  document.on.visibilitychange();
+  assert.strictEqual(rm('ask-input').value, '');
+  assert.match(rm('ask-msg').textContent, /^The row is empty again: /);
+  rm('ask-msg').textContent = '';
+  document.on.visibilitychange();
+  assert.strictEqual(rm('ask-msg').textContent, ''); // nothing was typed: nothing to say
+});
+
+test('the last line of the script stands behind "the script says:"', async (t) => {
+  let q = Q({ text: 'asks you: the root password' });
+  const v = await view(t, { gate: () => running(q) });
+  const all = rm('ask').textContent;
+  assert.ok(all.includes('the script says:asks you: the root password'), all);
+  q = Q({ text: '', state: 'none' });
+  await v.tick();
+  assert.strictEqual(rm('ask-says').shown, false);
+});
+
+const LOST = () => { throw err(403, 'no-loop'); };
+test('lost: never beside "running", "ended" or "nothing was sent"', async (t) => {
+  for (const [half, unsure] of [[true, false], [false, true], [false, false]]) {
+    let g = () => running(Q());
+    const v = await view(t, { gate: () => g(), post: () => { throw err(0, '', { unsure: true }); } });
+    if (unsure) { await rm('ask-empty').click(); await settle(); }
+    if (half) rm('ask-input').value = VALUE;
+    g = LOST;
+    for (let i = 0; i < 3; i++) await v.tick(4000);
+    const all = document.body.textContent;
+    assert.match(all, /Lost: look first\./);
+    assert.doesNotMatch(all, /running…|[Nn]othing was sent|The script ended|goes on/);
+    assert.match(all, /How it ended is not known/);
+    assert.strictEqual(/I don't know whether your last answer was sent/.test(all), unsure);
+    t.mock.timers.reset();
+  }
+});
+
+test('Stopping does not stay for ever: after 20 seconds he reads what he can do', async (t) => {
+  let g = () => running(Q());
+  const v = await view(t, { gate: () => g() });
+  await rm('stop').click();
+  await settle();
+  await v.tick();
+  assert.strictEqual(rm('ask-head').textContent, 'Stopping… it has 10 seconds to clean up.');
+  assert.strictEqual(rm('banner').textContent, 'Say hello · stopping'); // not "waiting for your code"
+  assert.strictEqual(rm('stop').shown, false);
+  for (let i = 0; i < 10; i++) await v.tick();
+  assert.match(rm('ask-head').textContent, /^You asked to stop at 20:15, and it has not ended yet\. Tap Stop again\..*tower/);
+  assert.strictEqual(rm('stop').shown, true);
+  assert.strictEqual(rm('ask-input').shown, false);
+  await rm('stop').click();
+  await settle();
+  assert.strictEqual(v.calls.length, 2);
+  assert.strictEqual(rm('ask-head').textContent, 'Stopping… it has 10 seconds to clean up.');
+  g = () => { throw err(0); }; // no connection: it does not say that it is stopping
+  await v.tick();
+  assert.match(rm('ask-head').textContent, /^You asked to stop at 20:15\. No contact now/);
+});
+
+test('after his own stop it does not say that the last attempt failed', async (t) => {
+  let g = running(Q()), top = fileTop(RUNNING);
+  const v = await view(t, { gate: () => g, verify: () => top });
+  g = { pending: true, step: 0, attempt: 2, kind: 'failed', decisions: ['retry', 'quit'], nonce: '1'.repeat(32), body: 'x' };
+  top = fileTop({ id: RUN, state: 'done', rc: 143, killed: 'stopped', finished: new Date(at(20, 16) * 1000).toISOString() });
+  await v.tick();
+  assert.match(rm('gate').textContent, /Stopped by you at 20:16/);
+  assert.doesNotMatch(rm('gate').textContent, /failed/);
+  g = Object.assign({}, g, { nonce: '2'.repeat(32) });
+  top = fileTop({ id: RUN, state: 'done', rc: 3 });
+  await v.tick();
+  assert.match(rm('gate').textContent, /The last attempt failed\.[^]*Ended with an error \(3\)/);
+});
+
+test('the bar shows his own time', () => {
+  const m = M.sheetModel(fileTop(null, { exp: at(22, 5), idle_exp: at(20, 30) }), 'ask1');
+  assert.strictEqual(M.banner(m, { pending: true, step: 0 }, {}), 'Say hello · ends 22:05 (idle 20:30) · waiting for you');
+});
+
+test('Stop is red: its own rule stands behind the one of every button in that row, and is as strong', () => {
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8');
+  assert.ok(css.indexOf('.rbbtns .rmstop{border-color:var(--red);color:var(--red)}') > css.indexOf('.rbbtns .tbtn{') && css.includes('.rbbtns .tbtn{'));
 });

@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=84"></script>
+<script src="/theme.js?v=85"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -884,9 +884,9 @@ html[data-theme=light] .tower .tid{color:var(--yellow)}
 .rmcode{max-height:36lvh;overflow:auto;white-space:pre;font-size:12px}.rmfile .rmcode{counter-reset:ln}.rmln{--in:calc(var(--ln,3ch) + 1ch);display:block;counter-increment:ln;padding-left:var(--in);text-indent:calc(-1*var(--in))}.rmln::before{content:counter(ln);display:inline-block;width:var(--ln,3ch);margin-right:1ch;text-indent:0;text-align:right;white-space:nowrap;word-break:normal;color:#565f89}.rmprelude{margin:6px 0}
 .rmfile{border:1px solid var(--line,#3b4261);border-radius:10px;padding:8px 10px;margin:8px 0}.rmfilehead{display:flex;gap:10px;align-items:center}.rmfilewhat{flex:1;min-width:0}.rmfilename{font:600 14px ui-monospace,monospace;overflow-wrap:anywhere}
 .rmsha{font:11px ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere}.rmfile .tbtn{flex:none;min-height:44px;padding:6px 12px;border-radius:10px;border:1px solid var(--line,#3b4261);background:transparent;color:inherit}.rmfile .rmcode{margin:8px 0 0;white-space:pre-wrap}.rmtop{margin:0 0 10px;font-size:14px;font-weight:600}
-.rmgate{margin:6px 0}.rmask{margin:6px 0}.rmask .rbline{white-space:pre-wrap;overflow-wrap:anywhere}.rmask .rbbtns{margin-top:8px}.rmstop{border-color:var(--red);color:var(--red)}.rmword{font:600 17px ui-monospace,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#3b4261);background:#16161e;color:inherit}
+.rmgate{margin:6px 0}.rmask{margin:6px 0}.rmask .rbline{white-space:pre-wrap;overflow-wrap:anywhere}.rmask .rbbtns{margin-top:8px}.rmword{font:600 17px ui-monospace,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#3b4261);background:#16161e;color:inherit}
 .rbbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:10px}.rbbtns .tbtn{min-height:44px;padding:6px 18px;border-radius:10px;border:1px solid #3b4261;background:transparent;color:inherit;font-size:15px}
-.rbbtns .tprimary{background:#9ece6a;border-color:#9ece6a;color:#1a1b26;font-weight:600}.rbbtns .tbtn:disabled{opacity:.45}
+.rbbtns .rmstop{border-color:var(--red);color:var(--red)}.rbbtns .tprimary{background:#9ece6a;border-color:#9ece6a;color:#1a1b26;font-weight:600}.rbbtns .tbtn:disabled{opacity:.45}
 html[data-theme=light] .tower .tcmd pre,html[data-theme=light] .tower .treply textarea{background:var(--code-bg);color:var(--text)}
 html[data-theme=light] .tower .tcmd pre{color:var(--green)}
 html[data-theme=light] .tower .tcopy,html[data-theme=light] .tower .tbtn,html[data-theme=light] .tower .treply textarea{border-color:var(--border)}
@@ -1126,27 +1126,27 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=84"></script>
-<script src="/viewport.js?v=84"></script>
-<script src="/pulse.js?v=84"></script>
-<script src="/runbang.js?v=84"></script>
-<script src="/runner.js?v=84"></script>
-<script src="/armdiag.js?v=84"></script>
-<script src="/pair.js?v=84"></script>
-<script src="/thread.js?v=84"></script>
-<script src="/subagents.js?v=84"></script>
-<script src="/markdown.js?v=84"></script>
-<script src="/gestures.js?v=84"></script>
-<script src="/photos.js?v=84"></script>
-<script src="/sentfile.js?v=84"></script>
-<script src="/network.js?v=84"></script>
-<script src="/backlog.js?v=84"></script>
-<script src="/gatodo.js?v=84"></script>
-<script src="/recovery.js?v=84"></script>
-<script src="/taps.js?v=84"></script>
-<script src="/choices.js?v=84"></script>
-<script src="/thumbcard.js?v=84"></script>
-<script src="/towerdraft.js?v=84"></script>
-<script src="/app.js?v=84"></script>
+<script src="/version.js?v=85"></script>
+<script src="/viewport.js?v=85"></script>
+<script src="/pulse.js?v=85"></script>
+<script src="/runbang.js?v=85"></script>
+<script src="/runner.js?v=85"></script>
+<script src="/armdiag.js?v=85"></script>
+<script src="/pair.js?v=85"></script>
+<script src="/thread.js?v=85"></script>
+<script src="/subagents.js?v=85"></script>
+<script src="/markdown.js?v=85"></script>
+<script src="/gestures.js?v=85"></script>
+<script src="/photos.js?v=85"></script>
+<script src="/sentfile.js?v=85"></script>
+<script src="/network.js?v=85"></script>
+<script src="/backlog.js?v=85"></script>
+<script src="/gatodo.js?v=85"></script>
+<script src="/recovery.js?v=85"></script>
+<script src="/taps.js?v=85"></script>
+<script src="/choices.js?v=85"></script>
+<script src="/thumbcard.js?v=85"></script>
+<script src="/towerdraft.js?v=85"></script>
+<script src="/app.js?v=85"></script>
 </body>
 </html>
