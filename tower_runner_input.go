@@ -6,7 +6,8 @@ package main
 //        `run_bang.py runner input` on standard input: never in an argument, the environment, a log or an answer. Tower's loop
 //        decides (this phone, this run, the ticket of the question he saw, one line at a time); nothing is sent twice from here.
 //        {…, void: true} without text takes the ticket of a Send without an answer back; tower says whether it was used.
-//   POST /api/rc/tower/runner/stop  {elevation, run}                 → `run_bang.py runner stop`
+//   POST /api/rc/tower/runner/stop  {elevation, run}                 → `run_bang.py runner stop`; `first` in the answer to a
+//        later stop: when the first one came (it gives the script no new time)
 //
 // Both behind authAct and run:mut. The action log holds who, which run, allowed or not; not the text and not its length. A failure
 // never passes on what tower printed: only a refusal code of a known shape.
@@ -102,6 +103,9 @@ func (s *server) runnerLive(w http.ResponseWriter, r *http.Request, op string) {
 	reply := map[string]any{"ok": true}
 	if req.Void {
 		reply["used"], reply["part"] = used, res.m["part"] == true
+	}
+	if first, ok := res.m["first"].(float64); ok && op == "stop" {
+		reply["first"] = int64(first)
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
