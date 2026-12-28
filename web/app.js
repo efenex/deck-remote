@@ -2164,7 +2164,7 @@
     catch (e) { toast(title + ' failed', e.message || String(e)); }
     finally { btn.disabled = false; btn.classList.remove('busy'); btn.setAttribute('aria-busy', 'false'); }
   }
-  $('#towerRefresh').addEventListener('click', () => refreshButton($('#towerRefresh'), 'Tower refresh', () => loadTower(true)));
+  $('#towerRefresh').addEventListener('click', () => refreshButton($('#towerRefresh'), 'Tower refresh', () => reloadTower(true)));
   $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
   $('#goRefresh').addEventListener('click', () => refreshButton($('#goRefresh'), 'Deck refresh', () => loadSessions(false, true)));
 

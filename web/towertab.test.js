@@ -254,7 +254,7 @@ async function duringLoad({ inbox = false, initial = model(ask) } = {}) {
     if (cards) models[i](cards);
     await sleep(0);
   };
-  return { ...env.app, posts, reads, models, counts, finish, list };
+  return { ...env.app, els: env.els, toasts: env.toasts, posts, reads, models, counts, finish, list };
 }
 
 test('unfold during a load waits for the next list without saying the text is missing', async () => {
@@ -353,4 +353,21 @@ test('a typed resend checks a fresh overview without overlapping the earlier rea
   t.models[1](model());
   await sleep(0);
   t.counts(3, 2);
+});
+
+test('Refresh during a load shows what the server has after the tap, or says that it failed', async () => {
+  for (const [reply, said] of [[model(), /Tower refresh Updated/], [{ $status: 502, error: 'no list' }, /Tower refresh failed.*no list/]]) {
+    const t = await duringLoad({ initial: opened });
+    const tapped = t.els.get('#towerRefresh')._ls.click();
+    await sleep(0);
+    t.counts(1);
+    await t.finish(0, overview, opened);
+    t.counts(2);
+    assert.equal(t.toasts().length, 0, 'not done yet');
+    await t.finish(1, empty, reply);
+    await tapped;
+    assert.match(t.toasts().join('|'), said);
+    if (reply.model) assert.doesNotMatch(t.list(), /Full question/);
+    t.counts(2);
+  }
 });
