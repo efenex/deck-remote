@@ -123,6 +123,13 @@ func TestRunnerStop(t *testing.T) {
 	if want := "stop --elevation " + runnerElev + " --device " + dt.ID + " --run ask1:0:bbbbbbbb:r50b7656d <"; (*got)[0] != want {
 		t.Fatalf("got %q", *got)
 	}
+	// a second stop: tower says when the first one came, and only a number passes
+	out = `{"ok": true, "first": 1798402500}`
+	expectCode(t, "again", fr.req("POST", "/api/rc/tower/runner/stop", fr.tok, body), 200, `"first":1798402500`)
+	out = `{"ok": true, "first": "` + typed + `"}`
+	if w := fr.req("POST", "/api/rc/tower/runner/stop", fr.tok, body); w.Code != 200 || strings.Contains(w.Body.String(), "first") {
+		t.Fatalf("odd first: %d %s", w.Code, w.Body)
+	}
 	rc, out = 3, `{"refused": "input-ended"}`
 	expectCode(t, "ended", fr.req("POST", "/api/rc/tower/runner/stop", fr.tok, body), 409, "input-ended")
 }

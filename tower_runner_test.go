@@ -375,11 +375,21 @@ func TestRunnerGateDecide(t *testing.T) {
 	if n := len(st.runnerCalls()); n != 4 {
 		t.Fatalf("runner calls %d", n)
 	}
+	// tower's loop took it and did not answer: not known, never a refusal; and the same question may be tapped again
+	n4 := strings.Repeat("4", 32)
+	st.rc["gate"], st.out["gate"] = 1, `{"error":"no clear answer"}`+"\n"
+	for i := 0; i < 2; i++ {
+		w := e.gate(tok, body("nonce", n4))
+		expectCode(t, "no clear answer", w, 502, `"unknown":true`)
+		if strings.Contains(w.Body.String(), "refused") {
+			t.Fatalf("a refusal: %s", w.Body)
+		}
+	}
 	b, _ := json.Marshal(actionLog(t))
 	if strings.Contains(string(b), runnerWord) || strings.Contains(string(b), "orchid-delet\"") || strings.Contains(string(b), runnerNonce) || strings.Contains(string(b), n2) {
 		t.Fatalf("word or full nonce in the action log: %s", b)
 	}
-	if l := e.logLines("runner/gate"); len(l) != 17 || l[0]["nonce8"] != runnerNonce[:8] || l[0]["word_len"] != float64(len(runnerWord)) {
+	if l := e.logLines("runner/gate"); len(l) != 19 || l[0]["nonce8"] != runnerNonce[:8] || l[0]["word_len"] != float64(len(runnerWord)) {
 		t.Fatalf("gate log (%d): %v", len(l), l)
 	}
 }

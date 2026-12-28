@@ -14,14 +14,18 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -232,9 +236,53 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 	buf.WriteString(`,"overview":`)
 	buf.Write(bytes.TrimSpace(raw))
 	buf.WriteString("}")
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(buf.Bytes())
+	writeTowerJSON(w, r, buf.Bytes())
+}
+
+// An explicit gzip preference takes precedence over a wildcard, including q=0.
+func acceptsGzip(r *http.Request) bool {
+	wildcard := false
+	for _, line := range r.Header.Values("Accept-Encoding") {
+		for item := range strings.SplitSeq(line, ",") {
+			coding, params, err := mime.ParseMediaType(item)
+			if err != nil {
+				continue
+			}
+			allowed := true
+			if value, ok := params["q"]; ok {
+				q, err := strconv.ParseFloat(value, 64)
+				allowed = err == nil && q > 0 && q <= 1
+			}
+			switch coding {
+			case "gzip":
+				return allowed
+			case "*":
+				wildcard = allowed
+			}
+		}
+	}
+	return wildcard
+}
+
+// Only the overview and model use this writer. Stream the model in parts.
+func writeTowerJSON(w http.ResponseWriter, r *http.Request, parts ...[]byte) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	h.Add("Vary", "Accept-Encoding")
+	var out io.Writer = w
+	if r.Method == http.MethodGet && acceptsGzip(r) {
+		h.Del("Content-Length")
+		h.Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		defer z.Close()
+		out = z
+	}
+	for _, part := range parts {
+		if _, err := out.Write(part); err != nil {
+			return
+		}
+	}
 }
 
 // GET /api/rc/tower/whoami — what the server sees for this request: the token

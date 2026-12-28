@@ -40,7 +40,7 @@ test('Tower reply drafts survive refreshes, ask closes and reloads', { timeout: 
   assert.equal(await boxA.evaluate(el => document.activeElement === el && el.selectionStart + ',' + el.selectionEnd), '5,9');
 
   // 2. blur: the deferred rebuild runs, the draft comes back in a fresh box
-  await page.locator('.thint').first().click();
+  await page.locator('#towerList .thint').first().click();
   await page.waitForFunction(el => !el.isConnected, handle);
   assert.equal(await boxA.inputValue(), 'half-typed reply');
 

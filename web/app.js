@@ -616,7 +616,7 @@
     texts.set(key, 'loading');
     if (again) redrawFold(key); // else the card says so already
     let why = '';
-    try { await loadTower(true); } catch (e) { why = e.message || String(e); }
+    try { await reloadTower(true); } catch (e) { why = e.message || String(e); }
     if (lacksText(key)) texts.set(key, why || 'tower’s list has none'); else texts.delete(key);
     if (fingerDown()) tower.renderPending = true; else redrawFold(key); // the answers must not move under a finger
   }
@@ -629,55 +629,138 @@
     return n;
   }
 
-  async function initTower() {
-    // The overview (counts for the badge) and whoami load concurrently; the badge
-    // paints from the overview alone, without waiting for the model or whoami.
-    const [ov, who] = await Promise.allSettled([api('GET', '/api/rc/tower'), api('GET', '/api/rc/tower/whoami')]);
-    tower.enabled = ov.status === 'fulfilled' && !!(ov.value && ov.value.enabled);
+  // localStorage is per origin. Remember only the tab, never permission to act.
+  const towerKey = 'dr-tower-enabled';
+  let towerKnown = false, whoKnown = false;
+  let towerFlight, towerRetry, towerFailures = 0;
+  function initTower() {
+    try { tower.enabled = localStorage.getItem(towerKey) === '1'; } catch (_) {}
     $('#tabTower').hidden = !tower.enabled;
-    if (!tower.enabled) return;
-    if (ov.value.overview) { tower.data = ov.value.overview; tower.mtime = ov.value.mtime || ''; tower.loaded = true; renderTowerBadge(); takeChoiceSends(ov.value); }
-    if (who.status === 'fulfilled' && who.value) {
-      tower.act = !!(who.value.actions_enabled && who.value.act && !who.value.would_refuse);
-      tower.actReason = who.value.would_refuse || '';
-      tower.host = who.value.host || '';
-      try { localStorage.setItem('dr-host', tower.host); } catch (_) {}
-      // run-bang phase 1: Run needs act (above) AND the run:ro cap; the server checks both again.
-      tower.runRo = tower.act && (who.value.caps || []).includes('run:ro');
-      tower.runMut = tower.act && (who.value.caps || []).includes('run:mut');
-      tower.runProg = tower.act && (who.value.caps || []).includes('run:prog');
-      tower.profPower = tower.act && (who.value.caps || []).includes('prof:power'); // may post the Vault-signed arm (V-2)
-    }
-    if (!$('#screenInbox').hidden) renderInbox(); // it may have drawn before the asks were known
+    return loadTower();
   }
 
+  // Inbox also refreshes just the overview.
+  let overviewFlight;
+  function readTowerOverview(timeoutMs) {
+    if (!overviewFlight) overviewFlight = fetchTowerOverview(timeoutMs).finally(() => { overviewFlight = null; });
+    return overviewFlight;
+  }
+
+  async function fetchTowerOverview(timeoutMs) {
+    const notice = $('#towerNotice');
+    let r;
+    try {
+      r = await api('GET', '/api/rc/tower', undefined, false, timeoutMs);
+      if (!r || typeof r.enabled !== 'boolean') throw new Error('Invalid overview response');
+      towerKnown = true;
+      tower.enabled = r.enabled;
+      $('#tabTower').hidden = !tower.enabled;
+      try {
+        if (tower.enabled) localStorage.setItem(towerKey, '1');
+        else localStorage.removeItem(towerKey);
+      } catch (_) {}
+      if (!tower.enabled) return;
+      if (!r.overview) throw new Error(r.error || 'Missing overview');
+    } catch (e) {
+      if (!tower.loaded) $('#towerList').innerHTML = '';
+      notice.hidden = false;
+      notice.textContent = 'The overview did not come. ' + e.message + ' ';
+      notice.append(towerBtn('Try again', '', () => loadTower()));
+      throw e;
+    }
+    notice.hidden = true;
+    tower.data = r.overview; tower.mtime = r.mtime || ''; tower.loaded = true;
+    renderTowerBadge();
+    takeChoiceSends(r);
+    if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+    return r;
+  }
+
+  // Whoami is no part of a list load: nobody who wants the list waits for it. It draws the
+  // buttons when it comes, and is asked for again alone when it does not.
+  let whoFlight;
+  function readTowerWho() {
+    if (!whoFlight) whoFlight = fetchTowerWho().catch(() => {}).finally(() => { whoFlight = null; retryTower(); });
+    return whoFlight;
+  }
+  async function fetchTowerWho() {
+    const who = await api('GET', '/api/rc/tower/whoami');
+    if (who && typeof who.actions_enabled === 'boolean') {
+      whoKnown = true;
+      tower.act = who.actions_enabled && who.act === true && !who.would_refuse;
+      tower.actReason = who.would_refuse || '';
+      tower.host = who.host || '';
+      try { localStorage.setItem('dr-host', tower.host); } catch (_) {}
+      // run-bang phase 1: Run needs act (above) AND the run:ro cap; the server checks both again.
+      tower.runRo = tower.act && (who.caps || []).includes('run:ro');
+      tower.runMut = tower.act && (who.caps || []).includes('run:mut');
+      tower.runProg = tower.act && (who.caps || []).includes('run:prog');
+      tower.profPower = tower.act && (who.caps || []).includes('prof:power'); // may post the Vault-signed arm (V-2)
+    }
+    if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+    if (whoKnown && tower.enabled && tower.loaded) renderTower();
+  }
+
+  // A read begun before a change cannot show it. Wait once for the current
+  // requests, even on failure. All waiters then join the same new read.
+  let towerNext;
+  function afterTowerRead() {
+    if (!towerNext) {
+      towerNext = Promise.allSettled([towerFlight, overviewFlight]).then(() => { towerNext = null; });
+    }
+    return towerNext;
+  }
+  async function reloadTower(userInitiated = false) {
+    if (towerFlight || overviewFlight) await afterTowerRead();
+    return loadTower(userInitiated);
+  }
+  function refreshAfterAnswer() {
+    if (!$('#screenTower').hidden) reloadTower(); else refreshTowerData(true);
+  }
+
+  // Boot, reconnect, opening the tab and Try again share the same attempt.
   async function loadTower(userInitiated = false) {
-    if (!tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
+    // An Inbox read may already have a refresh queued. Join that refresh
+    // instead of starting a model alongside the old overview.
+    if (!towerFlight && towerNext) await towerNext;
+    if (towerKnown && !tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
+    if (!towerFlight) {
+      clearTimeout(towerRetry);
+      towerFlight = fetchTower().finally(() => { towerFlight = null; retryTower(); });
+    }
+    const failure = await towerFlight;
+    if (userInitiated && failure) throw failure;
+  }
+
+  // Called when a load or whoami ends. The last of the two sets the one timer for what is still
+  // missing; a missing whoami alone need not download the whole overview again.
+  function retryTower() {
+    if (towerFlight || whoFlight || (towerKnown && (whoKnown || !tower.enabled))) return;
+    clearTimeout(towerRetry);
+    towerRetry = setTimeout(() => (towerKnown ? readTowerWho() : loadTower()), DeckNetwork.retryDelay(++towerFailures));
+  }
+
+  async function fetchTower() {
     let failure = null;
     const askedAt = Date.now();
-    // Progressive: the cheap overview paints first (badge + the legacy list), the
-    // TUI-derived model (python, cached server-side) replaces it when it lands.
-    const ovP = api('GET', '/api/rc/tower').then((r) => {
-      if (r && r.overview) {
-        tower.data = r.overview; tower.mtime = r.mtime || ''; tower.loaded = true;
-        renderTowerBadge();
-        takeChoiceSends(r);
-        if (!tower.model) renderTower();
-      } else if (r && r.error && !tower.model) {
-        $('#towerList').innerHTML = '<div class="placeholder">' + esc(r.error) + '</div>';
-      }
-    }, (e) => {
-      failure = e;
-      if (!tower.loaded) $('#towerList').innerHTML = '<div class="placeholder">Overview unavailable: ' + esc(e.message || String(e)) + '</div>';
-    });
+    if (!whoKnown) readTowerWho();
+    const initial = !towerKnown;
+    const ovP = readTowerOverview().then(() => {
+      if (tower.enabled && !tower.model) renderTower();
+    }, (e) => { failure = e; });
+    // Start the model only once the server has confirmed the feature.
+    if (initial) {
+      await ovP;
+      if (!tower.enabled || failure) return failure;
+    }
     const mdP = api('GET', '/api/rc/tower/model').then((r) => {
       tower.model = (r && r.model) || null;
       tower.modelError = tower.model ? '' : ((r && r.error) || 'model unavailable');
       if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP]);
-    if (tower.loaded) renderTower();
-    if (userInitiated && failure) throw failure;
+    if (tower.enabled && tower.loaded) renderTower();
+    return failure;
   }
 
   function renderTowerBadge() {
@@ -739,13 +822,15 @@
           back: connectionBack, look: resend,
           onLost: () => { tower.sends.again(askId, client); paintTyped(); },
           onAgain: async () => { // the server does not check the question of a typed answer: look first
-            const now = await api('GET', '/api/rc/tower', undefined, false, 8000);
+            if (towerFlight || overviewFlight) await afterTowerRead();
+            const now = await readTowerOverview(8000);
             if (now && now.overview && askSeen(now.overview, askId) === seen) return;
             changed = true;
             throw Object.assign(new Error('the ask changed meanwhile, so it was not sent again'), { local: true, unsure: true });
           },
         });
         tower.sends.accepted(askId, client, r); // the draft stays until tower has it
+        reloadTower();
       } catch (e) {
         const sure = !e.unsure;
         tower.sends.refused(askId, client, sure, e.message || String(e));
@@ -754,7 +839,7 @@
       paintTyped();
     } finally {
       tower.replyInFlight = false;
-      if (changed) loadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
+      if (changed) reloadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
       towerFlush();
     }
   }
@@ -823,7 +908,11 @@
         return {};
       }
     };
-    return question ? window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question) : post('/api/rc/tower/reply', send);
+    const result = question
+      ? await window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question)
+      : await post('/api/rc/tower/reply', send);
+    refreshAfterAnswer();
+    return result;
   }
   async function sendChoice(askId, rev, choice) {
     later(paintChoices); // a word when it takes long
@@ -837,9 +926,7 @@
       paintChoices();
       const code = e.data && e.data.code;
       toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : e.status ? 'Reply refused' : 'Not sent', e.message || String(e));
-      if (code === 'ask_closed' || code === 'ask_changed') {
-        if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
-      }
+      if (code === 'ask_closed' || code === 'ask_changed') refreshAfterAnswer();
     }
   }
 
@@ -1319,13 +1406,13 @@
         go.hidden = true;
         cancel.textContent = 'Close';
         note.textContent = '✓ armed (' + res.id + ') until ' + new Date(res.exp * 1000).toISOString().replace('.000Z', 'Z') + '. Run each prog step with Face ID.';
-        loadTower();
+        reloadTower();
       } catch (e) {
         try { sessionStorage.removeItem(ARM_PENDING); } catch (_) { /* gone */ }
         note.textContent = (e.unsure ? 'Not confirmed: ' : 'Refused: ') + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') +
           (e.unsure ? '\nIt may be armed: close this and look at the ask before arming again.' : resume ? '\nThe sign-in is spent: close and arm again.' : '');
         go.textContent = e.unsure ? 'Not confirmed' : 'Failed';
-        if (e.unsure) loadTower();
+        if (e.unsure) reloadTower();
         if (e && e.network) runDiag('fail:' + (e.phase || 'vault'), cfg); // phase name only: the error text stays out of the report
       }
     });
@@ -1351,7 +1438,7 @@
   const runnerUI = window.DeckRunner ? DeckRunner.mount({
     // runner start and a step's run/retry ask once more on HOLD
     api: window.DeckChoices ? window.DeckChoices.heldApi(api, (q) => window.confirm(q)) : api,
-    el, toast, authHeaders, openArmSheet, loadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
+    el, toast, authHeaders, openArmSheet, loadTower: reloadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
   }) : null;
 
   const RUN_OK_CLOSE_MS = 700;
@@ -1380,7 +1467,7 @@
             status.textContent = rs ? rs.glyph + ' ' + rs.text : 'finished';
             status.className = 'rbstatus trb-' + (rs ? rs.tone : 'dim');
             tower.runLocal.set(key, ev.data);
-            loadTower();
+            reloadTower();
             if (onOk && DeckRunBang.runOk(ev.data)) onOk();
           }
         }
@@ -1536,13 +1623,13 @@
       try { r = await api('POST', '/api/rc/tower/act', body); } catch (e) {
         const text = (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : '');
         toast(e.unsure ? 'Not confirmed' : 'Refused', text);
-        if (e.unsure) loadTower();
+        if (e.unsure) reloadTower();
         throw new Error((e.unsure ? 'Not confirmed: ' : 'Refused: ') + text);
       }
       if (onOk) onOk(r);
       toast(okTitle || 'Done', (r && r.msg) || '');
       tower.localFold.clear();
-      loadTower(); // not waited for: the next one in line may go
+      reloadTower(); // not waited for: the next one in line may go
       return okTitle || 'Done';
     });
   }
@@ -2077,7 +2164,7 @@
     catch (e) { toast(title + ' failed', e.message || String(e)); }
     finally { btn.disabled = false; btn.classList.remove('busy'); btn.setAttribute('aria-busy', 'false'); }
   }
-  $('#towerRefresh').addEventListener('click', () => refreshButton($('#towerRefresh'), 'Tower refresh', () => loadTower(true)));
+  $('#towerRefresh').addEventListener('click', () => refreshButton($('#towerRefresh'), 'Tower refresh', () => reloadTower(true)));
   $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
   $('#goRefresh').addEventListener('click', () => refreshButton($('#goRefresh'), 'Deck refresh', () => loadSessions(false, true)));
 
@@ -2288,16 +2375,12 @@
     if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
     return box;
   }
-  async function refreshTowerData() {
+  async function refreshTowerData(changed = false) {
     if (!tower.enabled) return;
-    try {
-      const r = await api('GET', '/api/rc/tower');
-      if (!r || !r.overview) return;
-      tower.data = r.overview; tower.mtime = r.mtime || ''; tower.loaded = true;
-      renderTowerBadge();
-      takeChoiceSends(r);
-    } catch (_) { return; } // a stale button is refused by the server
-    if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+    if (!towerKnown || towerFlight) return changed ? reloadTower() : loadTower();
+    if (changed && overviewFlight) await afterTowerRead();
+    if (!tower.enabled) return;
+    try { await readTowerOverview(); } catch (_) {}
   }
 
   function renderInbox() {
@@ -4688,7 +4771,7 @@
   // Everything a backgrounded or disconnected app can have missed.
   function resyncAll() {
     const list = loadSessions(false);
-    if (tower.enabled) loadTower();
+    if (towerKnown) reloadTower(); else loadTower(); // a read from before he left may hang, and is old
     loadInbox(); // pushes that arrived while backgrounded (no SSE then)
     if (state.openSheetId) {
       refreshDeliveryStates(state.openSheetId);
@@ -4714,10 +4797,10 @@
       return;
     }
     if (ev.type === 'tower-overview') {
-      if (!$('#screenTower').hidden) loadTower();
+      if (!$('#screenTower').hidden) reloadTower();
       else {
         tower.unseen = true; renderTowerBadge();
-        if (!$('#screenInbox').hidden) refreshTowerData();
+        if (!$('#screenInbox').hidden) refreshTowerData(true);
       }
       return;
     }
@@ -5646,7 +5729,7 @@
     loadInbox();
     checkVersion();
     setInterval(checkVersion, VERSION_RECHECK_MS);
-    initTower().then(() => { if (tower.enabled) loadTower(); });
+    initTower();
     // Deep links from a tapped notification on a cold start (the service worker opens /?notif=<id>, or
     // /?session=<id> for pushes from older servers). Not after the lists: without a connection those take
     // their full time, and what he tapped is known by its id.
