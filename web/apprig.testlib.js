@@ -31,7 +31,8 @@ function makeEnv(notifs, seenAt, routes) {
   const fetch = async (url, opts) => {
     const u = String(url);
     let body = u.includes('/api/rc/notifications') ? { notifications: notifs } :
-      u.includes('/api/rc/sessions') ? { sessions: [] } : {};
+      u.includes('/api/rc/sessions') ? { sessions: [] } :
+      u === '/api/rc/tower' ? { enabled: false } : {};
     if (routes) { const r = await routes(u, opts || {}); if (r !== undefined) body = r; }
     const status = (body && body.$status) || 200; // a route answers with an error: { $status: 502, error: '…' }
     if (body && body.$status) { body = Object.assign({}, body); delete body.$status; }

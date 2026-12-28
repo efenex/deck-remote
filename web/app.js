@@ -631,18 +631,28 @@
 
   // localStorage is per origin. Remember only the tab, never permission to act.
   const towerKey = 'dr-tower-enabled';
+  let towerKnown = false, whoKnown = false;
+  let towerFlight, towerRetry, towerFailures = 0;
   function initTower() {
     try { tower.enabled = localStorage.getItem(towerKey) === '1'; } catch (_) {}
     $('#tabTower').hidden = !tower.enabled;
-    return loadTower(false, true);
+    return loadTower();
   }
 
-  async function readTowerOverview() {
+  // Inbox also refreshes just the overview.
+  let overviewFlight;
+  function readTowerOverview() {
+    if (!overviewFlight) overviewFlight = fetchTowerOverview().finally(() => { overviewFlight = null; });
+    return overviewFlight;
+  }
+
+  async function fetchTowerOverview() {
     const notice = $('#towerNotice');
     let r;
     try {
       r = await api('GET', '/api/rc/tower');
       if (!r || typeof r.enabled !== 'boolean') throw new Error('Invalid overview response');
+      towerKnown = true;
       tower.enabled = r.enabled;
       $('#tabTower').hidden = !tower.enabled;
       try {
@@ -667,8 +677,9 @@
 
   async function readTowerWho() {
     const who = await api('GET', '/api/rc/tower/whoami');
-    if (who) {
-      tower.act = !!(who.actions_enabled && who.act && !who.would_refuse);
+    if (who && typeof who.actions_enabled === 'boolean') {
+      whoKnown = true;
+      tower.act = who.actions_enabled && who.act === true && !who.would_refuse;
       tower.actReason = who.would_refuse || '';
       tower.host = who.host || '';
       try { localStorage.setItem('dr-host', tower.host); } catch (_) {}
@@ -681,18 +692,40 @@
     if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
   }
 
-  async function loadTower(userInitiated = false, initial = false) {
-    if (!initial && !tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
+  // Boot, reconnect, opening the tab and Try again share the same attempt.
+  async function loadTower(userInitiated = false, retry = false) {
+    if (towerKnown && !tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
+    if (!towerFlight) {
+      clearTimeout(towerRetry);
+      towerFlight = fetchTower(retry).finally(() => {
+        towerFlight = null;
+        if (!towerKnown || (tower.enabled && !whoKnown)) {
+          towerRetry = setTimeout(() => loadTower(false, true), DeckNetwork.retryDelay(++towerFailures));
+        }
+      });
+    }
+    const failure = await towerFlight;
+    if (userInitiated && failure) throw failure;
+  }
+
+  async function fetchTower(retry) {
     let failure = null;
     const askedAt = Date.now();
-    const whoP = initial && readTowerWho().catch(() => {});
+    const whoP = !whoKnown && readTowerWho().catch(() => {});
+    // A missing whoami alone need not download the whole overview again.
+    if (retry && towerKnown) {
+      await whoP;
+      if (whoKnown && tower.loaded) renderTower();
+      return;
+    }
+    const initial = !towerKnown;
     const ovP = readTowerOverview().then(() => {
       if (tower.enabled && !tower.model) renderTower();
     }, (e) => { failure = e; });
     // Start the model only once the server has confirmed the feature.
     if (initial) {
       await ovP;
-      if (!tower.enabled || failure) return;
+      if (!tower.enabled || failure) { await whoP; return failure; }
     }
     const mdP = api('GET', '/api/rc/tower/model').then((r) => {
       tower.model = (r && r.model) || null;
@@ -701,7 +734,7 @@
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP, whoP]);
     if (tower.enabled && tower.loaded) renderTower();
-    if (userInitiated && failure) throw failure;
+    return failure;
   }
 
   function renderTowerBadge() {
@@ -2314,6 +2347,7 @@
   }
   async function refreshTowerData() {
     if (!tower.enabled) return;
+    if (!towerKnown || towerFlight) return loadTower();
     try { await readTowerOverview(); } catch (_) {}
   }
 
@@ -4705,7 +4739,7 @@
   // Everything a backgrounded or disconnected app can have missed.
   function resyncAll() {
     const list = loadSessions(false);
-    if (tower.enabled) loadTower();
+    loadTower();
     loadInbox(); // pushes that arrived while backgrounded (no SSE then)
     if (state.openSheetId) {
       refreshDeliveryStates(state.openSheetId);
