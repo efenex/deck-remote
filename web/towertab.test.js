@@ -212,16 +212,17 @@ test('a clear no ends retries even when whoami fails', async () => {
   env.noRetry();
 });
 
-test('resync shares an overview already being read for Inbox', async () => {
+test('resync waits for an overview being read for Inbox, then reads once more', async () => {
   let reads = 0, finish;
   const pending = new Promise(resolve => { finish = resolve; });
   const env = await start(() => ++reads === 1 ? overview : pending, () => allowed);
   env.app.showTab('inbox');
   env.app.resyncAll();
   await sleep(0);
+  assert.equal(reads, 2, 'not alongside');
   finish(overview);
   await sleep(0);
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   assert.equal(env.els.get('#screenInbox').hidden, false);
 });
 
@@ -300,8 +301,10 @@ test('three actions share one follow-up, after both parts of the old load finish
   await sleep(0);
   t.counts(2);
   t.resyncAll();
-  await t.finish(1, empty, model());
+  await sleep(0);
   t.counts(2);
+  await t.finish(1, empty, model());
+  t.counts(3); // for the resync, which came during the second
 });
 
 test('a failed load still runs the follow-up and loadText reports only its result', async () => {
@@ -353,6 +356,20 @@ test('a typed resend checks a fresh overview without overlapping the earlier rea
   t.models[1](model());
   await sleep(0);
   t.counts(3, 2);
+});
+
+test('back in the app during a hung load: the list is read anew as soon as that one ends', async () => {
+  const t = await duringLoad();
+  t.counts(1);
+  t.resyncAll();
+  t.resyncAll();
+  await sleep(0);
+  t.counts(1);
+  await t.finish(0, { $status: 502, error: 'hung' }, { $status: 502, error: 'hung' });
+  t.counts(2);
+  await t.finish(1, empty, model());
+  assert.equal(t.tower.data.waiting.length, 0);
+  t.counts(2);
 });
 
 test('Refresh during a load shows what the server has after the tap, or says that it failed', async () => {

@@ -4771,7 +4771,7 @@
   // Everything a backgrounded or disconnected app can have missed.
   function resyncAll() {
     const list = loadSessions(false);
-    loadTower();
+    if (towerKnown) reloadTower(); else loadTower(); // a read from before he left may hang, and is old
     loadInbox(); // pushes that arrived while backgrounded (no SSE then)
     if (state.openSheetId) {
       refreshDeliveryStates(state.openSheetId);
