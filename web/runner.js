@@ -68,6 +68,7 @@
     'word-mismatch': 'The word does not match. Nothing was done: type it again.',
     'runner-file-no-skip': 'A runner file is one step: there is nothing to skip. Run it or quit.',
     'look-first': 'The last start did not end well, and nobody confirmed that a second run is safe. Look first: tower finds out what happened and makes a new ask.',
+    'spawn-failed': 'This machine could not start it. Nothing ran. The approval is closed: open the ask again to try once more. If it says this again, tower has to look.',
     complete: 'This ask is finished: the file ran, or you skipped it. Another start needs a new ask.',
     skipped: 'This ask is finished: you skipped the file. Another start needs a new ask.',
     'seq-busy': 'This file is running now.',
@@ -271,7 +272,7 @@
       return out;
     }
     if (out.file && (seq.complete === true || seq.state === 'complete' || seq.pointer === null)) { out.why = fileWords(steps[0] && steps[0].run && steps[0].run.state === 'skipped' ? 'skipped' : 'complete'); return out; }
-    if (seq.state === 'complete' || seq.pointer === null) { out.why = 'Every step has run: nothing left for runner mode.'; return out; }
+    if (seq.state === 'complete' || seq.pointer === null) { out.why = 'Every step ran or was skipped: nothing left for runner mode.'; return out; }
     out.startable = true;
     return out;
   }
@@ -376,7 +377,11 @@
     if (run.killed === 'timeout') return 'Stopped: over its time limit.' + tail;
     if (run.killed === 'output-cap') return 'Stopped: it printed too much.' + tail;
     if (run.killed) return 'Something went wrong while it ran.' + tail;
-    return run.rc === 0 ? RB().ranWords([run], host, now) : 'Ended with an error (' + run.rc + ').';
+    if (run.rc !== 0) return 'Ended with an error (' + run.rc + ').';
+    if (!RB().goodRuns([run])) return '';
+    const at = RB().when(run, now);
+    // the only place that may say so: this ask is one script file, and it ran to its end
+    return '✓ Ran' + (host ? ' on ' + host : '') + (at ? ' ' + at : '') + '. Tower has not closed this ask yet. Nothing left to run.';
   }
 
   // banner(m, gate, conn) -> one line: "Runner <title> · step k/n · ends HH:MMZ (idle HH:MMZ)" + the connection state.

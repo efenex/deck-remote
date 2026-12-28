@@ -328,4 +328,5 @@ test('the one-ask card keeps the word of a good run, whatever the state of the a
   assert.match(src, /'thumb-ran'/);
   assert.match(app, /ran: \(a\) => towerRan\(a\)/);
   assert.match(app, /const ran = towerRan\(it\)/);
+  assert.match(app, /DeckRunBang\.askRan\(it, tower\.runLocal, tower\.host\)/); // the list and the card say the same words
 });

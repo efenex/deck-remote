@@ -332,3 +332,7 @@ test('endView: done only when every step ran with rc 0; the rest keeps its reaso
   for (const r of ['ended (operator)', 'expired', 'ended (error)', 'the ask is closed']) assert.match(M.endView({ file: {} }, r, t([{ state: 'running' }])).text, /A script that has started goes on to its end\.$/, r);
   for (const r of ['ended (refused)', 'ended (setting-changed)', 'ended (quit)', 'ended (complete)']) assert.doesNotMatch(M.endView({ file: {} }, r, t([{ state: 'done', rc: 0 }])).text, /goes on/, r);
 });
+
+test('a start that failed at tower says in words that nothing ran', () => {
+  assert.match(M.fileWords('spawn-failed'), /^This machine could not start it\. Nothing ran\./);
+});

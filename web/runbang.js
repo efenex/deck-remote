@@ -114,13 +114,22 @@
     return (today ? '' : 'on ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ') + 'at ' + two(d.getHours()) + ':' + two(d.getMinutes());
   }
 
-  // ranWords(runs, host) -> '' | the line an ask keeps once everything in it ran well, apart from the state of his answer.
+  const goodRuns = (runs) => runs.length > 0 && runs.every((r) => runOk(r) && r.expect_ok !== false);
+
+  // ranWords(runs, host) -> '' | the line an ask keeps once every signed line in it ran well, apart from the state of his answer. It never
+  // says that nothing is left: a further command can stand in the detail text, without run data.
   function ranWords(runs, host, now) {
-    if (!runs.length || !runs.every((r) => runOk(r) && r.expect_ok !== false)) return '';
+    if (!goodRuns(runs)) return '';
     const last = runs.reduce((a, b) => (Date.parse(b.finished) > Date.parse(a.finished) ? b : a));
     const at = when(last, now), on = host ? ' on ' + host : '';
-    return '✓ ' + (runs.length === 1 ? 'Ran' + on + (at ? ' ' + at : '') : 'All ' + runs.length + ' lines ran' + on + (at ? ', the last ' + at : ''))
-      + '. Tower has not closed this ask yet. Nothing left to run.';
+    return '✓ ' + (runs.length === 1 ? 'The signed line ran' + on + (at ? ' ' + at : '') : 'The ' + runs.length + ' signed lines ran' + on + (at ? ', the last ' + at : ''))
+      + '. Tower has not closed this ask yet.';
+  }
+
+  // askRan(ask, local, host) -> ranWords for an ask of the overview. local: this phone's own newer word about a run.
+  function askRan(ask, local, host, now) {
+    return ranWords((ask.blocks || []).filter((b) => b.k === 'cmd' && b.rb && b.rb.class !== null)
+      .map((b) => local.get(ask.id + ':' + b.rb.index + ':' + b.rb.sha256) || b.rb.run), host, now);
   }
 
   // runState(run, host) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
@@ -464,7 +473,7 @@
   }
 
   const api = {
-    badge, runState, ranWords, stopWords, when, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
+    badge, runState, goodRuns, ranWords, askRan, stopWords, when, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
     visibleParts, hasInvisible, age, sheet, b64uToBuf, bufToB64u, creationOptions, requestOptions, credentialJSON,
     ARM_TTL, pyStr, canonJSON, armString, sha256Hex, canonSha256, armCheck, armDiff, b64, utf8,
     vaultAuthURL, vaultLogin, vaultSign, vaultInit, nonce,

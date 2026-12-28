@@ -965,13 +965,8 @@
     return wrap;
   }
 
-  // Everything in this ask ran well: that stays on it until tower closes it, whatever his answer is waiting for.
-  function towerRan(it) {
-    if (!window.DeckRunBang) return '';
-    const runs = (it.blocks || []).filter((b) => b.k === 'cmd' && b.rb && b.rb.class !== null)
-      .map((b) => tower.runLocal.get(it.id + ':' + b.rb.index + ':' + b.rb.sha256) || b.rb.run);
-    return DeckRunBang.ranWords(runs, tower.host);
-  }
+  // Every signed line in this ask ran well: that stays on it until tower closes it, whatever his answer is waiting for.
+  function towerRan(it) { return window.DeckRunBang ? DeckRunBang.askRan(it, tower.runLocal, tower.host) : ''; }
 
   function runLogButton(id) {
     const button = el('button', 'tcopy', 'Unfold log');
