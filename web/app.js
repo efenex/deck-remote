@@ -676,7 +676,14 @@
     return r;
   }
 
-  async function readTowerWho() {
+  // Whoami is no part of a list load: nobody who wants the list waits for it. It draws the
+  // buttons when it comes, and is asked for again alone when it does not.
+  let whoFlight;
+  function readTowerWho() {
+    if (!whoFlight) whoFlight = fetchTowerWho().catch(() => {}).finally(() => { whoFlight = null; retryTower(); });
+    return whoFlight;
+  }
+  async function fetchTowerWho() {
     const who = await api('GET', '/api/rc/tower/whoami');
     if (who && typeof who.actions_enabled === 'boolean') {
       whoKnown = true;
@@ -691,6 +698,7 @@
       tower.profPower = tower.act && (who.caps || []).includes('prof:power'); // may post the Vault-signed arm (V-2)
     }
     if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+    if (whoKnown && tower.enabled && tower.loaded) renderTower();
   }
 
   // A read begun before a change cannot show it. Wait once for the current
@@ -711,34 +719,31 @@
   }
 
   // Boot, reconnect, opening the tab and Try again share the same attempt.
-  async function loadTower(userInitiated = false, retry = false) {
+  async function loadTower(userInitiated = false) {
     // An Inbox read may already have a refresh queued. Join that refresh
     // instead of starting a model alongside the old overview.
     if (!towerFlight && towerNext) await towerNext;
     if (towerKnown && !tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
     if (!towerFlight) {
       clearTimeout(towerRetry);
-      towerFlight = fetchTower(retry).finally(() => {
-        towerFlight = null;
-        if (!towerKnown || (tower.enabled && !whoKnown)) {
-          towerRetry = setTimeout(() => loadTower(false, true), DeckNetwork.retryDelay(++towerFailures));
-        }
-      });
+      towerFlight = fetchTower().finally(() => { towerFlight = null; retryTower(); });
     }
     const failure = await towerFlight;
     if (userInitiated && failure) throw failure;
   }
 
-  async function fetchTower(retry) {
+  // Called when a load or whoami ends. The last of the two sets the one timer for what is still
+  // missing; a missing whoami alone need not download the whole overview again.
+  function retryTower() {
+    if (towerFlight || whoFlight || (towerKnown && (whoKnown || !tower.enabled))) return;
+    clearTimeout(towerRetry);
+    towerRetry = setTimeout(() => (towerKnown ? readTowerWho() : loadTower()), DeckNetwork.retryDelay(++towerFailures));
+  }
+
+  async function fetchTower() {
     let failure = null;
     const askedAt = Date.now();
-    const whoP = !whoKnown && readTowerWho().catch(() => {});
-    // A missing whoami alone need not download the whole overview again.
-    if (retry && towerKnown) {
-      await whoP;
-      if (whoKnown && tower.loaded) renderTower();
-      return;
-    }
+    if (!whoKnown) readTowerWho();
     const initial = !towerKnown;
     const ovP = readTowerOverview().then(() => {
       if (tower.enabled && !tower.model) renderTower();
@@ -746,14 +751,14 @@
     // Start the model only once the server has confirmed the feature.
     if (initial) {
       await ovP;
-      if (!tower.enabled || failure) { await whoP; return failure; }
+      if (!tower.enabled || failure) return failure;
     }
     const mdP = api('GET', '/api/rc/tower/model').then((r) => {
       tower.model = (r && r.model) || null;
       tower.modelError = tower.model ? '' : ((r && r.error) || 'model unavailable');
       if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
-    await Promise.all([ovP, mdP, whoP]);
+    await Promise.all([ovP, mdP]);
     if (tower.enabled && tower.loaded) renderTower();
     return failure;
   }

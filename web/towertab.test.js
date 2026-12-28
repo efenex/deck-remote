@@ -147,6 +147,59 @@ test('retry whoami alone with backoff, then keep the focused reply in place', as
   assert.equal(env.els.get('#screenTower').hidden, false);
 });
 
+// Whoami fails once and then hangs in its own retry; the list has come.
+async function duringWhoRetry() {
+  let reads = 0, checks = 0, answer = overview, arrive;
+  const env = await start(() => { reads++; return answer; }, () => ++checks === 1 ? down() : new Promise(resolve => { arrive = resolve; }), true);
+  await env.retry(1);
+  assert.deepEqual([reads, checks], [1, 2], 'whoami alone');
+  return { ...env, reads: () => reads, checks: () => checks, answer: a => { answer = a; }, arrive: a => arrive(a) };
+}
+
+test('a hanging whoami retry holds up neither the tab, Refresh nor a resync, and is not asked twice', async () => {
+  const env = await duringWhoRetry();
+  env.app.showTab('tower');
+  await sleep(0);
+  assert.equal(env.reads(), 2, 'opening the tab reads the list');
+  env.answer({ enabled: true, overview: { waiting: [{ id: 'n', text: 'New question' }] } });
+  await env.els.get('#towerRefresh')._ls.click();
+  assert.equal(env.reads(), 3, 'Refresh reads the list');
+  assert.equal(find(env.els.get('#towerList'), n => n.dataset?.key === 'ask:n' || /New question/.test(n.textContent + n.innerHTML)).length > 0, true, 'the new list is drawn');
+  assert.match(env.toasts().join('|'), /Tower refresh Updated/);
+  env.app.resyncAll();
+  await sleep(0);
+  assert.equal(env.reads(), 4, 'a resync reads the list');
+  readOnly(env);
+  assert.equal(env.checks(), 2, 'one whoami at a time');
+  env.noRetry();
+  env.arrive(allowed);
+  await sleep(0);
+  assert.equal(env.app.tower.runRo, true);
+  assert.equal(find(env.els.get('#towerList'), n => n.dataset?.ask === 'n').length, 1, 'the box to answer in is drawn');
+  env.noRetry();
+});
+
+test('a failed Refresh says so while whoami is asked again', async () => {
+  const env = await duringWhoRetry();
+  env.answer({ $status: 502, error: 'no list' });
+  await env.els.get('#towerRefresh')._ls.click();
+  assert.match(env.toasts().join('|'), /Tower refresh failed.*no list/);
+  assert.doesNotMatch(env.toasts().join('|'), /Updated/);
+  assert.match(env.els.get('#towerNotice').textContent, /no list/);
+  const again = find(env.els.get('#towerNotice'), n => n.textContent === 'Try again')[0];
+  env.answer(overview);
+  again._ls.click({ stopPropagation() {} });
+  await sleep(0);
+  assert.equal(env.reads(), 3);
+  assert.equal(env.els.get('#towerNotice').hidden, true);
+  // the retry fails: whoami alone is asked again, once
+  env.arrive({ $status: 502, error: 'no whoami' });
+  await sleep(0);
+  await env.retry(2);
+  assert.deepEqual([env.reads(), env.checks()], [3, 3]);
+  readOnly(env);
+});
+
 test('a clear no ends retries even when whoami fails', async () => {
   let reads = 0;
   const env = await start(() => ++reads === 1 ? down() : { enabled: false }, down, true);
