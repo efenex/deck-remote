@@ -175,16 +175,12 @@ func (s *server) handleTowerModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "error": err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Server-Timing", "model;dur="+ms(time.Since(t0)))
 	actions := "false"
 	if s.cfg.towerOperator != "" {
 		actions = "true"
 	}
-	_, _ = w.Write([]byte(`{"enabled":true,"actions":` + actions + `,"model":`))
-	_, _ = w.Write(raw)
-	_, _ = w.Write([]byte("}"))
+	writeTowerJSON(w, r, []byte(`{"enabled":true,"actions":`+actions+`,"model":`), raw, []byte("}"))
 }
 
 // --- argv builders: identical to tower_tui.Actions ---------------------------
