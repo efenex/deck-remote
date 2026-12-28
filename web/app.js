@@ -616,7 +616,7 @@
     texts.set(key, 'loading');
     if (again) redrawFold(key); // else the card says so already
     let why = '';
-    try { await loadTower(true); } catch (e) { why = e.message || String(e); }
+    try { await reloadTower(true); } catch (e) { why = e.message || String(e); }
     if (lacksText(key)) texts.set(key, why || 'tower’s list has none'); else texts.delete(key);
     if (fingerDown()) tower.renderPending = true; else redrawFold(key); // the answers must not move under a finger
   }
@@ -641,16 +641,16 @@
 
   // Inbox also refreshes just the overview.
   let overviewFlight;
-  function readTowerOverview() {
-    if (!overviewFlight) overviewFlight = fetchTowerOverview().finally(() => { overviewFlight = null; });
+  function readTowerOverview(timeoutMs) {
+    if (!overviewFlight) overviewFlight = fetchTowerOverview(timeoutMs).finally(() => { overviewFlight = null; });
     return overviewFlight;
   }
 
-  async function fetchTowerOverview() {
+  async function fetchTowerOverview(timeoutMs) {
     const notice = $('#towerNotice');
     let r;
     try {
-      r = await api('GET', '/api/rc/tower');
+      r = await api('GET', '/api/rc/tower', undefined, false, timeoutMs);
       if (!r || typeof r.enabled !== 'boolean') throw new Error('Invalid overview response');
       towerKnown = true;
       tower.enabled = r.enabled;
@@ -673,6 +673,7 @@
     renderTowerBadge();
     takeChoiceSends(r);
     if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
+    return r;
   }
 
   async function readTowerWho() {
@@ -692,8 +693,28 @@
     if (!$('#screenInbox').hidden && inboxChoiceKey() !== inbox.choiceKey) renderInbox();
   }
 
+  // A read begun before a change cannot show it. Wait once for the current
+  // requests, even on failure. All waiters then join the same new read.
+  let towerNext;
+  function afterTowerRead() {
+    if (!towerNext) {
+      towerNext = Promise.allSettled([towerFlight, overviewFlight]).then(() => { towerNext = null; });
+    }
+    return towerNext;
+  }
+  async function reloadTower(userInitiated = false) {
+    if (towerFlight || overviewFlight) await afterTowerRead();
+    return loadTower(userInitiated);
+  }
+  function refreshAfterAnswer() {
+    if (!$('#screenTower').hidden) reloadTower(); else refreshTowerData(true);
+  }
+
   // Boot, reconnect, opening the tab and Try again share the same attempt.
   async function loadTower(userInitiated = false, retry = false) {
+    // An Inbox read may already have a refresh queued. Join that refresh
+    // instead of starting a model alongside the old overview.
+    if (!towerFlight && towerNext) await towerNext;
     if (towerKnown && !tower.enabled) { if (userInitiated) throw new Error('Tower is unavailable'); return; }
     if (!towerFlight) {
       clearTimeout(towerRetry);
@@ -796,13 +817,15 @@
           back: connectionBack, look: resend,
           onLost: () => { tower.sends.again(askId, client); paintTyped(); },
           onAgain: async () => { // the server does not check the question of a typed answer: look first
-            const now = await api('GET', '/api/rc/tower', undefined, false, 8000);
+            if (towerFlight || overviewFlight) await afterTowerRead();
+            const now = await readTowerOverview(8000);
             if (now && now.overview && askSeen(now.overview, askId) === seen) return;
             changed = true;
             throw Object.assign(new Error('the ask changed meanwhile, so it was not sent again'), { local: true, unsure: true });
           },
         });
         tower.sends.accepted(askId, client, r); // the draft stays until tower has it
+        reloadTower();
       } catch (e) {
         const sure = !e.unsure;
         tower.sends.refused(askId, client, sure, e.message || String(e));
@@ -811,7 +834,7 @@
       paintTyped();
     } finally {
       tower.replyInFlight = false;
-      if (changed) loadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
+      if (changed) reloadTower().then(() => renderTower(true)); // also over a focused box, its text is kept: he sees the question as it is now; "Send again" then asks first
       towerFlush();
     }
   }
@@ -880,7 +903,11 @@
         return {};
       }
     };
-    return question ? window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question) : post('/api/rc/tower/reply', send);
+    const result = question
+      ? await window.DeckChoices.held((_, path, b) => post(path, b), (q) => window.confirm(q), '/api/rc/tower/reply', send, question)
+      : await post('/api/rc/tower/reply', send);
+    refreshAfterAnswer();
+    return result;
   }
   async function sendChoice(askId, rev, choice) {
     later(paintChoices); // a word when it takes long
@@ -894,9 +921,7 @@
       paintChoices();
       const code = e.data && e.data.code;
       toast(code === 'already_sent' ? 'Already answered' : e.unsure ? 'Reply not confirmed' : e.status ? 'Reply refused' : 'Not sent', e.message || String(e));
-      if (code === 'ask_closed' || code === 'ask_changed') {
-        if (!$('#screenTower').hidden) loadTower(); else refreshTowerData();
-      }
+      if (code === 'ask_closed' || code === 'ask_changed') refreshAfterAnswer();
     }
   }
 
@@ -1376,13 +1401,13 @@
         go.hidden = true;
         cancel.textContent = 'Close';
         note.textContent = '✓ armed (' + res.id + ') until ' + new Date(res.exp * 1000).toISOString().replace('.000Z', 'Z') + '. Run each prog step with Face ID.';
-        loadTower();
+        reloadTower();
       } catch (e) {
         try { sessionStorage.removeItem(ARM_PENDING); } catch (_) { /* gone */ }
         note.textContent = (e.unsure ? 'Not confirmed: ' : 'Refused: ') + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '') +
           (e.unsure ? '\nIt may be armed: close this and look at the ask before arming again.' : resume ? '\nThe sign-in is spent: close and arm again.' : '');
         go.textContent = e.unsure ? 'Not confirmed' : 'Failed';
-        if (e.unsure) loadTower();
+        if (e.unsure) reloadTower();
         if (e && e.network) runDiag('fail:' + (e.phase || 'vault'), cfg); // phase name only: the error text stays out of the report
       }
     });
@@ -1408,7 +1433,7 @@
   const runnerUI = window.DeckRunner ? DeckRunner.mount({
     // runner start and a step's run/retry ask once more on HOLD
     api: window.DeckChoices ? window.DeckChoices.heldApi(api, (q) => window.confirm(q)) : api,
-    el, toast, authHeaders, openArmSheet, loadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
+    el, toast, authHeaders, openArmSheet, loadTower: reloadTower, R: DeckRunBang, canArm: () => tower.runProg && tower.profPower, canProg: () => tower.runProg,
   }) : null;
 
   const RUN_OK_CLOSE_MS = 700;
@@ -1437,7 +1462,7 @@
             status.textContent = rs ? rs.glyph + ' ' + rs.text : 'finished';
             status.className = 'rbstatus trb-' + (rs ? rs.tone : 'dim');
             tower.runLocal.set(key, ev.data);
-            loadTower();
+            reloadTower();
             if (onOk && DeckRunBang.runOk(ev.data)) onOk();
           }
         }
@@ -1593,13 +1618,13 @@
       try { r = await api('POST', '/api/rc/tower/act', body); } catch (e) {
         const text = (e.message || String(e)) + (e.unsure ? ' — it may have been done: look at the refreshed list first.' : '');
         toast(e.unsure ? 'Not confirmed' : 'Refused', text);
-        if (e.unsure) loadTower();
+        if (e.unsure) reloadTower();
         throw new Error((e.unsure ? 'Not confirmed: ' : 'Refused: ') + text);
       }
       if (onOk) onOk(r);
       toast(okTitle || 'Done', (r && r.msg) || '');
       tower.localFold.clear();
-      loadTower(); // not waited for: the next one in line may go
+      reloadTower(); // not waited for: the next one in line may go
       return okTitle || 'Done';
     });
   }
@@ -2345,9 +2370,11 @@
     if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
     return box;
   }
-  async function refreshTowerData() {
+  async function refreshTowerData(changed = false) {
     if (!tower.enabled) return;
-    if (!towerKnown || towerFlight) return loadTower();
+    if (!towerKnown || towerFlight) return changed ? reloadTower() : loadTower();
+    if (changed && overviewFlight) await afterTowerRead();
+    if (!tower.enabled) return;
     try { await readTowerOverview(); } catch (_) {}
   }
 
@@ -4765,10 +4792,10 @@
       return;
     }
     if (ev.type === 'tower-overview') {
-      if (!$('#screenTower').hidden) loadTower();
+      if (!$('#screenTower').hidden) reloadTower();
       else {
         tower.unseen = true; renderTowerBadge();
-        if (!$('#screenInbox').hidden) refreshTowerData();
+        if (!$('#screenInbox').hidden) refreshTowerData(true);
       }
       return;
     }

@@ -171,3 +171,133 @@ test('resync shares an overview already being read for Inbox', async () => {
   assert.equal(reads, 2);
   assert.equal(env.els.get('#screenInbox').hidden, false);
 });
+
+const ask = { id: 'q', key: 'ask:q', kind: 'ask', status: 'waiting', summary: 'Ready?', fold_ok: true, folded: true, blocks: [] };
+const model = (...items) => ({ model: { header: 'List', sections: [{ id: 'waiting', title: 'Waiting', count: items.length, items }] } });
+const empty = { enabled: true, overview: { waiting: [] } };
+const opened = model({ ...ask, folded: false, blocks: [{ k: 'p', t: 'Full question' }] });
+
+// Hold every read after boot, including any unexpected third attempt.
+async function duringLoad({ inbox = false, initial = model(ask) } = {}) {
+  const reads = [], models = [], posts = [];
+  let hold = false;
+  const env = await boot((url, opts) => {
+    if (url === '/api/rc/tower/whoami') return allowed;
+    if (url === '/api/rc/tower') return hold ? new Promise(resolve => reads.push(resolve)) : overview;
+    if (url === '/api/rc/tower/model') return hold ? new Promise(resolve => models.push(resolve)) : initial;
+    if (opts.method === 'POST' && url.startsWith('/api/rc/tower/')) {
+      posts.push(JSON.parse(opts.body));
+      if (inbox) return { $status: 409, code: 'ask_closed', error: 'closed' };
+      return { requestId: 'r' };
+    }
+  }, ({ ctx }) => { ctx.setTimeout = () => 0; }, ['tower', 'showTab', 'towerAct', 'towerReply', 'sendChoice', 'resyncAll']);
+  hold = true;
+  env.app.showTab(inbox ? 'inbox' : 'tower');
+  await sleep(5); // the fold timestamp must be later than the request's
+  const list = () => find(env.els.get('#towerList'), n => n.textContent).map(n => n.textContent).join(' ');
+  const counts = (n, m = n) => assert.deepEqual([reads.length, models.length], [n, m], 'overview and model requests');
+  const finish = async (i, data, cards) => {
+    reads[i](data);
+    if (cards) models[i](cards);
+    await sleep(0);
+  };
+  return { ...env.app, posts, reads, models, counts, finish, list };
+}
+
+test('unfold during a load waits for the next list without saying the text is missing', async () => {
+  const t = await duringLoad();
+  await t.tower.folds.set('ask:q', false);
+  assert.deepEqual(t.posts, [{ op: 'unfold', id: 'q' }]);
+  t.counts(1);
+  await t.finish(0, overview, model(ask));
+  assert.doesNotMatch(t.list(), /has none/);
+  assert.match(t.list(), /Loading the text/);
+  t.counts(2);
+  await t.finish(1, overview, opened);
+  assert.match(t.list(), /Full question/);
+  assert.doesNotMatch(t.list(), /has none|Loading the text/);
+  t.counts(2);
+});
+
+test('an answer sent during a load leaves the list drawn from after the answer', async () => {
+  const t = await duringLoad({ initial: opened });
+  assert.match(t.list(), /Full question/);
+  await t.towerReply('q', 'Yes');
+  assert.equal(t.posts[0].text, 'Yes');
+  t.counts(1);
+  await t.finish(0, overview, opened);
+  t.counts(2);
+  await t.finish(1, empty, model());
+  assert.doesNotMatch(t.list(), /Full question/);
+  assert.equal(t.tower.data.waiting.length, 0);
+  t.counts(2);
+});
+
+test('three actions share one follow-up, after both parts of the old load finish', async () => {
+  const t = await duringLoad();
+  for (const id of ['a', 'b', 'c']) {
+    assert.ok(await t.towerAct({ op: 'pick', id }, { dataset: { work: 'pick:' + id } }));
+  }
+  assert.equal(t.posts.length, 3);
+  t.counts(1);
+  t.reads[0](overview);
+  await sleep(0);
+  t.counts(1);
+  t.models[0](model(ask));
+  await sleep(0);
+  t.counts(2);
+  t.resyncAll();
+  await t.finish(1, empty, model());
+  t.counts(2);
+});
+
+test('a failed load still runs the follow-up and loadText reports only its result', async () => {
+  const t = await duringLoad();
+  await t.tower.folds.set('ask:q', false);
+  await t.finish(0, { $status: 502, error: 'old failure' }, model(ask));
+  assert.doesNotMatch(t.list(), /old failure|has none/);
+  t.counts(2);
+  await t.finish(1, overview, opened);
+  assert.match(t.list(), /Full question/);
+  t.counts(2);
+});
+
+test('a closed ask in Inbox refreshes the overview after the pending Inbox read', async () => {
+  const t = await duringLoad({ inbox: true });
+  await t.sendChoice('q', 'rev', { reply: 'Yes' });
+  assert.equal(t.posts[0].text, 'Yes');
+  t.counts(1, 0);
+  await t.finish(0, overview);
+  t.counts(2, 0);
+  await t.finish(1, empty);
+  assert.equal(t.tower.data.waiting.length, 0);
+  t.counts(2, 0);
+});
+
+test('loadText shows the follow-up error even when the first load also failed', async () => {
+  const t = await duringLoad();
+  await t.tower.folds.set('ask:q', false);
+  await t.finish(0, { $status: 502, error: 'old failure' }, model(ask));
+  t.counts(2);
+  await t.finish(1, overview, { $status: 502, error: 'new failure' });
+  assert.match(t.list(), /new failure/);
+  assert.doesNotMatch(t.list(), /old failure|has none/);
+  t.counts(2);
+});
+
+test('a typed resend checks a fresh overview without overlapping the earlier read', async () => {
+  const t = await duringLoad();
+  const reply = t.towerReply('q', 'Yes', true);
+  await sleep(0);
+  t.counts(1);
+  await t.finish(0, overview, model(ask));
+  t.counts(2, 1);
+  await t.finish(1, empty);
+  await reply;
+  assert.equal(t.posts.length, 0, 'the question is gone');
+  t.counts(3, 2);
+  t.reads[2](empty);
+  t.models[1](model());
+  await sleep(0);
+  t.counts(3, 2);
+});
