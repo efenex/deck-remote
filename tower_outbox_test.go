@@ -530,3 +530,23 @@ func (e choiceEnv) next() (map[string]any, bool) {
 		return nil, false
 	}
 }
+
+// He sees "waiting for tower: <answer> (<why>)": there is always a why once agent-deck has it.
+func TestWhyWaitingIsNeverEmpty(t *testing.T) {
+	for _, c := range []struct {
+		rec  queuedSend
+		want string
+	}{
+		{queuedSend{State: "queued"}, "it is in agent-deck's queue"},
+		{queuedSend{State: "typing"}, "it is being typed to tower now"},
+		{queuedSend{State: "typed"}, "tower has not read it yet"},
+		{queuedSend{State: "queued", Attempts: 2}, "agent-deck cannot hand it over yet"},
+		{queuedSend{State: "queued", TargetStatus: "running"}, "tower is busy"},
+		{queuedSend{State: "something new"}, "agent-deck gives no reason"},
+		{queuedSend{}, "agent-deck gives no reason"},
+	} {
+		if got := whyWaiting(c.rec); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.rec, got, c.want)
+		}
+	}
+}

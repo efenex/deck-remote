@@ -503,7 +503,7 @@ func (s *server) seenByTower(ctx context.Context, sendID string) bool {
 	return res.Outcome == "landed" || res.Outcome == "already_landed" || res.Reason == "content_present"
 }
 
-// whyWaiting says for a person what an answer waits for; "" when there is nothing to say yet.
+// whyWaiting says for a person what an answer waits for. Never "": he would only read "waiting for tower".
 func whyWaiting(rec queuedSend) string {
 	r := strings.ToLower(rec.Reason)
 	has := func(words ...string) bool {
@@ -524,8 +524,12 @@ func whyWaiting(rec queuedSend) string {
 		return "tower has not read it yet"
 	case rec.State == "failed" || rec.Attempts > 0 && rec.State == "queued":
 		return "agent-deck cannot hand it over yet"
+	case rec.State == "queued":
+		return "it is in agent-deck's queue"
+	case rec.State == "typing":
+		return "it is being typed to tower now"
 	}
-	return ""
+	return "agent-deck gives no reason"
 }
 
 // settleOut records how it ended. The record of the phone is first: after a crash in between, the

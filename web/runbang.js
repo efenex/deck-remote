@@ -87,16 +87,62 @@
   // runOk(run) -> true only for a finished run with rc 0 (the sheet auto-closes on it; anything else stays open).
   function runOk(run) { return !!run && typeof run === 'object' && run.state === 'done' && run.rc === 0 && !run.stale; }
 
-  // runState(run) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
-  function runState(run) {
+  // stopWords(run) -> how a stop from the phone ended: `left` programs may still run, `cut`: root programs got no request first.
+  function stopWords(run, now) {
+    const at = when(run, now);
+    const left = Number.isInteger(run.left) && run.left > 0 ? run.left : 0;
+    return (left ? 'Asked to stop' + (at ? ' ' + at : '') + ', but ' + left + (left === 1 ? ' program' : ' programs') + ' may still run.' : 'Stopped by you' + (at ? ' ' + at : '') + '.')
+      + ' It may be half done.' + (run.cut ? ' What ran under sudo was cut off without cleaning up.' : '');
+  }
+
+  // limitWords(run) -> '' | what a stop by the runner means. `killed` is the runner's own word for it: rc 124 without it is
+  // the script's own code.
+  function limitWords(run) {
+    if (!run || run.state !== 'done' || run.auth_reason || run.rc === 0) return '';
+    if (run.killed === 'stopped') return stopWords(run);
+    if (run.killed === 'timeout') return 'The time limit stopped this. It may be half done.';
+    return run.killed === 'output-cap' ? 'This was stopped because it printed too much. It may be half done.' : '';
+  }
+
+  // when(run, now) -> 'at 20:14', with the day when it was not today; '' without a time.
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function when(run, now) {
+    const d = new Date(run && typeof run.finished === 'string' ? run.finished : NaN);
+    if (isNaN(d)) return '';
+    const two = (n) => String(n).padStart(2, '0');
+    const today = new Date(now === undefined ? Date.now() : now).toDateString() === d.toDateString();
+    return (today ? '' : 'on ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ') + 'at ' + two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+
+  const goodRuns = (runs) => runs.length > 0 && runs.every((r) => runOk(r) && r.expect_ok !== false);
+
+  // ranWords(runs, host) -> '' | the line an ask keeps once every signed line in it ran well, apart from the state of his answer. It never
+  // says that nothing is left: a further command can stand in the detail text, without run data.
+  function ranWords(runs, host, now) {
+    if (!goodRuns(runs)) return '';
+    const last = runs.reduce((a, b) => (Date.parse(b.finished) > Date.parse(a.finished) ? b : a));
+    const at = when(last, now), on = host ? ' on ' + host : '';
+    return '✓ ' + (runs.length === 1 ? 'The signed line ran' + on + (at ? ' ' + at : '') : 'The ' + runs.length + ' signed lines ran' + on + (at ? ', the last ' + at : ''))
+      + '. Tower has not closed this ask yet.';
+  }
+
+  // askRan(ask, local, host) -> ranWords for an ask of the overview. local: this phone's own newer word about a run.
+  function askRan(ask, local, host, now) {
+    return ranWords((ask.blocks || []).filter((b) => b.k === 'cmd' && b.rb && b.rb.class !== null)
+      .map((b) => local.get(ask.id + ':' + b.rb.index + ':' + b.rb.sha256) || b.rb.run), host, now);
+  }
+
+  // runState(run, host) -> null | { glyph, tone, text } for the item's latest run (feed / done event).
+  function runState(run, host, now) {
     if (!run || typeof run !== 'object') return null;
     if (run.state === 'running') return { glyph: '⏳', tone: 'warn', text: 'running (attempt ' + (run.attempt || 1) + ')' };
     if (run.state === 'refused') return { glyph: '⊘', tone: 'dim', text: 'refused: ' + (run.reason || '') };
     if (run.state !== 'done') return null;
-    if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: 'ran, rc=0' };
+    if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: when(run, now) ? 'ran' + (host ? ' on ' + host : '') + ' ' + when(run, now) : 'ran, rc=0' };
+    if (run.killed === 'stopped') return { glyph: '■', tone: 'urgent', text: stopWords(run, now) };
     // YubiKey C (tower runner): ssh did not authenticate within its 30 s deadline; the runner journals the hint with it.
     if (run.auth_reason) return { glyph: '✗', tone: 'urgent', text: (run.hint || 'YubiKey locked or not touched: unlock it on the laptop, or run this from the laptop') + ' (rc=' + run.rc + ')' };
-    return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') };
+    return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') + (limitWords(run) ? ' · ' + limitWords(run) : '') };
   }
 
   // parseSSE(buf) -> { events: [{event, data}], rest }: complete frames out, the partial tail kept.
@@ -427,7 +473,7 @@
   }
 
   const api = {
-    badge, runState, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
+    badge, runState, goodRuns, ranWords, askRan, stopWords, when, limitWords, runOk, parseSSE, hint, SIG_BAD, HINTS, PASSKEY_CLASSES,
     visibleParts, hasInvisible, age, sheet, b64uToBuf, bufToB64u, creationOptions, requestOptions, credentialJSON,
     ARM_TTL, pyStr, canonJSON, armString, sha256Hex, canonSha256, armCheck, armDiff, b64, utf8,
     vaultAuthURL, vaultLogin, vaultSign, vaultInit, nonce,

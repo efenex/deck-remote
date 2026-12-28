@@ -953,7 +953,7 @@
     }
     wrap.append(row);
     const local = rb && tower.runLocal.get(askId + ':' + rb.index + ':' + rb.sha256);
-    const rs = window.DeckRunBang && rb ? DeckRunBang.runState(local || rb.run) : null;
+    const rs = window.DeckRunBang && rb ? DeckRunBang.runState(local || rb.run, tower.host) : null;
     if (rs) {
       const st = el('div', 'trbrun trb-' + rs.tone, rs.glyph + ' ' + rs.text);
       const tail = ((local || rb.run || {}).tail || []);
@@ -964,6 +964,9 @@
     }
     return wrap;
   }
+
+  // Every signed line in this ask ran well: that stays on it until tower closes it, whatever his answer is waiting for.
+  function towerRan(it) { return window.DeckRunBang ? DeckRunBang.askRan(it, tower.runLocal, tower.host) : ''; }
 
   function runLogButton(id) {
     const button = el('button', 'tcopy', 'Unfold log');
@@ -1373,7 +1376,7 @@
           else if (ev.event === 'capped') out.textContent += '[' + ev.data.note + ']\n';
           else if (ev.event === 'gone') status.textContent = ev.data.note;
           else if (ev.event === 'done') {
-            const rs = DeckRunBang.runState(ev.data);
+            const rs = DeckRunBang.runState(ev.data, tower.host);
             status.textContent = rs ? rs.glyph + ' ' + rs.text : 'finished';
             status.className = 'rbstatus trb-' + (rs ? rs.tone : 'dim');
             tower.runLocal.set(key, ev.data);
@@ -1409,6 +1412,7 @@
     doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send', true),
     openPage: (p, from) => openDoc(p.path, 0, '', p.sha256, from),
     copy: (text, btn) => towerCopy(text, btn),
+    ran: (a) => towerRan(a),
     changed: paintChoiceBoxes,
     toList: (id) => {
       tower.view = 'list'; // for now: the next visit opens as it was set
@@ -1706,6 +1710,8 @@
       card.append(towerBlocks(it.blocks, it.id, !!(it.seq && it.seq.source)));
       const noText = textNote(it.key); // the list had only the head
       if (noText) card.append(noText);
+      const ran = towerRan(it);
+      if (ran) card.append(el('div', 'trbrun trb-ok tran', ran));
       const choices = towerChoiceBox(it.id, it);
       if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));

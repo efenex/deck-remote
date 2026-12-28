@@ -415,7 +415,8 @@ func TestRunnerRoutesBehindAuthAct(t *testing.T) {
 	tok := runnerTok(t, e)
 	notOp := func(r *http.Request) { r.Header.Set("Tailscale-User-Login", "mallory@example.com") }
 	for _, p := range [][2]string{{"POST", "/api/rc/tower/runner/challenge"}, {"POST", "/api/rc/tower/runner/start"},
-		{"GET", "/api/rc/tower/runner/gate?elevation=" + runnerElev}, {"POST", "/api/rc/tower/runner/gate"}, {"POST", "/api/rc/tower/runner/end"}} {
+		{"GET", "/api/rc/tower/runner/gate?elevation=" + runnerElev}, {"POST", "/api/rc/tower/runner/gate"}, {"POST", "/api/rc/tower/runner/end"},
+		{"GET", "/api/rc/tower/runner/text?ask=ask1&rev=" + armRev + "&name=hello.py"}} {
 		expectCode(t, p[1]+" shared", e.req(p[0], p[1], e.shrd, map[string]any{}), 403, "")
 		expectCode(t, p[1]+" not operator", e.req(p[0], p[1], tok, map[string]any{}, notOp), 403, "not the operator")
 	}

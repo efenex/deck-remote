@@ -341,3 +341,48 @@ test('a Vault fetch that never answers (CORS, offline) names the call, the Vault
     await assert.rejects(fn(), (e) => re.test(e.message) && /generic TypeError/.test(e.message) && /https:\/\/deck\.example\.ts\.net is in Vault's allowed_origins \(sys\/config\/cors\)/.test(e.message) && !e.message.includes('hvs.'));
   }
 });
+
+test('a stop by the time limit is said in words; rc 124 alone is a code of the script itself', () => {
+  assert.strictEqual(R.runState({ state: 'done', rc: 124, killed: 'timeout' }).text, 'rc=124 · The time limit stopped this. It may be half done.');
+  assert.match(R.runState({ state: 'done', rc: 125, killed: 'output-cap' }).text, /^rc=125 · .*printed too much/);
+  for (const run of [null, { state: 'done', rc: 3 }, { state: 'done', rc: 0 }, { state: 'done', rc: 124 }, { state: 'done', rc: 1, killed: 'runner-error' }, { state: 'done', rc: 124, auth_reason: 'x' }, { state: 'running' }]) assert.strictEqual(R.limitWords(run), '');
+});
+
+test('a good run says where and when, and the ask keeps it apart from his answer', () => {
+  const at = (h, m, d = 27) => new Date(2026, 11, d, h, m).toISOString(), now = new Date(2026, 11, 27, 21, 0).getTime();
+  const ok = { state: 'done', rc: 0, finished: at(20, 14) };
+  assert.strictEqual(R.runState(ok, 'griffin', now).text, 'ran on griffin at 20:14');
+  assert.strictEqual(R.runState({ state: 'done', rc: 0, finished: at(9, 5, 26) }, 'griffin', now).text, 'ran on griffin on 26 Dec at 09:05');
+  assert.strictEqual(R.runState({ state: 'done', rc: 0 }).text, 'ran, rc=0'); // no time given: nothing made up
+  assert.strictEqual(R.ranWords([ok], 'griffin', now), '✓ The signed line ran on griffin at 20:14. Tower has not closed this ask yet.');
+  assert.strictEqual(R.ranWords([ok, { state: 'done', rc: 0, finished: at(20, 30) }], 'griffin', now), '✓ The 2 signed lines ran on griffin, the last at 20:30. Tower has not closed this ask yet.');
+  // one line that did not run, failed, was stopped, is lost or still runs: no such word
+  for (const bad of [null, { state: 'running' }, { state: 'done', rc: 1 }, { state: 'done', rc: 0, stale: true }, { state: 'done', rc: 0, expect_ok: false, finished: at(20, 1) }, { state: 'refused' }]) {
+    assert.strictEqual(R.ranWords([ok, bad], 'griffin', now), '', JSON.stringify(bad));
+  }
+  assert.strictEqual(R.ranWords([], 'griffin', now), '');
+});
+
+// The only item is a check, and the detail names a second command that he starts himself. tower_model.py
+// gives the detail's commands no run data, so the page cannot know that they are still to be done.
+test('after a good check the ask never says that nothing is left: a second command can stand in the detail', () => {
+  const now = new Date(2026, 11, 27, 21, 0).getTime(), run = { state: 'done', rc: 0, finished: new Date(2026, 11, 27, 20, 14).toISOString() };
+  const rb = { index: 0, sha256: 'a'.repeat(64), class: 'prog', sig: 'ok', ok: false, why: 'already ran, rc=0', run };
+  const ask = { id: 'greet', blocks: [
+    { k: 'p', t: 'Look at the plan:' }, { k: 'cmd', t: '! bash /srv/hello/greet.sh --check' },
+    { k: 'p', t: 'After that, on the laptop:\n    bash /srv/hello/greet.sh' },
+    { k: 'cmd', t: '! bash /srv/hello/greet.sh --check', rb }] };
+  const words = R.askRan(ask, new Map(), 'griffin', now);
+  assert.strictEqual(words, '✓ The signed line ran on griffin at 20:14. Tower has not closed this ask yet.');
+  // this phone's own newer word about a run wins; without a signed line there is no word at all
+  assert.strictEqual(R.askRan(ask, new Map([['greet:0:' + rb.sha256, { state: 'done', rc: 1 }]]), 'griffin', now), '');
+  assert.strictEqual(R.askRan({ id: 'x', blocks: [{ k: 'cmd', t: '! ls' }] }, new Map(), 'griffin', now), '');
+  assert.strictEqual(R.askRan({ id: 'x' }, new Map(), 'griffin', now), '');
+});
+
+test('"Nothing left to run" stands in one place only: the end of a script file on its own sheet', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const hits = fs.readdirSync(__dirname).filter((f) => /\.(js|html)$/.test(f) && !/\.test\.js$/.test(f))
+    .flatMap((f) => fs.readFileSync(path.join(__dirname, f), 'utf8').split('\n').filter((l) => /nothing left to run/i.test(l) && !/^\s*\/\//.test(l)).map(() => f));
+  assert.deepStrictEqual(hits, ['runner.js']);
+});

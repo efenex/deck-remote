@@ -414,9 +414,12 @@ func (s *server) routes() http.Handler {
 	// gates are answered through the runner loop's nonce socket, never as keystrokes
 	mux.Handle("POST /api/rc/tower/runner/challenge", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerChallenge))))
 	mux.Handle("POST /api/rc/tower/runner/start", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerStart))))
+	mux.Handle("GET /api/rc/tower/runner/text", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerText))))
 	mux.Handle("GET /api/rc/tower/runner/gate", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerGatePoll))))
 	mux.Handle("POST /api/rc/tower/runner/gate", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerGate))))
 	mux.Handle("POST /api/rc/tower/runner/end", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerEnd))))
+	mux.Handle("POST /api/rc/tower/runner/input", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerInput)))) // tower_runner_input.go
+	mux.Handle("POST /api/rc/tower/runner/stop", s.auth(s.authAct(http.HandlerFunc(s.handleRunnerStop))))
 	// run-bang phase 2 #5 passkeys (passkeys.go). The enrol code is laptop-only and goes to a 0600
 	// file, never into a response; the rest is the act chain.
 	mux.Handle("POST /api/rc/passkey/enrol-code", s.auth(http.HandlerFunc(s.handleEnrolCode)))
@@ -436,6 +439,12 @@ func (s *server) routes() http.Handler {
 	// it without a bearer (the code is the credential) for a fresh device token.
 	mux.Handle("POST /api/rc/devices/pair", s.authShared(http.HandlerFunc(s.handlePairOffer)))
 	mux.Handle("POST /api/rc/devices/pair/redeem", sameOrigin(http.HandlerFunc(s.handlePairRedeem)))
+
+	// /api/rc/ is this server's own. A path or method it does not know ends here: passed on, a newer app's request, with
+	// whatever he typed in it, would land in agent-deck.
+	mux.Handle("/api/rc/", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpError(w, http.StatusNotFound, "this server does not know that request: it may be older than the app")
+	})))
 
 	// Everything else agent-deck already serves (session list API, Web Push,
 	// /events/menu SSE, /ws/session/* terminal) is reverse-proxied so the phone
