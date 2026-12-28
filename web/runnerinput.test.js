@@ -377,7 +377,7 @@ test('Stopping does not stay for ever: after 20 seconds he reads what he can do'
   await rm('stop').click();
   await settle();
   assert.strictEqual(v.calls.length, 2);
-  assert.strictEqual(rm('ask-head').textContent, 'Stopping… it has 10 seconds to clean up.');
+  assert.strictEqual(rm('ask-head').textContent, 'Asked again. The first Stop came at 20:15; the script gets no new time.');
   g = () => { throw err(0); }; // no connection: it does not say that it is stopping
   await v.tick();
   assert.match(rm('ask-head').textContent, /^You asked to stop at 20:15\. No contact now/);
@@ -405,4 +405,243 @@ test('the bar shows his own time', () => {
 test('Stop is red: its own rule stands behind the one of every button in that row, and is as strong', () => {
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8');
   assert.ok(css.indexOf('.rbbtns .rmstop{border-color:var(--red);color:var(--red)}') > css.indexOf('.rbbtns .tbtn{') && css.includes('.rbbtns .tbtn{'));
+});
+
+// --- no answer is no sure no (Run, Stop, an approval that ended elsewhere) ---
+const NONCE = '1'.repeat(32);
+const gateOf = (o) => Object.assign({ pending: true, input_route: true, step: 0, attempt: 1, kind: 'run', decisions: ['run', 'quit'], nonce: NONCE, body: '/usr/bin/bash /h/a.sh', title: 's', class: 'mut' }, o);
+const listTop = (run) => ({ ask: 'ask1', status: 'open', arm_device: 'dev1', items: [{ index: 0, class: 'ro', run }],
+  seq: { title: 'steps', rev: '50b7656d9999e475', sig: 'ok', pointer: 0, state: 'ready', steps: [{ index: 0, title: 's' }] },
+  runner: { source: { path: '/h/r.sh', sha256: 'e'.repeat(64) }, prelude_lines: 0, needs_arm: false, file: 'ok', phone_steps: [0], laptop_steps: [], elevation: { state: 'elevated', id: 'e1', device: 'dev1', exp: 4102444800 } } });
+const off = (k) => rm('decide-' + k).disabled;
+const NOT_STARTED = /did not start|not started|Nothing runs|othing started|no longer running|Refused|was not/;
+
+test('a Run without a clear answer: not known, shut, and never "it did not start"', async (t) => {
+  for (const top of [fileTop, listTop]) {
+    for (const e of [err(0, '', { unsure: true }), err(502, '', { unsure: true }), err(429, '')]) {
+      let g = () => gateOf(), top1 = top(null), free = null;
+      const v = await view(t, { gate: () => g(), verify: () => top1, post: () => { throw e; } });
+      g = () => new Promise((r) => { free = r; });
+      v.tick(); // this look is on its way when he taps
+      await settle();
+      await rm('decide-run').click();
+      await settle();
+      const said = () => rm('gate').textContent;
+      assert.match(said(), /I don't know whether it started\. Looking…/);
+      assert.doesNotMatch(said(), NOT_STARTED);
+      assert.match(rm('banner').textContent, / · looking…$/); // the bar does not say that tower waits for him
+      assert.strictEqual(rm('pill').textContent, '▶ ' + rm('banner').textContent);
+      assert.deepStrictEqual([off('run'), off('quit')], [true, true]);
+      g = () => { throw err(502, '', { unsure: true }); };
+      free(gateOf()); // the older look brings the same question: that proves nothing
+      await settle();
+      assert.deepStrictEqual([off('run'), off('quit')], [true, true]);
+      for (let i = 0; i < 6; i++) await v.tick(30000);
+      assert.match(said(), /I don't know whether it started, and tower gives no answer\. The buttons stay shut until it does\./);
+      assert.doesNotMatch(said(), NOT_STARTED);
+      assert.strictEqual(off('run'), true);
+      g = () => gateOf();
+      await v.tick(30000);
+      assert.match(rm('banner').textContent, / · waiting for you$/);
+      assert.match(said(), /Tower still waits for your tap here\. You can tap again: it cannot start twice\./);
+      assert.doesNotMatch(said(), NOT_STARTED);
+      assert.deepStrictEqual([off('run'), off('quit'), v.calls.length], [false, false, 1]); // and nothing was sent again by itself
+      g = () => new Promise(() => {}); // no look comes back
+      await rm('decide-run').click();
+      await settle();
+      assert.strictEqual(off('run'), true);
+      assert.match(said(), /I don't know whether it started\. Looking…/);
+      t.mock.timers.reset();
+    }
+  }
+});
+
+test('a Run without a clear answer that did start: the next look shows it', async (t) => {
+  for (const top of [fileTop, listTop]) {
+    let g = () => gateOf(), top1 = top(null);
+    const v = await view(t, { gate: () => g(), verify: () => top1, post: () => { top1 = top(RUNNING); g = () => running(top === fileTop ? Q() : null); throw err(502, '', { unsure: true }); } });
+    await rm('decide-run').click();
+    await settle();
+    assert.strictEqual(rm('decide-run'), undefined);
+    assert.match(document.body.textContent, /output · ask1:0/);
+    assert.strictEqual(v.calls.length, 1);
+    t.mock.timers.reset();
+  }
+});
+
+test('a Run without a clear answer that ran and ended between two looks: the next step waits for him', async (t) => {
+  let g = () => gateOf();
+  await view(t, { gate: () => g(), verify: () => listTop(null), post: () => { g = () => gateOf({ step: 0, attempt: 2, kind: 'failed', decisions: ['retry', 'quit'], nonce: '2'.repeat(32) }); throw err(502, '', { unsure: true }); } });
+  await rm('decide-run').click();
+  await settle();
+  assert.deepStrictEqual([rm('decide-run'), off('retry')], [undefined, false]);
+  assert.match(rm('banner').textContent, / · waiting for you$/);
+  assert.doesNotMatch(rm('gate').textContent, /I don't know/);
+});
+
+test('Quit without a clear answer: not known either', async (t) => {
+  let g = () => gateOf();
+  await view(t, { gate: () => g(), verify: () => fileTop(null), post: () => { throw err(502, '', { unsure: true }); } });
+  g = () => new Promise(() => {});
+  await rm('decide-quit').click();
+  await settle();
+  assert.match(rm('gate').textContent, /I don't know whether that arrived\. Looking…/);
+});
+
+test('a sure refusal of a Run stays a refusal, and the buttons open at once', async (t) => {
+  for (const [top, words] of [[fileTop, /already answered or replaced/], [listTop, /^.*Refused: x/]]) {
+    const v = await view(t, { gate: () => gateOf(), verify: () => top(null), post: () => { throw err(403, 'stale-nonce'); } });
+    await rm('decide-run').click();
+    await settle();
+    assert.match(rm('gate').textContent, words);
+    assert.doesNotMatch(rm('gate').textContent, /I don't know/);
+    assert.deepStrictEqual([off('run'), v.calls.length], [false, 1]);
+    t.mock.timers.reset();
+  }
+});
+
+const ENDED = { state: 'ended', reason: 'operator' };
+const over = (q) => { const g = running(q); g.running.approval = 'ended'; return g; };
+test('the approval is ended elsewhere while the script runs: it goes on, with Stop, and it did not end', async (t) => {
+  for (const how of ['half', 'unsure', 'none']) {
+    let g = () => running(Q()), top = fileTop(RUNNING), used = null;
+    const v = await view(t, { gate: () => g(), verify: () => top, post: (u, b) => { if (u.endsWith('stop')) return { ok: true }; if (b.void && used) return used; throw err(0, '', { unsure: true }); } });
+    if (how === 'half') rm('ask-input').value = VALUE;
+    if (how === 'unsure') { rm('ask-input').value = VALUE; await rm('ask-send').click(); await settle(); }
+    g = () => over(Q());
+    top = fileTop(RUNNING, ENDED);
+    for (let i = 0; i < 3; i++) await v.tick();
+    const all = document.body.textContent;
+    assert.doesNotMatch(all, /The script ended|waiting for your code|Waiting for your code|Runner mode is over/);
+    assert.match(rm('ask').textContent, /The approval was ended\. The script goes on\./);
+    assert.match(rm('ask').textContent, /You cannot answer it any more\. Stop still works\./);
+    assert.deepStrictEqual([rm('stop').shown, rm('ask-input').shown, rm('ask-input').value], [true, false, '']);
+    if (how === 'half') assert.match(rm('ask-msg').textContent, /What you typed was not sent\./);
+    if (how === 'unsure') {
+      assert.match(rm('ask-msg').textContent, /I don't know whether it was sent/);
+      used = { ok: true, used: false };
+      await v.tick();
+      await v.tick(0);
+      assert.strictEqual(rm('ask-msg').textContent, 'It was not sent.');
+    }
+    await rm('stop').click();
+    await settle();
+    assert.deepStrictEqual(v.calls.at(-1), ['stop', { elevation: 'e1', run: RUN }]);
+    // then the script ends: now it may say so, and nothing "goes on"
+    g = () => { throw err(403, 'ended'); };
+    top = fileTop({ id: RUN, state: 'done', rc: 143, killed: 'stopped', finished: new Date(at(20, 16) * 1000).toISOString() }, ENDED);
+    await v.tick();
+    assert.doesNotMatch(document.body.textContent, /goes on/);
+    assert.match(rm('gate').textContent, /ended \(operator\)/);
+    t.mock.timers.reset();
+  }
+});
+
+test('a tower that shows nothing after the end of an approval: no word that the script ended', async (t) => {
+  for (const [half, unsure] of [[true, false], [false, true]]) {
+    let g = () => running(Q()), top = fileTop(RUNNING);
+    const v = await view(t, { gate: () => g(), verify: () => top, post: () => { throw err(0, '', { unsure: true }); } });
+    if (unsure) { await rm('ask-empty').click(); await settle(); }
+    if (half) rm('ask-input').value = VALUE;
+    g = () => { throw err(403, 'ended'); };
+    top = fileTop(RUNNING, ENDED);
+    for (let i = 0; i < 2; i++) await v.tick(4000);
+    assert.match(document.body.textContent, /A script that has started goes on to its end/);
+    assert.doesNotMatch(document.body.textContent, /The script ended/);
+    assert.match(rm('ask').textContent, half ? /^What you typed was not sent\.$/ : /^I don't know whether your last answer was sent\.$/);
+    t.mock.timers.reset();
+  }
+});
+
+test('the ask is closed elsewhere while the script runs: the row and Stop stay', async (t) => {
+  let g = () => running(Q()), verify = () => fileTop(RUNNING);
+  const v = await view(t, { gate: () => g(), verify: () => verify() });
+  rm('ask-input').value = VALUE;
+  verify = () => { throw err(404); };
+  await v.tick();
+  assert.deepStrictEqual([rm('stop').shown, rm('ask-input').value], [true, VALUE]);
+  assert.match(rm('ask').textContent, /This ask was closed\. The script goes on\./);
+  assert.doesNotMatch(document.body.textContent, /The script ended|Runner mode is over/);
+  g = () => { throw err(403, 'ended'); };
+  await v.tick();
+  assert.match(rm('gate').textContent, /the ask is closed/);
+  assert.doesNotMatch(rm('ask').textContent, /The script ended/); // nobody told this phone
+  assert.strictEqual(rm('stop').shown, false);
+});
+
+test('tower\'s loop is gone after the approval was ended: lost, it does not go on', async (t) => {
+  for (const after of [() => fileTop(RUNNING, ENDED), () => { throw err(404); }]) {
+    let g = () => running(Q()), verify = () => fileTop(RUNNING);
+    const v = await view(t, { gate: () => g(), verify: () => verify() });
+    g = () => over(Q());
+    verify = () => fileTop(RUNNING, ENDED);
+    await v.tick();
+    g = LOST;
+    verify = after;
+    await v.tick();
+    assert.match(document.body.textContent, /Lost: look first\./);
+    assert.doesNotMatch(document.body.textContent, /goes on/);
+    t.mock.timers.reset();
+  }
+});
+
+test('opened again after the approval ended elsewhere: straight to the script that runs, with Stop', async (t) => {
+  for (const gate of [{ running: { step: 0, id: RUN } }, { pending: false, loop: 'silent' }]) {
+    const top = fileTop(RUNNING, ENDED);
+    top.runner.gate = gate;
+    await view(t, { gate: () => over(Q()), verify: () => top });
+    assert.strictEqual(rm('stop').shown, true);
+    t.mock.timers.reset();
+  }
+  assert.strictEqual(M.sheetModel(fileTop({ id: RUN, state: 'done', rc: 0 }, ENDED), 'ask1').resume, false);
+});
+
+test('a second Stop promises no new time: it says when the first one came', async (t) => {
+  let res = { ok: true }, fail = false;
+  const v = await view(t, { gate: () => running(Q()), post: () => { if (fail) throw err(502, '', { unsure: true }); return res; } });
+  await rm('stop').click();
+  await settle();
+  await v.tick();
+  assert.strictEqual(rm('ask-head').textContent, 'Stopping… it has 10 seconds to clean up.');
+  for (let i = 0; i < 40; i++) await v.tick();
+  res = { ok: true, first: at(20, 14) };
+  await rm('stop').click();
+  await settle();
+  assert.doesNotMatch(v.asked[1], /10 seconds/);
+  assert.match(rm('ask-head').textContent, /^Asked again\. The first Stop came at 20:14; the script gets no new time\.$/);
+  for (let i = 0; i < 11; i++) await v.tick();
+  assert.match(rm('ask-head').textContent, /^You asked to stop at 20:14, and it has not ended yet\. Ask tower to look on \w+\.$/);
+  assert.strictEqual(rm('stop').shown, true);
+  t.mock.timers.reset();
+  // an older tower says nothing about the first: this phone knows it itself
+  res = { ok: true };
+  const w = await view(t, { gate: () => running(Q()), post: () => res });
+  await rm('stop').click();
+  await settle();
+  for (let i = 0; i < 11; i++) await w.tick();
+  await rm('stop').click();
+  await settle();
+  assert.match(rm('ask-head').textContent, /^Asked again\. The first Stop came at 20:15; the script gets no new time\.$/);
+  t.mock.timers.reset();
+  // another tab stopped it, or the sheet was opened again, or the answer got lost: a look says it
+  let q = Q();
+  const x = await view(t, { gate: () => running(q), post: () => { throw err(502, '', { unsure: true }); } });
+  await rm('stop').click();
+  await settle();
+  assert.match(rm('ask-msg').textContent, /^Not confirmed/);
+  q = Q({ stop: at(20, 15) });
+  await x.tick();
+  assert.strictEqual(rm('ask-head').textContent, 'Stopping. The Stop came at 20:15; the script has 10 seconds from then.');
+  assert.deepStrictEqual([rm('stop').shown, rm('ask-input').shown, rm('ask-msg').textContent], [false, false, '']);
+});
+
+test('a line for a script that is stopping, or whose approval ended: refused, and not with "it ended"', async (t) => {
+  for (const [code, words] of [['input-stopping', 'The script was asked to stop, so it takes no answer any more. Nothing was sent.'], ['ended', 'The approval was ended. Nothing was sent.']]) {
+    await view(t, { gate: () => running(Q()), post: () => { throw err(409, code); } });
+    rm('ask-input').value = VALUE;
+    await rm('ask-send').click();
+    await settle();
+    assert.strictEqual(rm('ask-msg').textContent, words);
+    t.mock.timers.reset();
+  }
 });

@@ -27,6 +27,7 @@
   // refusals the Arm… flow fixes (the runner's prelude counts as a prog step under the arm)
   const ARM_FIX = (refused) => /^arm-/.test(String(refused || '')) || refused === 'runner-prelude-unarmed';
   const SENT = "Sent to the script's terminal.";
+  const NOT_SENT = 'It was not sent. Type it again.';
   const UNKNOWN_END = 'How it ended is not known.';
   const sha8 = (s) => String(s || '').slice(0, 8);
   const STOP_WAIT_MS = 20000; // the script gets 10 seconds, then the kernel ends it: after this "Stopping…" is no longer the truth
@@ -45,6 +46,7 @@
     'input-moved': 'The question changed before your answer came. Nothing was sent. Look, then type it again.',
     'input-wait': 'Not sent: the script has not said anything new since your last answer.',
     'input-ended': 'The script ended. Nothing was sent.',
+    'input-stopping': 'The script was asked to stop, so it takes no answer any more. Nothing was sent.',
     'input-bad': 'Not sent: it has to be one line of at most 1000 bytes, without control characters.',
     'input-unsure': 'The terminal did not take all of it. Look at what the script says before you go on.',
     'runner-file-changed': 'A file changed after it was signed. Nothing runs; tower has to make a new ask.',
@@ -231,8 +233,9 @@
     }));
     const armState = (seq.arm && seq.arm.state) || 'missing';
     const el = rn.elevation && typeof rn.elevation === 'object' ? rn.elevation : { state: 'none' };
-    // the time of an approval can run out while its script still runs: that is still this phone's to answer and to stop
-    const still = el.state === 'elevated' || (el.state === 'expired' && kind === 'file' && !!(rn.gate && rn.gate.running));
+    // an approval can run out or be ended elsewhere while its script still runs: that is still this phone's to stop
+    const runs = !!rn.gate && (!!rn.gate.running || (rn.gate.loop === 'silent' && seq.state === 'running'));
+    const still = el.state === 'elevated' || (['expired', 'ended', 'idle'].includes(el.state) && kind === 'file' && runs);
     const mine = still && !!el.device && el.device === top.arm_device;
     const out = {
       ok: true, why: '', title: seq.title || askId,
@@ -355,17 +358,18 @@
 
   // askView(running) -> null (an older runner, or nothing to type into) | what the sheet shows of a script that runs, from the gate poll
   // (tower live.py question). It says "waiting for your code" only when tower saw a hidden question that stands still; a terminal nobody
-  // can read, or an unfinished line, "may be asking". Not said to be visible = dots.
+  // can read, or an unfinished line, "may be asking". Not said to be visible = dots. over: the approval was ended (elsewhere, or in another tab), so he can only stop it.
   function askView(running) {
     const q = running && running.input;
     if (!q || typeof q !== 'object' || !/^[0-9a-f]{32}$/.test(String(q.ticket || ''))) return null;
-    const quiet = q.state === 'none', open = q.open === true, asks = open && !quiet;
+    const over = running.approval === 'ended';
+    const quiet = q.state === 'none', open = q.open === true && !over, asks = open && !quiet;
     const times = Number.isFinite(running.since) && Number.isFinite(running.until);
     return {
-      head: asks && q.state === 'waits' ? 'Waiting for your code.' : asks ? 'Running. It may be asking something.'
+      head: over ? 'The approval was ended. The script goes on.' : asks && q.state === 'waits' ? 'Waiting for your code.' : asks ? 'Running. It may be asking something.'
         : times ? 'Running since ' + clock(running.since) + '. Stops by itself at ' + clock(running.until) + '.' : 'Running.',
-      until: asks && times ? 'Stops by itself at ' + clock(running.until) + '.' : '', waits: asks && q.state === 'waits',
-      text: typeof q.text === 'string' ? q.text.slice(0, 400) : '', type: q.secret === false ? 'text' : 'password', fold: quiet, open,
+      until: (asks || over) && times ? 'Stops by itself at ' + clock(running.until) + '.' : '', waits: asks && q.state === 'waits',
+      text: typeof q.text === 'string' ? q.text.slice(0, 400) : '', type: q.secret === false ? 'text' : 'password', fold: quiet, open, over, stop: Number.isFinite(q.stop) ? q.stop * 1000 : 0,
       ticket: q.ticket, last: typeof q.last === 'string' ? q.last : '', run: running.id,
     };
   }
@@ -402,7 +406,7 @@
     if (k !== null && !m.file) parts.push('step ' + (k + 1) + '/' + n);
     if (el.exp) parts.push('ends ' + clock(el.exp) + (el.idle_exp ? ' (idle ' + clock(el.idle_exp) + ')' : ''));
     if (conn && conn.reconnecting) parts.push('reconnecting…');
-    else if (gate && gate.pending) parts.push('waiting for you');
+    else if (gate && gate.pending) parts.push(conn && conn.looking ? 'looking…' : 'waiting for you');
     return parts.join(' · ');
   }
 
@@ -419,8 +423,12 @@
   // lost(m, reason) -> tower's loop is gone while a script file may have run: nobody knows how it ended, so no other word may stand beside it.
   const lost = (m, reason) => !!m.file && reason === 'no-loop';
 
-  // endView(m, reason, top) -> { word, text } for the view after the end: word goes in the bar, text says what happened.
-  function endView(m, reason, top) {
+  // ranOut(run) -> true when it is known that this run of a script ended. "Stale" is not: nobody saw its end.
+  const ranOut = (run) => !!run && run.state === 'done' && !run.stale;
+
+  // endView(m, reason, top, ended) -> { word, text } for the view after the end: word goes in the bar, text says what happened.
+  // ended: it is known that the script of a runner file is over, so nothing "goes on".
+  function endView(m, reason, top, ended) {
     const items = top && Array.isArray(top.items) ? top.items : [];
     if (cleanComplete(reason, top)) return { word: 'done', text: m.file ? 'Done: the script ran to its end (rc 0).' : 'Done: every step ran (rc 0).' };
     const run = (items[0] && items[0].run) || {};
@@ -430,7 +438,7 @@
     const code = (String(reason || '').match(/^(?:ended \()?([a-z-]+)\)?$/) || [])[1];
     const end = m.file && code;
     // the end of an approval does not stop what runs; after these endings nothing can be running
-    const on = ['refused', 'setting-changed', 'quit', 'complete'].includes(code) ? ''
+    const on = ['refused', 'setting-changed', 'quit', 'complete'].includes(code) || (m.file && ended && code !== 'no-loop') ? ''
       : end === 'no-loop' ? ' A script that was running may have stopped halfway.' // it dies with tower's loop (bwrap --die-with-parent)
         : ' ' + goesOn(m);
     const note = String((top && top.runner && top.runner.elevation && top.runner.elevation.note) || '');
@@ -452,7 +460,8 @@
   // never ends anything: deck-remote may be restarting; the state says reconnecting and the delay
   // backs off. `no-loop` before the first answer of the gate: tower's loop may still be starting, so
   // only the asking is repeated, for at most START_WAIT_MS and while verify says this same approval
-  // (deps.elevation) is on. onUpdate({gate, top, conn: {reconnecting, waiting, fails, over, reason}}).
+  // (deps.elevation) is on. While the gate shows a script file that runs, neither the end of its approval nor a closed ask
+  // ends the view (conn.closed): he can still stop it. onUpdate({gate, top, conn: {reconnecting, waiting, fails, over, reason, closed}}).
   class Poller {
     constructor(deps) { this.deps = deps; this.fails = 0; this.over = false; this.reason = ''; this.gate = null; this.top = null; this.answered = false; this.since = null; }
     // starting(): ms until the next try while the loop may still come, or 0 when the wait is over
@@ -474,14 +483,15 @@
       if (this.over) return null;
       let reason = '';
       let wait = 0;
+      let closed = false;
+      const script = () => (this.gate && !this.gate.pending ? askView(this.gate.running) : null);
       try {
         this.gate = await this.deps.gate();
         this.answered = true;
-        this.top = await this.deps.verify();
+        try { this.top = await this.deps.verify(); } catch (e) { if (!(e && e.status === 404 && script())) throw e; closed = true; }
         this.fails = 0;
-        const el = (this.top && this.top.runner && this.top.runner.elevation) || {};
-        const runs = el.state === 'expired' && this.gate && !this.gate.pending && askView(this.gate.running); // its time ran out, its script did not
-        if (el.state && el.state !== 'elevated' && !runs) { this.over = true; reason = el.state + (el.reason ? ' (' + el.reason + ')' : ''); }
+        const el = (!closed && this.top && this.top.runner && this.top.runner.elevation) || {};
+        if (el.state && el.state !== 'elevated' && !script()) { this.over = true; reason = el.state + (el.reason ? ' (' + el.reason + ')' : ''); }
       } catch (e) {
         const refused = e && e.status === 403 && e.data && e.data.refused;
         if (refused === 'no-loop') wait = await this.starting();
@@ -490,18 +500,20 @@
           this.over = true; reason = refused;
           // The gate answered first and refused: verify was never read this tick, so `top` is the last
           // tick's. Read it once more for the end reason ("ended (complete)") and the final step results;
-          // if it still says elevated (or fails) the gate's refusal stands.
+          // if it still says elevated (or fails) the gate's refusal stands. So does a loop that is gone while nobody saw its script end.
+          const was = refused === 'no-loop' && script();
           try {
             const t2 = await this.deps.verify();
             const e2 = (t2 && t2.runner && t2.runner.elevation) || {};
-            if (e2.state && e2.state !== 'elevated') { this.top = t2; reason = e2.state + (e2.reason ? ' (' + e2.reason + ')' : ''); }
-          } catch (e2) { if (e2 && e2.status === 404) reason = 'the ask is closed'; /* else keep the gate's refusal */ }
+            const lost = was && !(t2.items || []).some((it) => it.run && it.run.id === was.run && ranOut(it.run));
+            if (e2.state && e2.state !== 'elevated') { this.top = t2; if (!lost) reason = e2.state + (e2.reason ? ' (' + e2.reason + ')' : ''); }
+          } catch (e2) { if (e2 && e2.status === 404 && !was) reason = 'the ask is closed'; /* else keep the gate's refusal */ }
         }
         else if (e && e.status === 404) { this.over = true; reason = 'the ask is closed'; } // verify: no longer open (a restart never answers 404)
         else this.fails++;
       }
       if (this.over) this.reason = reason;
-      const conn = { reconnecting: this.fails > 0, waiting: wait > 0, fails: this.fails, over: this.over, reason };
+      const conn = { reconnecting: this.fails > 0, waiting: wait > 0, fails: this.fails, over: this.over, reason, closed };
       if (this.deps.onUpdate) this.deps.onUpdate({ gate: this.gate, top: this.top, conn });
       return this.over ? null : wait || backoff(this.fails);
     }
@@ -873,9 +885,7 @@
         const m2 = sheetModel(u.top, v.askId, { prog: !deps.canProg || deps.canProg() });
         if (m2.ok) { v.m = m2; if (!m2.file) v.steps.replaceChildren(stepList(m2)); }
       }
-      const line = banner(v.m, v.gate, Object.assign({ stopping: !!v.stopping }, v.conn));
-      v.head.textContent = line;
-      v.pill.textContent = '▶ ' + line;
+      bar(v);
       const asks = v.m.file && v.gate && !v.gate.pending ? askView(v.gate.running) : null;
       v.pill.classList.toggle('rmwait', !!((v.gate && v.gate.pending) || (asks && asks.waits && !v.stopping)));
       if (v.conn.over) { finish(v, v.conn.reason); return; }
@@ -886,19 +896,30 @@
       if (cur && cur.id !== v.streamId) stream(v, cur);
     }
 
+    function bar(v) {
+      const line = banner(v.m, v.gate, Object.assign({ stopping: !!v.stopping, looking: !!v.tap }, v.conn));
+      v.head.textContent = line;
+      v.pill.textContent = '▶ ' + line;
+    }
+
     // --- the script that runs: what it asks, the row, stop ---
     function wipe(v) { if (v.row) v.row.input.value = ''; }
 
     function drawAsk(v, a) {
       const route = !!(v.gate && v.gate.input_route === true);
+      if (a && a.stop && !v.stopping) { // asked in another tab, or before this sheet was opened, or the answer got lost
+        v.stopping = { first: a.stop, asked: a.stop, seen: true };
+        if (v.row) v.row.msg.textContent = '';
+      }
       v.stopBtn.hidden = !(a && route) || (!!v.stopping && !stopLate(v));
       v.endBtn.hidden = !!((a && route) || (v.gate && v.gate.pending));
       if (!a) {
         if (!v.row && !v.askOn) return;
-        // it ended, or it is a gate again
+        // it ended, or it is a gate again; or the view is over, and then only what somebody saw may be said
         const half = v.row && v.row.input.value;
         wipe(v);
-        const words = v.unsure ? (v.lost ? '' : 'The script ended. ') + "I don't know whether your last answer was sent." : half && !v.lost ? 'The script ended. Nothing was sent.' : '';
+        const ended = !v.over || v.ended;
+        const words = v.unsure ? (ended ? 'The script ended. ' : '') + "I don't know whether your last answer was sent." : !half ? '' : ended ? 'The script ended. Nothing was sent.' : 'What you typed was not sent.';
         v.row = null; v.askOn = false; v.unsure = ''; v.settled = ''; v.stopping = null;
         v.askBox.replaceChildren(...(words ? [el('div', 'rbwarn', words)] : []));
         return;
@@ -910,6 +931,7 @@
       }
       if (!v.row) v.row = makeRow(v);
       const r = v.row;
+      if (a.over && r.input.value) { wipe(v); r.msg.textContent = 'What you typed was not sent.'; }
       const moved = r.a && r.a.ticket !== a.ticket;
       if (r.input.value && moved) {
         r.msg.textContent = 'The question changed. Look before you send.';
@@ -918,19 +940,20 @@
       if (v.unsure && a.last && a.last === v.unsure.slice(0, 8)) { v.unsure = ''; v.settled = SENT; v.openTurn = v.turn; }
       if (v.unsure) settleSend(v);
       const shut = !!v.unsure || v.turn < v.openTurn; // an older look still shows the ticket that tower took back
-      if (v.settled && !shut) { r.msg.textContent = v.settled; v.settled = ''; }
+      if (v.settled && !shut) { r.msg.textContent = a.over && v.settled === NOT_SENT ? 'It was not sent.' : v.settled; v.settled = ''; }
       r.a = a;
       r.input.type = a.type;
       r.head.textContent = a.head;
       if (v.stopping) drawStopping(v);
-      r.until.textContent = v.stopping ? '' : a.until;
+      r.until.textContent = v.stopping ? '' : (v.conn.closed ? 'This ask was closed. The script goes on. ' : '') + a.until;
       r.text.replaceChildren();
       draw(r.text, a.text);
       r.text.hidden = r.says.hidden = !a.text || !!v.stopping;
-      const folded = a.fold && !r.opened && !r.input.value;
-      r.openBtn.hidden = !folded || !!v.stopping;
-      r.box.hidden = folded || !!v.stopping;
-      r.signed.hidden = folded || !!v.stopping;
+      const folded = a.fold && !r.opened && !r.input.value, none = !!v.stopping || a.over;
+      r.openBtn.hidden = !folded || none;
+      r.box.hidden = folded || none;
+      r.signed.hidden = folded || none;
+      r.shut.hidden = !a.over || !!v.stopping;
       r.send.disabled = r.empty.disabled = !a.open || !!r.busy || shut;
       r.wait.textContent = a.open || r.busy || shut ? '' : 'The row opens again when the script says something new.';
     }
@@ -940,8 +963,10 @@
     function drawStopping(v) {
       const when = 'You asked to stop at ' + clock(v.stopping.first / 1000);
       v.row.head.textContent = v.conn.reconnecting ? when + '. No contact now, so I don\'t know whether it ended. The app keeps trying.'
-        : stopLate(v) ? when + ', and it has not ended yet. Tap Stop again. If that does not help, ask tower to look on ' + v.m.file.host + '.'
-          : 'Stopping… it has 10 seconds to clean up.';
+        : stopLate(v) ? when + ', and it has not ended yet. ' + (v.stopping.again ? 'Ask' : 'Tap Stop again. If that does not help, ask') + ' tower to look on ' + v.m.file.host + '.'
+          : v.stopping.again ? 'Asked again. The first Stop came at ' + clock(v.stopping.first / 1000) + '; the script gets no new time.'
+            : v.stopping.seen ? 'Stopping. The Stop came at ' + clock(v.stopping.first / 1000) + '; the script has 10 seconds from then.'
+              : 'Stopping… it has 10 seconds to clean up.';
     }
 
     // A Send without an answer. A look that shows the old ticket proves nothing: the Send may still be on its way. So the phone takes
@@ -959,7 +984,7 @@
         return;
       }
       v.unsure = '';
-      v.settled = !res.used ? 'It was not sent. Type it again.' : res.part ? FILE_WORDS['input-unsure'] : SENT;
+      v.settled = !res.used ? NOT_SENT : res.part ? FILE_WORDS['input-unsure'] : SENT;
       v.openTurn = v.turn + 1;
       look(v);
     }
@@ -986,6 +1011,7 @@
       r.send.addEventListener('click', () => sendRow(v, false));
       r.empty.addEventListener('click', () => sendRow(v, true));
       r.wait = el('div', 'rbnote', '');
+      r.shut = el('div', 'rbnote', 'You cannot answer it any more. Stop still works.');
       r.msg = tag(el('div', 'rbnote', ''), 'ask-msg');
       r.msg.setAttribute('role', 'status');
       const btns = el('div', 'rbbtns');
@@ -996,7 +1022,7 @@
       r.openBtn.addEventListener('click', () => { r.opened = true; drawAsk(v, r.a); });
       const more = el('div', 'rbbtns');
       more.append(r.openBtn);
-      v.askBox.replaceChildren(r.head, r.until, r.says, r.text, r.signed, more, r.box, r.msg);
+      v.askBox.replaceChildren(r.head, r.until, r.says, r.text, r.signed, more, r.box, r.shut, r.msg);
       return r;
     }
 
@@ -1021,7 +1047,7 @@
         r.msg.textContent = SENT;
       } catch (e) {
         const code = e.data && e.data.refused;
-        if (code) r.msg.textContent = fileWords(code);
+        if (code) r.msg.textContent = code === 'ended' ? 'The approval was ended. Nothing was sent.' : fileWords(code);
         else { v.unsure = a.ticket; v.unsureRun = a.run; v.askedVoid = 0; r.msg.textContent = "I don't know whether it was sent. Looking…"; }
       }
       r.busy = false;
@@ -1029,13 +1055,15 @@
     }
 
     async function stop(v) {
-      const a = v.row && v.row.a;
-      if (!a || !confirm('Stop the script? It gets 10 seconds to clean up. It may be half done.')) return;
+      const a = v.row && v.row.a, was = v.stopping; // a later stop does nothing new at tower: the 10 seconds go from the first
+      if (!a || !confirm(was ? 'Ask again? The first Stop came at ' + clock(was.first / 1000) + '; the script gets no new time.' : 'Stop the script? It gets 10 seconds to clean up. It may be half done.')) return;
       wipe(v);
       v.stopBtn.disabled = true;
       try {
-        await api('POST', '/api/rc/tower/runner/stop', { elevation: v.elevation, run: a.run });
-        v.stopping = { first: v.stopping ? v.stopping.first : Date.now(), asked: Date.now() };
+        const res = await api('POST', '/api/rc/tower/runner/stop', { elevation: v.elevation, run: a.run });
+        const first = Number.isFinite(res && res.first) ? res.first * 1000 : was ? was.first : 0;
+        v.stopping = { first: first || Date.now(), asked: Date.now(), again: !!first };
+        if (v.row) v.row.msg.textContent = '';
       } catch (e) {
         if (v.row) v.row.msg.textContent = e.data && e.data.refused === 'input-ended' ? 'The script had already ended.' : e.data && e.data.refused ? fileWords(e.data.refused) : 'Not confirmed: tap Stop again.';
       }
@@ -1047,8 +1075,9 @@
       const before = v.gate && v.gate.attempt > 1 && v.top && Array.isArray(v.top.items) ? v.top.items.find((it) => it.index === v.gate.step) : null;
       const g = gateView(v.gate, before && before.run);
       const key = g ? [v.gate.nonce, g.kind, g.step].join(':') : v.conn.waiting ? 'wait' : 'none';
-      if (key === v.gateKey) return; // keep a half-typed word across polls
+      if (key === v.gateKey) { settleTap(v); return; } // keep a half-typed word across polls
       v.gateKey = key;
+      if (v.tap) { v.tap = null; bar(v); }
       v.gateBox.replaceChildren();
       if (!g) {
         if (v.conn.waiting) v.gateBox.append(el('div', 'rbnote', 'approved: tower is getting ready…'));
@@ -1097,6 +1126,14 @@
             if (input) input.value = '';
             msg.textContent = '✓ ' + b.label.toLowerCase() + ' sent';
           } catch (e) {
+            if (e.unsure || e.status === 429) { // 429: this server still has the first tap, or just passed it on
+              const what = b.decision === 'run' || b.decision === 'retry' ? "I don't know whether it started" : "I don't know whether that arrived";
+              if (file) meta.textContent = ''; // "Nothing runs yet" is not known any more
+              msg.textContent = what + '. Looking…';
+              v.tap = { key, what, start: /started/.test(what), from: v.turn + 1, tries: 0, msg, row };
+              if (live === v) { bar(v); look(v); }
+              return;
+            }
             msg.textContent = refusal(e) + (e.message || e) + (e.data && e.data.hint ? '\n↳ ' + e.data.hint : '');
             if (v.m.file && e.data && e.data.refused) msg.textContent = fileWords(e.data.refused);
             row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
@@ -1105,6 +1142,22 @@
         row.append(btn);
       });
       v.gateBox.append(row, msg);
+    }
+
+    // A tap on the gate without an answer. Only a look that began after it counts. The same question there: tower still waits, and says no more than
+    // that, because the tap can still be on its way. A second one is safe: a question is answered once.
+    function settleTap(v) {
+      const t = v.tap;
+      if (!t || t.key !== v.gateKey) return;
+      if (v.conn.reconnecting) {
+        if (++t.tries >= 3) t.msg.textContent = t.what + ', and tower gives no answer. The buttons stay shut until it does.';
+        return;
+      }
+      if (v.turn < t.from) return;
+      v.tap = null;
+      bar(v);
+      t.msg.textContent = 'Tower still waits for your tap here. You can tap again' + (t.start ? ': it cannot start twice.' : '.');
+      t.row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
     }
 
     // stream: the step's output through GET run/stream. A dropped stream is not a result: the
@@ -1119,6 +1172,7 @@
       v.out.textContent = '';
       v.outHead.textContent = 'step ' + (cur.step + 1) + ' output · ' + cur.id;
       v.done = false;
+      v.ran = null;
       v.status.textContent = v.lost ? UNKNOWN_END : '⏳ running…';
       v.status.className = 'rbstatus';
       const q = '?ask=' + encodeURIComponent(v.askId) + '&item=' + cur.step + '&id=' + encodeURIComponent(cur.id);
@@ -1139,6 +1193,7 @@
             else if (ev.event === 'capped') v.out.textContent += '[this view shows at most 64 kB of output]\n'; // the server's note names a button of another sheet
             else if (ev.event === 'done') {
               done = v.done = true;
+              v.ran = ev.data;
               const rs = R.runState(ev.data);
               v.status.textContent = (v.m.file && fileEnd(ev.data, v.m.file.host)) || (rs ? rs.glyph + ' ' + rs.text : 'finished');
               v.status.className = 'rbstatus trb-' + (rs ? rs.tone : 'dim');
@@ -1185,8 +1240,9 @@
       clearTimeout(v.timer);
       document.removeEventListener('visibilitychange', v.onVis);
       wakeOff(v);
-      const ended = endView(v.m, reason, v.top);
       v.lost = lost(v.m, reason);
+      v.ended = !v.lost && (ranOut(v.ran) || ((v.top && v.top.items) || []).some((it) => it.run && (v.cur ? it.run.id === v.cur.id : !v.before.has(it.run.id)) && ranOut(it.run)));
+      const ended = endView(v.m, reason, v.top, v.ended);
       if (v.lost && !v.done && v.cur) v.status.textContent = UNKNOWN_END;
       if (v.m.file && ended.word === 'done') ended.text = fileEnd(v.top.items[0].run, v.m.file.host) || ended.text;
       if (v.m.file) drawAsk(v, null);
