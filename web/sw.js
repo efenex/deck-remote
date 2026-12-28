@@ -10,7 +10,7 @@
  */
 
 // Bump with the ?v= on index.html's script tags.
-const CACHE = 'deck-remote-v90';
+const CACHE = 'deck-remote-v91';
 const SHELL_NET_TIMEOUT = 1500; // ms before the shell is served from cache
 const SHELL = [
   '/',
@@ -37,7 +37,7 @@ const SHELL = [
   '/taps.js?v=85',
   '/choices.js?v=85',
   '/recovery.js?v=85',
-  '/app.js?v=85',
+  '/app.js?v=86',
   '/manifest.webmanifest',
   // Embedded terminal page + its vendored (offline) xterm assets, so the
   // escape-hatch terminal works without a network round-trip to a CDN.
