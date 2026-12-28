@@ -479,6 +479,60 @@ test('a Run without a clear answer that ran and ended between two looks: the nex
   assert.doesNotMatch(rm('gate').textContent, /I don't know/);
 });
 
+test('a Run whose answer gets lost after the next question was drawn: the bar goes on waiting for him', async (t) => {
+  let g = () => gateOf(), fail = null;
+  const v = await view(t, { gate: () => g(), verify: () => listTop(null), post: () => new Promise((_, no) => { fail = no; }) });
+  rm('decide-run').click();
+  await settle();
+  g = () => gateOf({ attempt: 2, kind: 'failed', decisions: ['retry', 'quit'], nonce: '2'.repeat(32) });
+  await v.tick(); // the next question stands there, and only now the first tap fails
+  assert.strictEqual(off('retry'), false);
+  g = () => new Promise(() => {}); // and no look comes back after it
+  fail(err(0, '', { unsure: true }));
+  await settle();
+  assert.match(rm('banner').textContent, / · waiting for you$/);
+  assert.match(rm('pill').textContent, / · waiting for you$/);
+  assert.doesNotMatch(rm('gate').textContent, /I don't know/);
+  assert.strictEqual(off('retry'), false);
+});
+
+test('a Run whose answer gets lost after the next question was drawn: also when looks go on after it', async (t) => {
+  let g = () => gateOf(), fail = null;
+  const v = await view(t, { gate: () => g(), verify: () => listTop(null), post: () => new Promise((_, no) => { fail = no; }) });
+  rm('decide-run').click();
+  await settle();
+  g = () => gateOf({ attempt: 2, kind: 'failed', decisions: ['retry', 'quit'], nonce: '2'.repeat(32) });
+  await v.tick();
+  fail(err(0, '', { unsure: true }));
+  await settle();
+  for (let i = 0; i < 3; i++) await v.tick();
+  assert.match(rm('banner').textContent, / · waiting for you$/);
+  assert.match(rm('pill').textContent, / · waiting for you$/);
+  assert.strictEqual(off('retry'), false);
+});
+
+test('"Not now" after a Run without a clear answer does not promise that the file does not start', async (t) => {
+  let e = err(502, '', { unsure: true });
+  const v = await view(t, { gate: () => gateOf(), verify: () => fileTop(null), post: () => { if (e) throw e; return { ok: true }; } });
+  global.confirm = (q) => { v.asked.push(q); return false; };
+  await rm('decide-quit').click();
+  assert.deepStrictEqual(v.asked, ['Quit? The file does not start; a later start needs Face ID again.']); // the ordinary one
+  await rm('decide-run').click();
+  await settle();
+  assert.strictEqual(off('quit'), false); // tower still waits for him
+  await rm('decide-quit').click();
+  assert.strictEqual(v.asked[1], 'Quit? The Run you tapped before may still arrive, and then the file starts. If not, a later start needs Face ID again.');
+  t.mock.timers.reset();
+  // a sure refusal: that Run is over, so the ordinary words
+  e = err(403, 'stale-nonce');
+  const w = await view(t, { gate: () => gateOf(), verify: () => fileTop(null), post: () => { throw e; } });
+  global.confirm = (q) => { w.asked.push(q); return false; };
+  await rm('decide-run').click();
+  await settle();
+  await rm('decide-quit').click();
+  assert.match(w.asked[0], /^Quit\? The file does not start;/);
+});
+
 test('Quit without a clear answer: not known either', async (t) => {
   let g = () => gateOf();
   await view(t, { gate: () => g(), verify: () => fileTop(null), post: () => { throw err(502, '', { unsure: true }); } });

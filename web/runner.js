@@ -1112,11 +1112,12 @@
       }
       const row = el('div', 'rbbtns');
       const msg = el('div', 'rbnote', '');
+      let maybe = false; // a Run of this question got no clear answer: it can still arrive before a Quit
       g.buttons.forEach((b) => {
         const btn = el('button', 'tbtn' + (b.primary ? ' tprimary' : ''), file && b.decision === 'quit' ? (g.attempt > 1 ? 'Close' : 'Not now') : b.label);
         btn.setAttribute('data-rm', 'decide-' + b.decision);
         btn.addEventListener('click', async () => {
-          if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : 'Quit? The file does not start' + (g.attempt > 1 ? ' again' : '') + '; a later start needs Face ID again.')) return;
+          if (b.decision === 'quit' && !confirm(!v.m.file ? 'Quit this runner here? The steps left stay open for the laptop.' : g.kind === 'look-first' ? 'Close this? Nothing runs.' : maybe ? 'Quit? The Run you tapped before may still arrive, and then the file starts. If not, a later start needs Face ID again.' : 'Quit? The file does not start' + (g.attempt > 1 ? ' again' : '') + '; a later start needs Face ID again.')) return;
           let body;
           try { body = decisionBody(v.elevation, v.gate, b.decision, input && input.value); } catch (e) { msg.textContent = e.message; return; }
           row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
@@ -1127,10 +1128,12 @@
             msg.textContent = '✓ ' + b.label.toLowerCase() + ' sent';
           } catch (e) {
             if (e.unsure || e.status === 429) { // 429: this server still has the first tap, or just passed it on
-              const what = b.decision === 'run' || b.decision === 'retry' ? "I don't know whether it started" : "I don't know whether that arrived";
+              const start = b.decision === 'run' || b.decision === 'retry';
+              const what = start ? "I don't know whether it started" : "I don't know whether that arrived";
               if (file) meta.textContent = ''; // "Nothing runs yet" is not known any more
               msg.textContent = what + '. Looking…';
-              v.tap = { key, what, start: /started/.test(what), from: v.turn + 1, tries: 0, msg, row };
+              maybe = maybe || start;
+              if (key === v.gateKey) v.tap = { what, start, from: v.turn + 1, tries: 0, msg, row }; // else the next question stands there already
               if (live === v) { bar(v); look(v); }
               return;
             }
@@ -1148,7 +1151,7 @@
     // that, because the tap can still be on its way. A second one is safe: a question is answered once.
     function settleTap(v) {
       const t = v.tap;
-      if (!t || t.key !== v.gateKey) return;
+      if (!t) return;
       if (v.conn.reconnecting) {
         if (++t.tries >= 3) t.msg.textContent = t.what + ', and tower gives no answer. The buttons stay shut until it does.';
         return;
