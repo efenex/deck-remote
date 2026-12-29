@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,8 @@ type notification struct {
 	SessionID    string `json:"sessionId,omitempty"`
 	Title        string `json:"title"`
 	Body         string `json:"body"`
+	// Hold is set when the push of a prompt waited, or still does (prompt_hold.go).
+	Hold *promptHold `json:"hold,omitempty"`
 	// File is set on kind "file": the SendUserFile card (sentfile.go).
 	File *sentCard `json:"file,omitempty"`
 }
@@ -85,16 +88,17 @@ func (pm *pushManager) loadNotifs() {
 	pm.notifs = ns
 }
 
-func (pm *pushManager) saveNotifsLocked() {
+func (pm *pushManager) saveNotifsLocked() error {
 	b, _ := json.Marshal(pm.notifs)
 	tmp := pm.notifPath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		log.Printf("notifications: save: %v", err)
-		return
+	err := os.WriteFile(tmp, b, 0o600)
+	if err == nil {
+		err = os.Rename(tmp, pm.notifPath)
 	}
-	if err := os.Rename(tmp, pm.notifPath); err != nil {
+	if err != nil {
 		log.Printf("notifications: save: %v", err)
 	}
+	return err
 }
 
 // record appends p to the inbox, trims it to notifKeep, persists it before
@@ -117,6 +121,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 		File:      p.File,
 	}
 	pm.mu.Lock()
+	pm.startHoldLocked(&n, p.prompt, now)
 	pm.notifs = append(pm.notifs, n)
 	if over := len(pm.notifs) - notifKeep; over > 0 {
 		// This is a soft limit when all entries are live prompts.
@@ -131,7 +136,14 @@ func (pm *pushManager) record(p pushPayload) notification {
 		clear(pm.notifs[len(kept):])
 		pm.notifs = kept
 	}
-	pm.saveNotifsLocked()
+	if pm.saveNotifsLocked() != nil && n.held() {
+		// A restart would not know of this hold, so there is none.
+		t := pm.holds[n.ID]
+		t.cards = slices.DeleteFunc(t.cards, func(id string) bool { return id == n.ID })
+		delete(pm.holds, n.ID)
+		n.Hold = nil
+		pm.notifs[len(pm.notifs)-1].Hold = nil
+	}
 	pm.mu.Unlock()
 	return n
 }

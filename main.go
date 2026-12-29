@@ -64,6 +64,9 @@ type config struct {
 	// until a live check shows that "1" alone does not answer it (harness_claude.go).
 	approveEnter bool
 
+	// holdKinds names the kinds of prompt whose push waits (prompt_hold.go); empty = none.
+	holdKinds string
+
 	stallPolls int // consecutive unchanged polls before a working session is flagged stalled
 
 	docExts  string // comma-separated extensions the doc viewer may read; empty = defaultDocExts
@@ -104,6 +107,7 @@ func loadConfig() config {
 	flag.StringVar(&c.towerRoot, "tower-root", def("DECK_REMOTE_TOWER_ROOT", ""), "tower checkout holding scripts/journal.py + tower_tui.py (default: derived from --tower-overview)")
 	flag.StringVar(&c.towerModelScript, "tower-model-script", def("DECK_REMOTE_TOWER_MODEL_SCRIPT", ""), "path to scripts/tower_model.py (default: next to the binary)")
 	flag.BoolVar(&c.approveEnter, "approve-enter", def("DECK_REMOTE_APPROVE_ENTER", "") == "1", "after the key 1, press Enter too if the same Claude permission dialog is still waiting; only for a Claude version where 1 alone does not answer it")
+	flag.StringVar(&c.holdKinds, "hold-kinds", def("DECK_REMOTE_HOLD_KINDS", ""), "comma-separated kinds of permission prompt whose push waits 90 s, so that tower can answer first; only \"worktree\" exists; empty = every push goes out at once")
 	flag.StringVar(&c.docRoots, "doc-roots", def("DECK_REMOTE_DOC_ROOTS", ""), "comma-separated directories the doc viewer (GET /api/rc/doc) may read; ~/ expands; default "+defaultDocRoots)
 	flag.StringVar(&c.docExts, "doc-exts", def("DECK_REMOTE_DOC_EXTS", ""), "comma-separated file extensions the doc viewer may read; default "+defaultDocExts+" (add .log knowingly: logs carry tokens and env dumps)")
 	flag.StringVar(&c.sentFileRoots, "sent-file-roots", def("DECK_REMOTE_SENT_FILE_ROOTS", ""), "comma-separated directories, besides the doc roots, that files a session sent with SendUserFile may be opened from (e.g. /tmp); default none")
@@ -163,6 +167,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("push init: %v", err)
 	}
+	pm.holdKinds = parseHoldKinds(cfg.holdKinds)
 	srv.push = pm
 	if err := srv.initAttention(stateDir(home), time.Now()); err != nil {
 		log.Fatalf("attention init: %v", err)
@@ -174,6 +179,7 @@ func main() {
 	defer watchCancel()
 	go srv.runWatcher(watchCtx)
 	go srv.runPushRetries(watchCtx)
+	go srv.runHolds(watchCtx)
 	srv.resumeSends()
 	go srv.resumeTowerSends() // may wait for a push service
 	go srv.runTowerWatch(watchCtx)
@@ -376,6 +382,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/rc/approve", s.auth(s.authTyped(http.HandlerFunc(s.handleApprove)))) // typed input (typed.go)
 	mux.Handle("GET /api/rc/attention", s.auth(http.HandlerFunc(s.handleAttention)))
 	mux.Handle("POST /api/rc/attention/respond", s.auth(s.authTyped(http.HandlerFunc(s.handleAttentionRespond)))) // typed input (typed.go)
+	mux.Handle("POST /api/rc/attention/claim", s.authClaim(http.HandlerFunc(s.handleClaim)))                      // tower has a held prompt (prompt_hold.go)
 	mux.Handle("POST /api/rc/interrupt", s.auth(s.authTyped(http.HandlerFunc(s.handleInterrupt))))                // typed input (typed.go)
 	mux.Handle("GET /api/rc/events", s.auth(http.HandlerFunc(s.handleEvents)))
 	mux.Handle("POST /api/rc/ws/ticket", s.auth(s.authTyped(http.HandlerFunc(s.handleWSTicket)))) // terminal ticket (ws_ticket.go)
@@ -500,7 +507,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if dt, ok := s.tokens.find(tok); ok && s.serveDevice(dt.ID, next, w, r) {
+		if dt, ok := s.tokens.find(tok); ok && !dt.hasCap(capClaim) && s.serveDevice(dt.ID, next, w, r) {
 			return
 		}
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)

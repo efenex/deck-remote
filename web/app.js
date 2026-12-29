@@ -2220,7 +2220,16 @@
   function cardStateLabel(n) {
     if (!isInboxPrompt(n)) return '';
     if (cardResolved(n)) return CLOSED_LABEL[closedBy.get(n.id)] || 'No longer open';
-    return cardOpen(n) ? 'Open' : 'Not confirmed as open';
+    if (!cardOpen(n)) return 'Not confirmed as open';
+    const h = n.hold;
+    if (!h || h.end || Date.now() >= h.until) return 'Open';
+    return h.grant ? 'Tower has this until ' + fmtWhen(h.until) : 'Open, no notification before ' + fmtWhen(h.until);
+  }
+  // Why a prompt never rang: its push waited, and it was over before that.
+  function holdNote(n) {
+    const h = n.hold;
+    if (!h || !h.end || h.end === 'sent') return '';
+    return 'No notification sent: it was over after ' + Math.round((h.after || 0) / 1000) + ' s.' + (h.grant ? ' Tower had it (' + h.grant + ').' : '');
   }
   // true: current; false: superseded; undefined: no usable observation.
   function noteAttention(id, r) {
@@ -2323,7 +2332,10 @@
     if (!n?.id) return;
     if (n.resolvedObs) resolvedCards.add(n.id);
     n.stateAt = Date.now() - (n.stateAge || 0);
-    if (!inbox.items.some(x => x.id === n.id)) {
+    const have = inbox.items.find(x => x.id === n.id);
+    if (have) {
+      if (n.hold) Object.assign(have, { hold: n.hold, state: n.state, stateObs: n.stateObs, stateAt: n.stateAt });
+    } else {
       inbox.items.unshift(n);
       if (inbox.items.length > 200) inbox.items.length = 200;
     }
@@ -2420,6 +2432,7 @@
         '<div class="notif-kind"><span class="kind-chip ' + (isInboxPrompt(n) && handled ? 'k-done' : kind[1]) + '">' + esc(kind[0]) + '</span>' +
           (isInboxPrompt(n) ? '<span class="kind-chip card-state ' + (handled ? 'k-done' : cardOpen(n) ? 'k-needs' : 'k-stall') + '">' + esc(cardStateLabel(n)) + '</span>' : '') + '</div>' +
         (n.file ? '<div class="notif-file"></div>' : '<div class="notif-body">' + renderMarkdown(inboxBody(n)) + '</div>') +
+        (holdNote(n) ? '<div class="notif-hold card-meta">' + esc(holdNote(n)) + '</div>' : '') +
         (n.sessionId
           ? '<div class="notif-actions"><button class="notif-open" data-open="' + esc(n.sessionId) + '"' + (known ? '' : ' disabled') + '>' +
             (known ? 'Open session ›' : 'Session no longer listed') + '</button></div>'

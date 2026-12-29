@@ -1172,3 +1172,27 @@ if (process.env.PROMPT_REPLAY) for (const name of ['realDashWidth','realCursor',
     await answeredInSession(env);
   });
 }
+
+// A prompt whose push waits: the card says so, follows a claim, and says afterwards why nothing rang.
+test('Inbox held_prompt_says_who_has_it', async () => {
+  const env = pendingEnv({ at: Date.now() });
+  await env.settle();
+  const soon = Date.now() + 60000;
+  const card = (id, hold, more) => env.event({ type: 'notification', notification: { ...env.note, id, state: 'open', stateObs: 9, stateAge: 0, hold, ...more } });
+  const html = (id) => env.card(id).innerHTML;
+  card('H', { kind: 'worktree', until: soon });
+  assert.match(html('H'), /card-state k-needs">Open, no notification before \d/);
+  assert.match(html('H'), /data-open="s"/, 'he can open it himself meanwhile');
+  card('H', { kind: 'worktree', until: soon + 90000, grant: 'some<grant' });
+  assert.match(html('H'), /card-state k-needs">Tower has this until \d/);
+  assert.doesNotMatch(html('H'), /No notification sent/);
+  card('H', { kind: 'worktree', until: Date.now() - 1, grant: 'some<grant' });
+  assert.match(html('H'), /card-state k-needs">Open</, 'a hold that is over claims nothing');
+  env.event({ type: 'attention', sessionId: 's', pending: false, obs: 10, resolved: ['H'] });
+  card('H', { kind: 'worktree', until: soon, grant: 'some<grant', end: 'closed', after: 41000 }, { resolvedObs: 10, state: 'closed' });
+  assert.match(html('H'), /card-state k-done">No longer open</);
+  assert.match(html('H'), /No notification sent: it was over after 41 s\. Tower had it \(some&lt;grant\)\./);
+  card('S', { kind: 'worktree', until: soon, end: 'sent', after: 90000 }, { stateObs: 11 });
+  assert.match(html('S'), /card-state k-needs">Open</);
+  assert.doesNotMatch(html('S'), /No notification sent/);
+});

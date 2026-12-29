@@ -75,6 +75,9 @@ type pushManager struct {
 	// Failed prompt notifications (push_retry.go).
 	retryPath string
 	retries   []*pushRetry
+	// Prompts whose push waits (prompt_hold.go), by notification ID.
+	holdKinds map[string]bool
+	holds     map[string]*holdTimer
 }
 
 // subOwner says whose subscription it is, so that a revoke can end it.
@@ -151,6 +154,7 @@ func newPushManager(dir, subject string) (*pushManager, error) {
 	}
 	pm.loadNotifs()
 	pm.loadRetries()
+	pm.loadHolds()
 	return pm, nil
 }
 
@@ -350,6 +354,9 @@ func (pm *pushManager) send(p pushPayload) {
 func (pm *pushManager) deliver(p pushPayload, n notification) {
 	if pm.onNotify != nil {
 		pm.onNotify(n)
+	}
+	if n.held() {
+		return // the card is there; its push follows from runHolds
 	}
 	if n.PromptID != "" && n.openPrompt() {
 		pm.sendPrompt(n) // tried again while the prompt is open (push_retry.go)

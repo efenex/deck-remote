@@ -40,7 +40,8 @@ type occurrence struct {
 	frames                 []string
 	carded, unanchored     bool
 	lastSweep              uint64
-	phone                  bool // key sent successfully, no positive receipt yet
+	first                  time.Time // first sighting
+	phone                  bool      // key sent successfully, no positive receipt yet
 	// When that key went out, zeroed as soon as any read still finds the prompt:
 	// a close after that is no longer provably the phone's.
 	phoneAt time.Time
@@ -223,7 +224,7 @@ func (a *attentionSession) identify(s *server, id string, info *attentionInfo) *
 	}
 	o := a.match(*info)
 	if o == nil {
-		o = &occurrence{id: info.ID + "@" + strconv.FormatInt(info.Obs, 10), pane: info.pane, unanchored: info.unanchored}
+		o = &occurrence{id: info.ID + "@" + strconv.FormatInt(info.Obs, 10), pane: info.pane, unanchored: info.unanchored, first: time.Now()}
 		a.open = append(a.open, o)
 	}
 	if info.transcriptID != "" && o.transcriptID == "" {
@@ -402,8 +403,16 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 		current = a.identify(s, se.ID, &info)
 		info.seenAt = time.Now()
 		if read.tick != 0 && a.shouldRecord(current, read.tick) && read.notify && s.push != nil {
-			read.payload, read.card = s.recordAttention(se, info)
+			carding := info
+			carding.firstSeen = current.first
+			if read.silent {
+				carding.hold = "" // no push follows this card, so there is none to hold
+			}
+			read.payload, read.card = s.recordAttention(se, carding)
 			current.carded = read.card.ID != ""
+		}
+		if current.carded && s.push != nil {
+			s.push.seenHold(current.id, info.hold == "") // "": a countdown began, or part of it is out of sight
 		}
 		// A key is not a receipt. Re-observing its frame on a sweep cancels
 		// the mark. A replacement must have its own card before we close anything.

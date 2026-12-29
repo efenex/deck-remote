@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -84,16 +85,7 @@ func (pm *pushManager) saveRetriesLocked() {
 // sendPrompt queues a prompt's notification for every device and makes the first
 // attempt at once.
 func (pm *pushManager) sendPrompt(n notification) {
-	pm.mu.Lock()
-	var mine []*pushRetry
-	for ep := range pm.subs {
-		mine = append(mine, &pushRetry{Notif: n.ID, Sub: subKey(ep), Next: time.Now().UnixMilli(), host: shortEndpoint(ep), busy: true})
-	}
-	if len(mine) > 0 {
-		pm.retries = append(pm.retries, mine...)
-		pm.saveRetriesLocked()
-	}
-	pm.mu.Unlock()
+	mine := pm.queuePrompt(n)
 	start := time.Now()
 	for i, r := range mine {
 		if until := pm.focusedUntil(r.Sub); time.Now().Before(until) {
@@ -110,6 +102,35 @@ func (pm *pushManager) sendPrompt(n notification) {
 		}
 		pm.attempt(r, time.Now)
 	}
+}
+
+// releasePrompt is sendPrompt for a prompt whose push waited (prompt_hold.go). No sweep
+// waits for it, so every device gets its first attempt, however slow another one is.
+func (pm *pushManager) releasePrompt(n notification) {
+	var wg sync.WaitGroup
+	for _, r := range pm.queuePrompt(n) {
+		if until := pm.focusedUntil(r.Sub); time.Now().Before(until) {
+			pm.holdUntil(r, until)
+			continue
+		}
+		wg.Go(func() { pm.attempt(r, time.Now) })
+	}
+	wg.Wait()
+}
+
+// queuePrompt puts a prompt's notification on the queue for every device, on disk too.
+func (pm *pushManager) queuePrompt(n notification) (mine []*pushRetry) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for ep := range pm.subs {
+		mine = append(mine, &pushRetry{Notif: n.ID, Sub: subKey(ep), Next: time.Now().UnixMilli(), host: shortEndpoint(ep), busy: true})
+	}
+	if len(mine) > 0 {
+		pm.retries = append(pm.retries, mine...)
+		pm.saveRetriesLocked()
+	}
+	pm.endHoldLocked(n.ID, holdSent, time.Now()) // queued on disk first: a restart in between sends it once
+	return mine
 }
 
 // holdUntil puts r back without using up a try.
