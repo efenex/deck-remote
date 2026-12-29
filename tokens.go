@@ -97,7 +97,7 @@ func (t deviceToken) effectiveCaps() []string {
 // (tower_vaultarm.go). Neither implies anything, and run:mut never implies run:prog. Like run:*,
 // prof:* are minted from the laptop only (handleDeviceMint, pair.go).
 var knownCaps = map[string]bool{"act": true, "doc": true, "run:ro": true, "run:mut": true, "run:secret": true,
-	"run:prog": true, "prof:power": true, "prof:guarded": true}
+	"run:prog": true, "prof:power": true, "prof:guarded": true, capClaim: true}
 
 // runCapFor is the cap a device token needs to run a line of class cls from the
 // phone, or "" when no cap runs that class in this phase. ro needs run:ro; mut needs
@@ -261,6 +261,9 @@ func normCaps(caps []string) ([]string, error) {
 			return nil, fmt.Errorf("unknown capability %q", c)
 		}
 		cl = append(cl, c)
+	}
+	if containsFold(cl, capClaim) && len(cl) > 1 {
+		return nil, fmt.Errorf("capability %q goes on a token of its own", capClaim)
 	}
 	for _, c := range cl {
 		// The run endpoints sit behind authAct, so a run:* cap without act

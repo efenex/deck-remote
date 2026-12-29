@@ -204,6 +204,7 @@ path.
 | `--tls-key` | `DECK_REMOTE_TLS_KEY` | empty; must be set with `--tls-cert` |
 | `--stall-polls` | `DECK_REMOTE_STALL_POLLS` | `2`; consecutive unchanged 6 s polls before a working session is flagged stalled (pi keys on the output above its editor, so raise it if silent tool calls read as stalled) |
 | `--approve-enter` | `DECK_REMOTE_APPROVE_ENTER=1` | off; approving a Claude prompt sends the key `1` only. On: Enter follows when the same dialog is provably still waiting a second later. Only for a Claude version where `1` alone does not answer a permission prompt |
+| `--hold-kinds` | `DECK_REMOTE_HOLD_KINDS` | empty (every push goes out at once). `worktree`: the push for Claude's "enter this worktree" prompt waits 90 s, so that tower can answer it first. The card is in the Inbox at once. Gone by then: no push. Tower can claim a held prompt once (`POST /api/rc/attention/claim {session, grant}`, from the machine itself, with a device token minted with `"caps":["claim"]`, a right that can neither read nor answer); the push then goes out at the latest 3 minutes after deck-remote first saw the prompt. After a restart everything held goes out at once; a session that cannot be read then does not stop a push. A prompt that another one has replaced goes out at 3 minutes unless it is provably gone. During quiet hours the push waits for their end. No other kind of prompt can wait |
 | `--bin` | `DECK_REMOTE_BIN` | `agent-deck` |
 | `--tmux-bin` | `DECK_REMOTE_TMUX_BIN` | `tmux` |
 | `--web` | `DECK_REMOTE_WEB` | `web/` next to the binary |

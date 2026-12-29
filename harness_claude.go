@@ -109,6 +109,7 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 	if dialog.anchored {
 		info.what = claudePromptKind(dialog.text)
 	}
+	info.hold = claudeHoldKind(dialog, remaining >= 0)
 	info.frame = approvalFrame(dialog.text)
 	if !dialog.whole {
 		info = info.partial()
