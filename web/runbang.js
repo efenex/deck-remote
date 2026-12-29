@@ -84,8 +84,9 @@
     return out;
   }
 
-  // runOk(run) -> true only for a finished run with rc 0 (the sheet auto-closes on it; anything else stays open).
-  function runOk(run) { return !!run && typeof run === 'object' && run.state === 'done' && run.rc === 0 && !run.stale; }
+  // runOk(run) -> true only for a run that finished by itself with rc 0 and, where the step names it, the expected output (the
+  // sheet auto-closes on it; anything else stays open). A line that the runner stopped can still end with 0.
+  function runOk(run) { return !!run && typeof run === 'object' && run.state === 'done' && run.rc === 0 && !run.stale && !run.killed && run.expect_ok !== false; }
 
   // stopWords(run) -> how a stop from the phone ended: `left` programs may still run, `cut`: root programs got no request first.
   function stopWords(run, now) {
@@ -98,7 +99,7 @@
   // limitWords(run) -> '' | what a stop by the runner means. `killed` is the runner's own word for it: rc 124 without it is
   // the script's own code.
   function limitWords(run) {
-    if (!run || run.state !== 'done' || run.auth_reason || run.rc === 0) return '';
+    if (!run || run.state !== 'done' || run.auth_reason || (run.rc === 0 && !run.killed)) return '';
     if (run.killed === 'stopped') return stopWords(run);
     if (run.killed === 'timeout') return 'The time limit stopped this. It may be half done.';
     return run.killed === 'output-cap' ? 'This was stopped because it printed too much. It may be half done.' : '';
@@ -114,7 +115,7 @@
     return (today ? '' : 'on ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ') + 'at ' + two(d.getHours()) + ':' + two(d.getMinutes());
   }
 
-  const goodRuns = (runs) => runs.length > 0 && runs.every((r) => runOk(r) && r.expect_ok !== false);
+  const goodRuns = (runs) => runs.length > 0 && runs.every(runOk);
 
   // ranWords(runs, host) -> '' | the line an ask keeps once every signed line in it ran well, apart from the state of his answer. It never
   // says that nothing is left: a further command can stand in the detail text, without run data.
@@ -138,10 +139,13 @@
     if (run.state === 'running') return { glyph: '⏳', tone: 'warn', text: 'running (attempt ' + (run.attempt || 1) + ')' };
     if (run.state === 'refused') return { glyph: '⊘', tone: 'dim', text: 'refused: ' + (run.reason || '') };
     if (run.state !== 'done') return null;
-    if (run.rc === 0) return { glyph: '✓', tone: 'ok', text: when(run, now) ? 'ran' + (host ? ' on ' + host : '') + ' ' + when(run, now) : 'ran, rc=0' };
+    if (runOk(run)) return { glyph: '✓', tone: 'ok', text: when(run, now) ? 'ran' + (host ? ' on ' + host : '') + ' ' + when(run, now) : 'ran, rc=0' };
     if (run.killed === 'stopped') return { glyph: '■', tone: 'urgent', text: stopWords(run, now) };
     // YubiKey C (tower runner): ssh did not authenticate within its 30 s deadline; the runner journals the hint with it.
     if (run.auth_reason) return { glyph: '✗', tone: 'urgent', text: (run.hint || 'YubiKey locked or not touched: unlock it on the laptop, or run this from the laptop') + ' (rc=' + run.rc + ')' };
+    if (run.rc === 0 && !run.stale) {
+      return { glyph: '✗', tone: 'urgent', text: 'rc=0, but ' + (run.killed ? 'stopped before it finished' + (limitWords(run) ? ' · ' + limitWords(run) : '.') : 'the output is not what this step expects.') };
+    }
     return { glyph: '✗', tone: 'urgent', text: 'rc=' + run.rc + (run.stale ? ' (runner lost: stale)' : '') + (limitWords(run) ? ' · ' + limitWords(run) : '') };
   }
 
@@ -219,7 +223,7 @@
     let prev = null;
     if (run && (run.state === 'done' || run.state === 'refused' || run.state === 'running')) {
       prev = { attempt: (run.attempt || 1) + (run.state === 'running' ? 0 : 1), rc: run.rc, state: run.state, tail: Array.isArray(run.tail) ? run.tail.slice(-5) : [] };
-      facts.push(['attempt', String(prev.attempt) + (run.state === 'done' ? ' (previous rc=' + run.rc + ')' : run.state === 'refused' ? ' (previous refused: ' + (run.reason || '') + ')' : ' (one is running)')]);
+      facts.push(['attempt', String(prev.attempt) + (run.state === 'done' ? ' (previous rc=' + run.rc + (run.killed ? ', stopped' : run.rc === 0 && run.expect_ok === false ? ', output not as expected' : '') + ')' : run.state === 'refused' ? ' (previous refused: ' + (run.reason || '') + ')' : ' (one is running)')]);
     } else facts.push(['attempt', '1']);
     const out = { facts, passkey: PASSKEY_CLASSES.has(v.class), state: 'run', why: '', hint: v.hint || '', prev };
     if (!RUN_CLASSES.has(v.class)) {

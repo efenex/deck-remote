@@ -405,7 +405,7 @@ func (e *pkEnv) enrol(a *softAuth, tok string) {
 }
 
 func (e *pkEnv) challenge(tok string, item int, sha string) *httptest.ResponseRecorder {
-	return e.req("POST", "/api/rc/tower/run/challenge", tok, map[string]any{"ask": "ask1", "item": item, "sha256": sha})
+	return e.req("POST", "/api/rc/tower/run/challenge", tok, runBody(item, sha))
 }
 
 func (e *pkEnv) options(w *httptest.ResponseRecorder) json.RawMessage {

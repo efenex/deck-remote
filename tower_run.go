@@ -7,7 +7,7 @@ package main
 // re-reads the journal, re-verifies the signature, re-classifies and journals running/done. Here
 // we gate in front of it:
 //
-//   POST /api/rc/tower/run {ask, item, sha256}   authAct + run:ro + class/sha check via
+//   POST /api/rc/tower/run {ask, item, sha256, cwd, timeout}   authAct + run:ro + class/sha check via
 //        `run_bang.py verify` → `run_bang.py run … --via phone --device <token name> --login <ts login>`
 //   GET  /api/rc/tower/run/verify?ask=            the same dry run, for the confirm sheet (no log line)
 //   GET  /api/rc/tower/run/stream?ask=&item=&id=  text/event-stream of the run's log through the
@@ -239,8 +239,22 @@ type towerRunReq struct {
 	Ask       string          `json:"ask"`
 	Item      *int            `json:"item"`
 	SHA256    string          `json:"sha256"`
+	Cwd       *string         `json:"cwd"` // the folder and time limit the sheet showed (shownOK)
+	Timeout   *int            `json:"timeout"`
 	HoldOK    string          `json:"hold_ok"`             // the hold text the operator confirmed (tower_hold.go)
 	Assertion json.RawMessage `json:"assertion,omitempty"` // WebAuthn assertion for a class that needs one (passkeys.go)
+}
+
+// shownOK: "" when the sheet showed exactly the folder and time limit the runner names for this line now. A re-sign while the
+// sheet is open can change them under the same line and hash. A page that does not say what it showed is refused as well.
+func (it *runItem) shownOK(cwd *string, timeout *int) string {
+	if cwd == nil || timeout == nil {
+		return "this page does not say which folder and time limit it showed: reload the app"
+	}
+	if *cwd != it.Cwd || *timeout != it.Timeout {
+		return "re-signed since the sheet opened: the line now has another folder or time limit"
+	}
+	return ""
 }
 
 // POST /api/rc/tower/run — see the file comment. Gated by authAct.
@@ -319,6 +333,10 @@ func (s *server) handleTowerRun(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "runner says not runnable: "+it.Why, map[string]any{"refused": it.Why, "hint": runHint(it.Why, req.Ask)})
 		return
 	}
+	if why := it.shownOK(req.Cwd, req.Timeout); why != "" { // before the hold question and before the assertion is spent
+		refuse(http.StatusConflict, why, map[string]any{"refused": "params-changed", "hint": runHint("params-changed", req.Ask)})
+		return
+	}
 	// before the assertion is spent, so the confirmed retry sends the same one
 	code, why, extra, confirmed := s.startRefusal(isAsk(req.Ask), req.HoldOK)
 	if code != 0 {
@@ -330,6 +348,9 @@ func (s *server) handleTowerRun(w http.ResponseWriter, r *http.Request) {
 	}
 	argv := []string{"run", "--ask", req.Ask, "--item", strconv.Itoa(*req.Item), "--sha", req.SHA256,
 		"--via", "phone", "--device", dt.Name, "--login", tsLogin(r)}
+	if !needsPasskey && it.Cwd != "" && it.Timeout > 0 { // the runner compares once more, under its own lock
+		argv = append(argv, "--expect-cwd", it.Cwd, "--expect-timeout", strconv.Itoa(it.Timeout))
+	}
 	if needsPasskey {
 		// One Face ID per line (F2 = b): the assertion is checked before the dup mark so a refused
 		// one never holds it. The expected cwd/timeout are the ones the challenge bound (what the

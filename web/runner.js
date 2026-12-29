@@ -415,7 +415,7 @@
   function cleanComplete(reason, top) {
     if (!/^ended \(complete\)$/.test(String(reason || ''))) return false;
     const items = top && Array.isArray(top.items) ? top.items : [];
-    return items.length > 0 && items.every((it) => it && it.run && it.run.state === 'done' && it.run.rc === 0 && !it.run.stale && !it.run.killed);
+    return items.length > 0 && items.every((it) => it && RB().runOk(it.run));
   }
 
   const goesOn = (m) => (m.file ? 'A script' : 'A step') + ' that has started goes on to its end.';

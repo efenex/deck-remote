@@ -386,3 +386,30 @@ test('"Nothing left to run" stands in one place only: the end of a script file o
     .flatMap((f) => fs.readFileSync(path.join(__dirname, f), 'utf8').split('\n').filter((l) => /nothing left to run/i.test(l) && !/^\s*\/\//.test(l)).map(() => f));
   assert.deepStrictEqual(hits, ['runner.js']);
 });
+
+// tower stops a line that prints over 8 MB; an older tower passed on the 0 it made of that. Never a ✓, whatever the code.
+test('a run that was stopped, or missed its expected output, is never a ✓', () => {
+  for (const killed of ['output-cap', 'timeout', 'stopped', 'auth-timeout', 'runner-error', 'a word of later']) {
+    const run = { state: 'done', rc: 0, killed, finished: '2026-12-29T12:00:00Z' };
+    assert.strictEqual(R.runOk(run), false, killed);
+    assert.strictEqual(R.goodRuns([run]), false, killed);
+    const rs = R.runState(run, 'thehost');
+    assert.notStrictEqual(rs.glyph, '✓', killed);
+    assert.strictEqual(rs.tone, 'urgent', killed);
+    assert.match(rs.text, /[Ss]topped/, killed);
+    assert.doesNotMatch(rs.text, /\bran\b/, killed);
+  }
+  assert.match(R.runState({ state: 'done', rc: 0, killed: 'output-cap' }).text, /printed too much.*half done/);
+  const miss = { state: 'done', rc: 0, expect_ok: false, finished: '2026-12-29T12:00:00Z' };
+  assert.strictEqual(R.runOk(miss), false);
+  const rs = R.runState(miss, 'thehost');
+  assert.deepStrictEqual([rs.glyph, rs.tone], ['✗', 'urgent']);
+  assert.match(rs.text, /^rc=0, but the output is not what this step expects/);
+  for (const good of [{ state: 'done', rc: 0 }, { state: 'done', rc: 0, expect_ok: true }]) {
+    assert.strictEqual(R.runOk(good), true);
+    assert.strictEqual(R.runState(good).glyph, '✓');
+  }
+  const facts = (run) => new Map(R.sheet({ class: 'ro', sig: 'ok', runnable: true, run }, {}).facts).get('attempt');
+  assert.match(facts({ state: 'done', rc: 0, killed: 'output-cap' }), /previous rc=0, stopped/);
+  assert.match(facts(miss), /previous rc=0, output not as expected/);
+});

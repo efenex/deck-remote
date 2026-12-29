@@ -1207,10 +1207,12 @@
       run.disabled = true;
       run.textContent = m.passkey ? 'Waiting for Face ID…' : 'Starting…';
       let slow = null;
-      const body = { ask: askId, item: rb.index, sha256: sha };
+      // the folder and limit as this sheet shows them: the server refuses when the line was re-signed with others since
+      const shown = { ask: askId, item: rb.index, sha256: sha, cwd: v.cwd || '', timeout: v.timeout || 0 };
+      const body = Object.assign({}, shown);
       let res;
       try {
-        if (m.passkey) body.assertion = await passkeyAssert(() => api('POST', '/api/rc/tower/run/challenge', { ask: askId, item: rb.index, sha256: sha }));
+        if (m.passkey) body.assertion = await passkeyAssert(() => api('POST', '/api/rc/tower/run/challenge', shown));
         if (m.passkey) run.textContent = 'Starting…';
         slow = later(() => { status.textContent = waitWord('send'); }); // not while Face ID is open
         res = await postHeld('/api/rc/tower/run', body, 'Start this line of ' + askId + ' anyway?');
