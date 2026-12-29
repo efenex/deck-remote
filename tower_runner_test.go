@@ -255,7 +255,7 @@ func TestRunnerStartRefusals(t *testing.T) {
 	expectCode(t, "stale challenge", e.runnerStart(tok, stale), 403, "challenge expired")
 
 	// a line-run challenge's assertion is not a runner elevation, and vice versa
-	line := e.req("POST", "/api/rc/tower/run/challenge", tok, map[string]any{"ask": "ask1", "item": 1, "sha256": shaPhone})
+	line := e.req("POST", "/api/rc/tower/run/challenge", tok, runBody(1, shaPhone))
 	a.count++
 	expectCode(t, "line challenge at runner/start", e.runnerStart(tok, a.get(t, e.options(line))), 403, "another line or runner")
 	expectCode(t, "runner challenge at run", e.postRunMut(tok, 1, shaPhone, e.runnerFaceID(a, tok)), 403, "another line")

@@ -100,7 +100,7 @@ func runReq(s *server, tok, method, path, body string, h http.HandlerFunc) *http
 }
 
 func postRun(s *server, tok string, item int, sha string) *httptest.ResponseRecorder {
-	return runReq(s, tok, "POST", "/api/rc/tower/run", jsonStr(map[string]any{"ask": "ask1", "item": item, "sha256": sha}), s.handleTowerRun)
+	return runReq(s, tok, "POST", "/api/rc/tower/run", jsonStr(runBody(item, sha)), s.handleTowerRun)
 }
 
 func actionLog(t *testing.T) []map[string]any {
@@ -219,7 +219,8 @@ func TestRunArgvAndEnv(t *testing.T) {
 		}
 	}
 	want := []string{"python3", "-I", filepath.Join(s.cfg.towerRoot, "scripts", "run_bang.py"), "run", "--ask", "ask1", "--item", "0", "--sha", shaRo,
-		"--via", "phone", "--device", "ruben-iphone", "--login", "ruben@example.com"}
+		"--via", "phone", "--device", "ruben-iphone", "--login", "ruben@example.com",
+		"--expect-cwd", "/Users/op", "--expect-timeout", "120"}
 	if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("argv\n got %q\nwant %q", argv, want)
 	}

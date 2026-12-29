@@ -81,7 +81,8 @@ device is the weak point and the TTY is absent, so classes are narrower and re-a
 
 ### 3.1 Verbatim binding
 
-A run request is `{ask, item, sha256}`. The runner re-reads the *current* journal, finds the
+A run request is `{ask, item, sha256, cwd, timeout}`; `cwd` and `timeout` are the ones the sheet
+showed, and deck-remote refuses (`params-changed`) when the signed ones differ. The runner re-reads the *current* journal, finds the
 open ask, takes `items[item]`, strips the leading `! `, and refuses unless the hash matches.
 This is the pattern `tower_actions.go` (branch `feat/tower-tab-parity`) already uses for
 fold/close/pick (validate against the current model), and it kills stale tabs, hand-made requests
@@ -150,8 +151,8 @@ id, created}` in `<state>/deck-remote-passkeys.json` (`0600`). `rpId` is the fix
 hostname (`DECK_REMOTE_PUBLIC_URL`); the LAN fallback hostname is a different origin and cannot
 run mutating lines, by design. Revoking the device token revokes its passkeys.
 
-**Per-run assertion.** The phone posts `{ask, item, sha256}`; deck-remote checks class and caps,
-then returns a 32-byte challenge stored against that `(ask, item, sha256, device)` for 60 s. The
+**Per-run assertion.** The phone posts `{ask, item, sha256, cwd, timeout}`; deck-remote checks class, caps and
+that the folder and time limit are still the signed ones, then returns a 32-byte challenge stored against that `(ask, item, sha256, device)` for 60 s. The
 phone calls `navigator.credentials.get` with `userVerification: required`; Face ID happens; the
 phone posts the assertion. deck-remote verifies origin, `rpIdHash`, the UV flag, the signature
 against the stored public key, and that the sign count moved, then marks the challenge spent and

@@ -17,7 +17,7 @@ package main
 //   POST /api/rc/passkey/register/finish   authAct + {code, credential} → stored credential
 //        The code is checked at begin and at finish; 3 wrong codes void it (file removed).
 //   GET  /api/rc/passkey/list              authAct: this device token's credentials (id8, created)
-//   POST /api/rc/tower/run/challenge       authAct + run:mut|run:prog (the line's class) + {ask, item, sha256[, cred]} → request
+//   POST /api/rc/tower/run/challenge       authAct + run:mut|run:prog (the line's class) + {ask, item, sha256, cwd, timeout[, cred]} → request
 //        options; the 60 s single-use challenge is bound to (ask, item, sha, class, signature
 //        fingerprint, device-token id, allowed credential ids)
 //   POST /api/rc/tower/reply/challenge     authAct + {ask, text, choice_rev[, card_rev, after, cred]} → the same options for
@@ -731,7 +731,10 @@ type runChallengeReq struct {
 	Ask    string `json:"ask"`
 	Item   *int   `json:"item"`
 	SHA256 string `json:"sha256"`
-	Cred   string `json:"cred"` // base64url credential id; optional when the token has exactly one
+	// what the sheet showed (shownOK)
+	Cwd     *string `json:"cwd"`
+	Timeout *int    `json:"timeout"`
+	Cred    string  `json:"cred"` // base64url credential id; optional when the token has exactly one
 }
 
 // POST /api/rc/tower/run/challenge. Behind authAct.
@@ -791,6 +794,10 @@ func (s *server) handleRunChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	if !dt.hasCap(passkeyClasses[it.Class]) {
 		refuse(http.StatusForbidden, "device token "+dt.Name+" lacks "+passkeyClasses[it.Class])
+		return
+	}
+	if why := it.shownOK(req.Cwd, req.Timeout); why != "" {
+		refuse(http.StatusConflict, why)
 		return
 	}
 	assertion, session, code, why := s.beginPasskey(wa, dt, req.Cred, entry)

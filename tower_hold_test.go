@@ -59,7 +59,7 @@ func TestHoldRunLine(t *testing.T) {
 	s, st := runServer(t)
 	tok := mintTok(t, s, "p", "act", "run:ro")
 	run := func(holdOK string) *httptest.ResponseRecorder {
-		return runReq(s, tok, "POST", "/api/rc/tower/run", jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "hold_ok": holdOK}), s.handleTowerRun)
+		return runReq(s, tok, "POST", "/api/rc/tower/run", jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "cwd": "/Users/op", "timeout": 120, "hold_ok": holdOK}), s.handleTowerRun)
 	}
 	setFeed(t, s, holdFeed(heldWhy))
 	wantHeld(t, run(""))
@@ -294,7 +294,7 @@ func TestHoldConfirmationIsLogged(t *testing.T) {
 		s, _ := runServer(t)
 		tok := mintTok(t, s, "p", "act", "run:ro")
 		setFeed(t, s, holdFeed(why))
-		body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "hold_ok": heldWhy})
+		body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "cwd": "/Users/op", "timeout": 120, "hold_ok": heldWhy})
 		if w := runReq(s, tok, "POST", "/api/rc/tower/run", body, s.handleTowerRun); w.Code != http.StatusAccepted {
 			t.Fatalf("run: %d %s", w.Code, w.Body.String())
 		}
@@ -316,7 +316,7 @@ func TestHoldConfirmationIsLoggedForLineAndRunner(t *testing.T) {
 	s, _ := runServer(t)
 	tok := mintTok(t, s, "p", "act", "run:ro")
 	setFeed(t, s, holdFeed(heldWhy))
-	body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "hold_ok": heldWhy})
+	body := jsonStr(map[string]any{"ask": "ask1", "item": 0, "sha256": shaRo, "cwd": "/Users/op", "timeout": 120, "hold_ok": heldWhy})
 	runReq(s, tok, "POST", "/api/rc/tower/run", body, s.handleTowerRun)
 	if l := actionLog(t); len(l) != 1 || l[0]["allowed"] != true || l[0]["hold_confirmed"] != heldWhy {
 		t.Fatalf("line log: %v", l)

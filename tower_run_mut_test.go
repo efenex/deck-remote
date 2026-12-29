@@ -12,7 +12,7 @@ import (
 // flip; preW4 = true is today's runner.
 
 func (e *pkEnv) postRunMut(tok string, item int, sha string, assertion json.RawMessage) *httptest.ResponseRecorder {
-	body := map[string]any{"ask": "ask1", "item": item, "sha256": sha}
+	body := runBody(item, sha)
 	if assertion != nil {
 		body["assertion"] = assertion
 	}
@@ -134,7 +134,7 @@ func TestPasskeyChallengeCredentialAllowList(t *testing.T) {
 				e.enrol(b, tok)
 			case "explicit-selection":
 				e.enrol(b, tok)
-				opts = e.options(e.req("POST", "/api/rc/tower/run/challenge", tok, map[string]any{"ask": "ask1", "item": 1, "sha256": shaPhone, "cred": b64u(a.id)}))
+				opts = e.options(e.req("POST", "/api/rc/tower/run/challenge", tok, map[string]any{"ask": "ask1", "item": 1, "sha256": shaPhone, "cwd": "/Users/op/src", "timeout": 900, "cred": b64u(a.id)}))
 			}
 			if _, code, why := e.assert(tok, 1, shaPhone, b.get(t, opts)); code != 403 || why == "" {
 				t.Fatalf("unlisted credential accepted: %d %s", code, why)
