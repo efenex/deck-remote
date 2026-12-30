@@ -38,7 +38,7 @@ func newDeviceEnv(t *testing.T) *deviceEnv {
 	t.Helper()
 	h := newHeavyEnv(t)
 	h.write(t, "state/overview/overview.json", deviceOverview)
-	h.s.typedProbed, h.s.promptOK = true, true // agent-deck knows --require-input-prompt
+	h.s.typedProbed, h.s.promptOK, h.s.typedOK = true, true, true // agent-deck knows the flags of typed input
 	_, raw, err := h.s.tokens.mint("hands-in", "handin")
 	if err != nil {
 		t.Fatal(err)
@@ -324,8 +324,9 @@ func TestDeviceWords(t *testing.T) {
 						t.Fatal("another confirmation than his:", line)
 					}
 				}
-				if typed := strings.Contains(e.deck.get("argv"), "--require-input-prompt"); typed != (how != "") {
-					t.Fatal("typed input:", typed)
+				// the road of the phone's own answers: typed input would wait for an empty input line, and hold up all behind it
+				if argv := e.deck.get("argv"); !strings.Contains(argv, "--queue") || strings.Contains(argv, "--require-input-prompt") || strings.Contains(argv, "--transport") {
+					t.Fatal("not the phone's road:", argv)
 				}
 				log, _ := os.ReadFile(filepath.Join(os.Getenv("DECK_REMOTE_STATE_DIR"), "deck-remote-tower-actions.log"))
 				if strings.Contains(string(log), "First line") {
@@ -591,6 +592,37 @@ func TestTakenOutOfTheQueueToTower(t *testing.T) {
 	}
 }
 
+// "no" is only said when it is certain that tower does not get it.
+func TestNoIsOnlySaidWhenItIsCertain(t *testing.T) {
+	for state, want := range map[string]string{"gone": "quiet", `"state":"cancelled"`: "no"} {
+		t.Run(want, func(t *testing.T) {
+			e := newDeviceEnv(t)
+			e.deck.put("state", `"state":"queued"`)
+			b := e.slip(t, "words", "", "", "Is it there?")
+			n := e.give(t, "tower", b)
+			e.line(t, 1)
+			if state == "gone" { // agent-deck does not know the send any more
+				e.s.towerMu.Lock()
+				x := *e.s.outbox[0]
+				e.s.towerMu.Unlock()
+				e.s.settleOut(x, choiceUnknown, "agent-deck no longer knows this answer")
+			} else {
+				e.deck.put("state", state)
+			}
+			waitUntil(t, "the end", func() bool { s, _ := e.state(t, n); return s != "tower" })
+			if s, why := e.state(t, n); s != want || why == "" {
+				t.Fatal(s, why)
+			}
+			if e.give(t, want, b); e.sends() != 1 {
+				t.Fatal("it went twice")
+			}
+			if _, out := e.in("back", m{"tablet": "slate", "n": n}); (out["state"] == "sent") != (want == "no") {
+				t.Fatal("taking back:", out)
+			}
+		})
+	}
+}
+
 // Taken back while agent-deck is being asked to take it: the word comes when it is known, not before.
 func TestTakingBackWaitsUntilItIsKnown(t *testing.T) {
 	e := newDeviceEnv(t)
@@ -644,13 +676,21 @@ func TestHandinOutlivesARestart(t *testing.T) {
 	e.give(t, "tower", e.slip(t, "words", "passcode", "", "Signed."))
 	e.line(t, 2)
 
+	// the program that hands in asks about a number for 7 days: it is known for longer
+	h := &handStore{path: filepath.Join(t.TempDir(), "h"), Devices: map[string]*handDevice{}, Answers: map[string]*handAnswer{
+		"asked": {State: handSent, Got: time.Now().Add(-8 * 24 * time.Hour).Unix()}, "past": {State: "quiet", Got: time.Now().Add(-15 * 24 * time.Hour).Unix()},
+		"words": {State: "quiet", Got: time.Now().Unix(), handSlip: handSlip{Text: "his"}}}}
+	if err := h.saveLocked(); err != nil || h.Answers["asked"] == nil || h.Answers["past"] != nil || h.Answers["words"].Text != "" {
+		t.Fatal("how long numbers and words are kept:", err, h.Answers)
+	}
+
 	// accepted, and a crash before the queue had it: never "sent", and never by itself again
 	e.s.hand.mu.Lock()
 	e.s.hand.Answers[strings.Repeat("a", 32)] = &handAnswer{Device: "slate", State: handTower, Got: time.Now().Unix()}
 	e.s.hand.mu.Unlock()
 	e.s.resumeHandin()
-	if s, why := e.state(t, strings.Repeat("a", 32)); s != "no" || !strings.Contains(why, "not certain") {
-		t.Fatal(s, why)
+	if s, why := e.state(t, strings.Repeat("a", 32)); s != "quiet" || why == "" {
+		t.Fatal("tower may have it:", s, why)
 	}
 	// a record that cannot be read: nothing is taken, because a number could come twice
 	if err := os.WriteFile(e.s.hand.path, []byte("{"), 0o600); err != nil {

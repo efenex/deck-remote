@@ -43,19 +43,20 @@ import (
 
 const (
 	handinFile    = "deck-remote-handin.json"
-	handinLive    = 24 * time.Hour     // an answer that waits for his face counts no longer than this
-	handinKeep    = 7 * 24 * time.Hour // its number is known for longer than it can come again
-	handinMax     = 4000               // bytes, as on the device
-	handinWaiting = 40                 // for his face, at once
-	handinKnown   = 5000               // numbers
-	handinSettle  = 5 * time.Second    // so long taking back waits for agent-deck's reply about it
+	handinLive    = 24 * time.Hour      // an answer that waits for his face counts no longer than this
+	handinKeep    = 14 * 24 * time.Hour // its number is known for longer than it can come again, or be asked about (7 days)
+	handinMax     = 4000                // bytes, as on the device
+	handinWaiting = 40                  // for his face, at once
+	handinKnown   = 5000                // numbers
+	handinSettle  = 5 * time.Second     // so long taking back waits for agent-deck's reply about it
 )
 
 const (
 	handFace  = "face"  // waits for his phone
 	handTower = "tower" // accepted, on its way to tower
 	handSent  = "sent"
-	handNo    = "no"
+	handNo    = "no"    // and that is certain: tower does not get it
+	handQuiet = "quiet" // nobody knows: tower may have it
 )
 
 type handSlip struct {
@@ -157,7 +158,7 @@ func (h *handStore) loadLocked() error {
 
 func (h *handStore) saveLocked() error {
 	for n, a := range h.Answers {
-		if a.State == handSent || a.State == handNo {
+		if a.State == handSent || a.State == handNo || a.State == handQuiet {
 			a.Text = "" // his words stay here no longer than they must
 			if time.Since(time.Unix(a.Got, 0)) > handinKeep {
 				delete(h.Answers, n)
@@ -711,8 +712,6 @@ func (s *server) handOn(a handAnswer, face passkeyReceipt) (state, why string) {
 		item.Msg = "[deck-remote reply] ask " + a.Ask + " (" + oneLineGo(text, 80) + "): " + a.Text + "\n" +
 			"(answered on " + a.Device + " via deck-remote at " + stamp + "; ask revision " + c.ChoicesRev + proof + "; journal it --to answered and fan out)"
 	default:
-		// what counts as confirmed goes as typed input, as from the TUI
-		item.Typed = proof != ""
 		if proof == "" {
 			proof = "without Face ID: no yes to anything that deletes, spends, gives a right, changes something live or cannot be undone"
 		}
@@ -847,7 +846,7 @@ func (s *server) resumeHandin() {
 	}
 	for n, a := range h.Answers {
 		if a.State == handTower && !has[n] {
-			a.State, a.Why = handNo, "it is not certain that tower has it: ask tower"
+			a.State, a.Why = handQuiet, "deck-remote stopped before it knew"
 			_ = h.saveLocked()
 		}
 	}
@@ -1135,9 +1134,9 @@ func (s *server) handSettled(n, state, msg string) {
 		s.hand.end(n, handSent, "")
 		return
 	}
-	why := "tower did not get it"
 	if state == choiceUnknown {
-		why = "it is not certain that tower has it: ask tower"
+		s.hand.end(n, handQuiet, msg)
+		return
 	}
-	s.hand.end(n, handNo, why+" ("+msg+")")
+	s.hand.end(n, handNo, "tower did not get it ("+msg+")")
 }

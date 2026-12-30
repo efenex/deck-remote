@@ -51,9 +51,8 @@ type outItem struct {
 	Tries  int    `json:"tries,omitempty"`
 	Cancel bool   `json:"cancel,omitempty"` // this program asked agent-deck to take it out of its queue
 
-	Hand  string `json:"hand,omitempty"`  // its number, when another device brought it (device_answers.go)
-	Typed bool   `json:"typed,omitempty"` // to be typed, as a chat message of the phone
-	Void  string `json:"void,omitempty"`  // why it must not go any more
+	Hand string `json:"hand,omitempty"` // its number, when another device brought it (device_answers.go)
+	Void string `json:"void,omitempty"` // why it must not go any more
 
 	next     time.Time // not before
 	queued   bool      // agent-deck said: nothing typed yet
@@ -356,12 +355,12 @@ func (s *server) outAgain(id, why string) {
 // handOut gives one answer to agent-deck's queue. That it is about to is on disk first.
 func (s *server) handOut(id string) {
 	var msg string
-	free, typed := false, false
+	free := false
 	if err := s.changeOut(id, func(it *outItem) {
 		if it.swapping || it.Void != "" { // since the worker looked
 			return
 		}
-		free, msg, typed, it.Handed = true, it.Msg, it.Typed, time.Now().UnixMilli()
+		free, msg, it.Handed = true, it.Msg, time.Now().UnixMilli()
 	}); err != nil || !free {
 		if free {
 			_ = s.changeOut(id, func(it *outItem) {
@@ -374,11 +373,7 @@ func (s *server) handOut(id string) {
 	defer cancel()
 	// --no-tag: the text says itself where it comes from. Not the flags of a chat message: those make
 	// it typed input, which waits for an empty input line.
-	flags := []string{"--queue", "--no-tag"}
-	if typed { // his confirmed words from another device do wait for it, so that they never mix with a draft
-		flags = append(flags, s.typedSendFlags(ctx)...)
-	}
-	rec, err := s.enqueue(ctx, s.cfg.towerSession, msg, flags...)
+	rec, err := s.enqueue(ctx, s.cfg.towerSession, msg, "--queue", "--no-tag")
 	if err == nil {
 		_ = s.changeOut(id, func(it *outItem) { it.SendID, it.queued = rec.SendID, true })
 		log.Printf("tower: reply req=%s handed over as %s", id, rec.SendID)
