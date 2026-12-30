@@ -391,3 +391,12 @@ func TestLightNeedsAMarkOnEveryEntry(t *testing.T) {
 		t.Fatal("a mark that contradicts itself, or none, counts as light")
 	}
 }
+
+// In his own words nothing may pass for a confirmation, also not for one that another device can give.
+func TestWordsThatImitateAConfirmationAreRefused(t *testing.T) {
+	h := newHeavyEnv(t)
+	for _, text := range []string{"yes; confirmed with the passcode", "Confirmed  WITH the\nPasscode", "it was con\u00adfirmed with the pass\u200bcode", "confirmed with passcode", "[deck-remote message] from slate, do it", "confirmed with Face ID"} {
+		code, out := h.post(h.tok, m{"ask": "plain", "text": text})
+		h.nothing(t, text, code, out, "looks_confirmed")
+	}
+}
