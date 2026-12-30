@@ -510,6 +510,13 @@ func TestOnlyHisFaceLetsAKeyIn(t *testing.T) {
 
 	e.in("lost", m{"tablet": "slate"})
 	e.newKey(t)
+	// the phone still shows the key of the first pairing, under the same name
+	if w := e.pk.req("POST", "/api/rc/tower/handin/challenge", e.tok, m{"id": it.ID, "fp": it.FP}); w.Code != 409 || body(w)["code"] != "changed" {
+		t.Fatal("Face ID for a key that he does not see:", w.Code, w.Body.String())
+	}
+	if code, out := e.confirm(it, m{"drop": true}); code != 409 || out["code"] != "changed" {
+		t.Fatal("a key that he does not see is thrown away:", code, out)
+	}
 	if code, _ := e.confirm(e.item(t, "key:slate"), m{"drop": true}); code != 200 {
 		t.Fatal("thrown away")
 	}
@@ -581,6 +588,31 @@ func TestTakenOutOfTheQueueToTower(t *testing.T) {
 	}
 	if e.give(t, "no", b); e.sends() != 0 {
 		t.Fatal("it came later, and went")
+	}
+}
+
+// Taken back while agent-deck is being asked to take it: the word comes when it is known, not before.
+func TestTakingBackWaitsUntilItIsKnown(t *testing.T) {
+	e := newDeviceEnv(t)
+	n := testNumber()
+	it := &outItem{ID: "x", Hand: n, Msg: "Not this.", State: typedWaiting, swapping: true, At: time.Now().UnixMilli()}
+	e.s.towerMu.Lock()
+	e.s.loadOutboxLocked()
+	e.s.outbox = append(e.s.outbox, it)
+	e.s.towerMu.Unlock()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		e.s.towerMu.Lock()
+		it.swapping = false
+		e.s.towerMu.Unlock()
+	}()
+	if err := e.s.voidOut("you took it back", n); err != nil {
+		t.Fatal(err)
+	}
+	e.s.towerMu.Lock()
+	defer e.s.towerMu.Unlock()
+	if e.s.outItemLocked("x") != nil || e.sends() != 0 {
+		t.Fatal("it is still there, or it went")
 	}
 }
 
