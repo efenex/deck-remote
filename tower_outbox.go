@@ -51,6 +51,10 @@ type outItem struct {
 	Tries  int    `json:"tries,omitempty"`
 	Cancel bool   `json:"cancel,omitempty"` // this program asked agent-deck to take it out of its queue
 
+	Hand  string `json:"hand,omitempty"`  // its number, when another device brought it (device_answers.go)
+	Typed bool   `json:"typed,omitempty"` // to be typed, as a chat message of the phone
+	Void  string `json:"void,omitempty"`  // why it must not go any more
+
 	next     time.Time // not before
 	queued   bool      // agent-deck said: nothing typed yet
 	typed    bool      // it left agent-deck's queue, the next answer may go
@@ -142,7 +146,7 @@ func (s *server) addOut(it outItem, old string) error {
 	next := []*outItem{}
 	for _, x := range was {
 		// what did not arrive earlier goes when the same question is answered again, or after a week
-		gone := x.State != typedWaiting && (x.Ask == it.Ask && (x.Choice == nil) == (it.Choice == nil) || time.Since(time.UnixMilli(x.At)) > typedLostFor)
+		gone := x.State != typedWaiting && ((x.Hand == it.Hand || x.Choice != nil) && x.Ask == it.Ask && (x.Choice == nil) == (it.Choice == nil) || time.Since(time.UnixMilli(x.At)) > typedLostFor)
 		if x.ID == old || gone {
 			continue
 		}
@@ -154,11 +158,18 @@ func (s *server) addOut(it outItem, old string) error {
 	if n >= outboxMax {
 		return errOutboxFull
 	}
+	replaced := ""
+	if i := slices.IndexFunc(was, func(x *outItem) bool { return x.ID == old }); i >= 0 {
+		replaced = was[i].Hand
+	}
 	it.State, it.Since = typedWaiting, time.UnixMilli(it.At).UTC().Format(time.RFC3339)
 	s.outbox = append(next, &it)
 	if err := s.saveOutboxLocked(); err != nil {
 		s.outbox = was
 		return err
+	}
+	if replaced != "" {
+		s.hand.end(replaced, handNo, "you answered it again on your phone")
 	}
 	return nil
 }
@@ -166,8 +177,13 @@ func (s *server) addOut(it outItem, old string) error {
 // startSwap makes room for another answer to the same question. ok: nothing of the waiting one was
 // typed or will be, it only has to be replaced (addOut) or given back (endSwap).
 func (s *server) startSwap(ask string, rec choiceSend) (id string, ok bool) {
+	return s.holdOut(func() *outItem { return s.outChoiceLocked(ask, rec) })
+}
+
+// holdOut is that for any waiting answer; find is called with towerMu held.
+func (s *server) holdOut(find func() *outItem) (id string, ok bool) {
 	s.towerMu.Lock()
-	it := s.outChoiceLocked(ask, rec)
+	it := find()
 	if it == nil || it.swapping || !it.swappable() {
 		s.towerMu.Unlock()
 		return "", false
@@ -273,6 +289,7 @@ func (s *server) outboxStep() (wait time.Duration, more bool) {
 		s.towerMu.Unlock()
 		switch {
 		case !due:
+		case x.Void != "" && x.swappable() && s.dropOut(id):
 		case x.SendID != "":
 			s.followOut(x)
 		case blocked: // in order: the one before it has not been typed yet
@@ -339,12 +356,12 @@ func (s *server) outAgain(id, why string) {
 // handOut gives one answer to agent-deck's queue. That it is about to is on disk first.
 func (s *server) handOut(id string) {
 	var msg string
-	free := false
+	free, typed := false, false
 	if err := s.changeOut(id, func(it *outItem) {
-		if it.swapping { // since the worker looked
+		if it.swapping || it.Void != "" { // since the worker looked
 			return
 		}
-		free, msg, it.Handed = true, it.Msg, time.Now().UnixMilli()
+		free, msg, typed, it.Handed = true, it.Msg, it.Typed, time.Now().UnixMilli()
 	}); err != nil || !free {
 		if free {
 			_ = s.changeOut(id, func(it *outItem) {
@@ -357,7 +374,11 @@ func (s *server) handOut(id string) {
 	defer cancel()
 	// --no-tag: the text says itself where it comes from. Not the flags of a chat message: those make
 	// it typed input, which waits for an empty input line.
-	rec, err := s.enqueue(ctx, s.cfg.towerSession, msg, "--queue", "--no-tag")
+	flags := []string{"--queue", "--no-tag"}
+	if typed { // his confirmed words from another device do wait for it, so that they never mix with a draft
+		flags = append(flags, s.typedSendFlags(ctx)...)
+	}
+	rec, err := s.enqueue(ctx, s.cfg.towerSession, msg, flags...)
 	if err == nil {
 		_ = s.changeOut(id, func(it *outItem) { it.SendID, it.queued = rec.SendID, true })
 		log.Printf("tower: reply req=%s handed over as %s", id, rec.SendID)
@@ -549,8 +570,11 @@ func (s *server) settleOut(x outItem, state, msg string) {
 			return
 		}
 		ev["choice"] = done
-	} else {
+	} else if x.Hand == "" {
 		s.updateTyped(x.ID, func(t *typedReply) bool { t.settle(state, msg); return true })
+	}
+	if x.Hand != "" { // before it leaves the outbox: after a crash it is looked up once more
+		s.handSettled(x.Hand, state, msg)
 	}
 	s.towerMu.Lock()
 	for i, it := range s.outbox {

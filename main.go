@@ -181,6 +181,7 @@ func main() {
 	go srv.runPushRetries(watchCtx)
 	go srv.runHolds(watchCtx)
 	srv.resumeSends()
+	srv.resumeHandin()
 	go srv.resumeTowerSends() // may wait for a push service
 	go srv.runTowerWatch(watchCtx)
 	go srv.warmSessions()
@@ -250,6 +251,7 @@ type server struct {
 	tower      *towerStore    // optional tower overview (tower.go); nil = feature off
 	towerAsks  *towerStore    // state/asks.json: the title of an ask (tower_card.go)
 	towerMu    sync.Mutex
+	hand       *handStore   // answers that a device of the operator's brought (device_answers.go)
 	replyMu    sync.Mutex   // one answer to tower at a time, from its checks to the queue (handleTowerReply)
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
@@ -340,6 +342,7 @@ func newServer(cfg config, upstream *url.URL) *server {
 		wsTickets: newWSTicketStore(),
 		passkeys:  newPasskeyHub(stateDir(home)),
 		pairs:     newPairHub(),
+		hand:      &handStore{path: filepath.Join(stateDir(home), handinFile)},
 		tower:     newTowerStore(cfg.towerOverview),
 		towerAsks: newTowerStore(towerAsksPath(cfg)),
 		sess:      newSessionsCache(),
@@ -407,6 +410,15 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagPost))) // arm self-diagnostic from the phone (armdiag.go)
 	mux.Handle("GET /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagGet)))
 	mux.Handle("GET /api/rc/tower/card", s.auth(s.authAct(http.HandlerFunc(s.handleTowerCard)))) // one ask as one card (tower_card.go)
+	// answers from another device of the operator (device_answers.go)
+	mux.Handle("POST /api/rc/handin/state", s.authHandin(s.handleHandState))
+	mux.Handle("POST /api/rc/handin/answer", s.authHandin(s.handleHandAnswer))
+	mux.Handle("POST /api/rc/handin/back", s.authHandin(s.handleHandBack))
+	mux.Handle("POST /api/rc/handin/key", s.authHandin(s.handleHandKey))
+	mux.Handle("POST /api/rc/handin/lost", s.authHandin(s.handleHandLost))
+	mux.Handle("GET /api/rc/tower/handin", s.auth(s.authAct(http.HandlerFunc(s.handleHandList))))
+	mux.Handle("POST /api/rc/tower/handin/challenge", s.auth(s.authAct(http.HandlerFunc(s.handleHandChallenge))))
+	mux.Handle("POST /api/rc/tower/handin/confirm", s.auth(s.authAct(http.HandlerFunc(s.handleHandConfirm))))
 	mux.Handle("GET /api/rc/tower/model", s.auth(http.HandlerFunc(s.handleTowerModel)))
 	mux.Handle("POST /api/rc/tower/act", s.auth(s.authAct(http.HandlerFunc(s.handleTowerAct))))
 	mux.Handle("POST /api/rc/tower/reply", s.auth(s.authAct(http.HandlerFunc(s.handleTowerReply))))
@@ -507,7 +519,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if dt, ok := s.tokens.find(tok); ok && !dt.hasCap(capClaim) && s.serveDevice(dt.ID, next, w, r) {
+		if dt, ok := s.tokens.find(tok); ok && !dt.hasCap(capClaim) && !dt.hasCap(capHandin) && s.serveDevice(dt.ID, next, w, r) {
 			return
 		}
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)

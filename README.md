@@ -103,6 +103,14 @@ and compare `match`.
   marks the others `"heavy": false`; an answer without a mark is heavy. The server checks it, also
   for the typed form of such an answer. What it does not close: a phone with typing rights can still
   type into tower's own session, and other words than the answer go through as text.
+- **Answers from another device** — a small device without a browser (an e-ink tablet, say) can give answers
+  through a program on this machine: `POST /api/rc/handin/{state,answer,back,key,lost}`, from the machine
+  itself only, with a device token minted with `"caps":["handin"]`, a right that stands alone and opens
+  nothing else. Each answer is signed by the device, for one version of one question. The question's own
+  marks decide here what it needs: nothing, the device's passcode, or Face ID on the phone; HOLD, a changed
+  question and a used one are refused. What needs Face ID, and a new device key, waits in the Tower tab and
+  counts for a day. A refusal is a normal reply (`"state":"no"` with the reason); an error code always means
+  "nothing was looked at, try again". Off until such a token exists.
 
 ## Requirements
 - macOS or Linux with [`agent-deck`](https://github.com/asheshgoplani/agent-deck)
