@@ -52,14 +52,32 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
 - **Thread:** `/api/rc/history` splices the cards in by timestamp. This works for both
   transcript-parsed and recall-served history.
 - **Inbox:** the watcher baselines each Claude session's cards when it first sees the session.
-  After that, each new card pushes a `file` entry that carries the card.
+  After that, each new card pushes a `file` entry that carries the card and the id of the
+  transcript it was read from. Each time the inbox is read, `refreshSent` replaces the stored
+  card by what the open call would do now: a file that is gone or changed, or whose session or
+  transcript can no longer be found, says so and offers no button.
+
+### After a `/clear`
+
+A `/clear` starts a new transcript, so an older card is not in the session's current one.
+`sentHome` then looks for the card in an earlier transcript of the same session, under these rules:
+
+- This server's own inbox has a `file` entry for that session id and that `tool_use` id. Without
+  one nothing earlier is looked at.
+- The entry names its transcript. An entry from before that was recorded has no name; for it the
+  links that Claude Code writes near the top of a new transcript lead back:
+  `{"type":"derived-from","sessionId":…,"sessions":[{"type":"claude_code_session","id":…,"via":"clear"}]}`.
+  Only `via: "clear"` is followed. A fork, a resume or a subprocess can come from another session.
+- The card is read from that transcript again, with every check below. The inbox entry itself
+  never yields a path.
 
 ## Open
 
 1. The phone sends `{session, card, index}` to `POST /api/rc/sentfile/open`. It never sends a
    path. The route sits behind `authDoc`: a device token with `doc`/`act`, a header-only bearer,
    and the operator via serve.
-2. The server finds the session and its transcript, then the card by `tool_use` id. It takes the
+2. The server finds the session and its transcript (or an earlier one, see "After a `/clear`"),
+   then the card by `tool_use` id. It takes the
    path from that call's `input.files`, matched to the result attachment Claude Code validated
    (`pathValidated`). A relative input path is resolved against the `cwd` of the tool_use line;
    the card then carries the attachment's absolute path.

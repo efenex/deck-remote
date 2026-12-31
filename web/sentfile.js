@@ -77,6 +77,16 @@
     return box;
   }
 
+  // refused: the server will not open this file (gone, changed, no longer its session's). The card then
+  // says why in place of a button that cannot work. Not for 401/403: those are about this phone, not the file.
+  function refused(card, index, err) {
+    const f = card && card.files && card.files[index];
+    if (!f || !err || ![404, 409, 413, 415].includes(err.status)) return false;
+    f.openable = false;
+    f.why = err.message;
+    return true;
+  }
+
   // ---- viewer bridge (the parent side of the shim in sentfile.go) ----
 
   function storeKey(path) { return STORE_PREFIX + path; }
@@ -181,7 +191,7 @@
     return n.replace(/^\.+/, '') || 'download';
   }
 
-  const api = { humanSize, where, fileStatus, summary, cardEl, storeKey, loadStore, applyStore, saveStore, safeSet, seedName, checkMessage, safeName, FILE_MAX, TOTAL_MAX, DOWNLOAD_MAX };
+  const api = { humanSize, where, fileStatus, summary, cardEl, refused, storeKey, loadStore, applyStore, saveStore, safeSet, seedName, checkMessage, safeName, FILE_MAX, TOTAL_MAX, DOWNLOAD_MAX };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckSentFile = api;
 })(typeof window !== 'undefined' ? window : globalThis);

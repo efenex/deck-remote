@@ -456,6 +456,8 @@
     let r;
     try { r = await during(from, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }), { say: 'Opening…' }); } catch (e) {
       if (seq === sfv.seq) toast('Cannot open ' + (f.name || 'file'), (f.path ? DeckSentFile.where(card, f) + ' — ' : '') + (e.message || String(e)));
+      const box = from && from.closest('.sentfile');
+      if (box && DeckSentFile.refused(card, index, e)) box.replaceWith(DeckSentFile.cardEl(document, card, sessionId, $('.sf-time', box) ? fmtTime : null));
       return;
     }
     if (seq !== sfv.seq) return;

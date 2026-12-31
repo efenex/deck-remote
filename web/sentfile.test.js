@@ -176,3 +176,48 @@ test('a downloaded blob is re-typed as application/octet-stream', () => {
   assert.equal(m.blob.type, 'application/octet-stream');
   assert.equal(m.blob.size, blob.size);
 });
+
+test('a file the server will not open loses its button and says why; a phone without the right keeps it', () => {
+  const card = { ...JSON.parse(JSON.stringify(multi)), host: 'box' };
+  const err = (status, message) => Object.assign(new Error(message), { status });
+  for (const e of [err(403, 'device may not read documents'), err(401, 'Unauthorized'), new Error('offline'), err(502, 'proxy')]) assert.equal(S.refused(card, 0, e), false);
+  assert.equal(S.refused(card, 7, err(404, 'x')), false);
+  assert.equal(S.refused(null, 0, err(404, 'x')), false);
+  assert.equal(find(S.cardEl(fakeDoc(), card, 'sess-1', null), 'sf-open').length, 1);
+  assert.equal(S.refused(card, 0, err(404, 'the file is no longer there')), true);
+  const c = S.cardEl(fakeDoc(), card, 'sess-1', null);
+  assert.equal(find(c, 'sf-open').length, 0);
+  assert.ok(texts(c).includes('on box: /r/a.png — the file is no longer there'));
+});
+
+test('what a file opens as: no link and no tab in the home-screen app, no share button without a share sheet', () => {
+  const row = (kind, home, share) => { const p = S.plan(kind, home, share); return ['link', 'tab', 'get', 'save', 'share'].filter((k) => p[k]).join(' '); };
+  // the home-screen app: nothing may leave the window
+  for (const kind of ['download', 'video', 'audio', 'image', 'pdf', 'text']) assert.equal(row(kind, true, true), 'get share', kind);
+  assert.equal(row('download', true, false), 'get'); // no way to pass it on: the bar says so
+  // a browser without a share sheet: a download as it was, a film with Save beside it
+  assert.equal(row('download', false, false), 'link save');
+  assert.equal(row('video', false, false), 'get save');
+  assert.equal(row('pdf', false, false), 'tab save');
+  // a browser with one
+  assert.equal(row('download', false, true), 'get save share');
+  assert.equal(row('image', false, true), 'tab save share');
+  // a page is fetched for nothing: what the server sends has our shim in it
+  assert.equal(S.plan('html', true, true).get, false);
+  assert.equal(S.plan('html', false, true).tab, false);
+});
+
+test('canShare asks the browser about this very file', () => {
+  const asked = [];
+  const nav = { share() {}, canShare: (d) => { asked.push(d.files[0].name + ' ' + d.files[0].type); return !/zip/.test(d.files[0].name); } };
+  assert.equal(S.canShare(nav, 'film.mp4', 'video/mp4'), true);
+  assert.equal(S.canShare(nav, 'all.zip', 'application/octet-stream'), false);
+  assert.deepEqual(asked, ['film.mp4 video/mp4', 'all.zip application/octet-stream']);
+  assert.equal(S.canShare({}, 'film.mp4', 'video/mp4'), false);
+  assert.equal(S.canShare({ share() {}, canShare() { throw new Error('no'); } }, 'film.mp4', 'video/mp4'), false);
+});
+
+test('a film and a sound are played, an archive is downloaded', () => {
+  const label = (kind) => find(S.cardEl(fakeDoc(), { id: 'c', files: [{ name: 'x', openable: true, delivered: true, kind }] }, 's', null), 'sf-open')[0].textContent;
+  assert.deepEqual(['video', 'audio', 'download', 'image'].map(label), ['Play', 'Play', 'Download', 'Open']);
+});

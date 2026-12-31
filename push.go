@@ -327,6 +327,8 @@ type pushPayload struct {
 	URL string `json:"url,omitempty"`
 	// File is the SendUserFile card of a "file" push (inbox only, never on the wire).
 	File *sentCard `json:"-"`
+	// transcript is the id of the transcript that File was read from (inbox only).
+	transcript string
 }
 
 // sendResult is the per-subscription outcome of a delivery attempt, surfaced by

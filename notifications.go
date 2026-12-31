@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -111,7 +112,7 @@ func (pm *pushManager) record(p pushPayload) notification {
 	}
 	now := time.Now()
 	n := notification{
-		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored, Pane: p.prompt.pane, TranscriptID: p.prompt.transcriptID, Frame: p.prompt.frame,
+		PromptID: p.prompt.PromptID, AttentionID: p.prompt.ID, Obs: p.prompt.Obs, Unanchored: p.prompt.unanchored, Pane: p.prompt.pane, TranscriptID: cmp.Or(p.prompt.transcriptID, p.transcript), Frame: p.prompt.frame,
 		ID:        strconv.FormatInt(now.UnixNano(), 36),
 		At:        now.UnixMilli(),
 		Kind:      p.Kind,
@@ -180,6 +181,7 @@ func (s *server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		for _, n := range s.push.listNotifs(limit, r.URL.Query().Get("before")) {
 			list = append(list, s.cardWire(n))
 		}
+		list = s.refreshSentSoon(withProfile(r.Context(), reqProfile(r)), list)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
 }
