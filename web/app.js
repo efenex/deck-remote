@@ -441,7 +441,9 @@
   // ids. The returned URL carries a 2-minute ticket for that one file. HTML runs
   // in a sandboxed frame without allow-same-origin (the response CSP enforces the
   // same even top-level): it cannot reach this page, its storage or the API.
-  const sfv = { frame: null, path: '', seq: 0, dl: null };
+  const sfv = { frame: null, path: '', seq: 0, dl: null, abort: null, again: null };
+  const NO_WAY_ON = 'This iPhone cannot pass a file on from here. Open deck-remote in Safari for that.';
+  const homeApp = () => navigator.standalone === true; // the iPhone home-screen app: one window and no Back of its own
   function sfCard(sessionId, cardId) {
     const conv = state.convos && state.convos.get ? state.convos.get(sessionId) : null;
     const hit = conv && conv.find((t) => t.role === 'file' && t.file && t.file.id === cardId);
@@ -461,24 +463,29 @@
       return;
     }
     if (seq !== sfv.seq) return;
-    if (r.kind === 'download') {
+    const name = r.name || f.name || 'download';
+    const how = DeckSentFile.plan(r.kind, homeApp(), DeckSentFile.canShare(navigator, name, r.type || 'application/octet-stream'));
+    if (how.link) {
       const a = document.createElement('a');
-      a.href = r.url; a.download = r.name || f.name || 'download'; a.rel = 'noopener';
+      a.href = r.url; a.download = name; a.rel = 'noopener';
       document.body.appendChild(a); a.click(); a.remove();
       return;
     }
+    dropSentFile();
     const body = $('#sfBody');
-    body.innerHTML = '';
-    $('#sfBar').hidden = true;
     $('#sfTitle').textContent = r.name || f.name || 'File';
     $('#sfSub').textContent = DeckSentFile.where(card, f) + (r.size ? ' · ' + DeckSentFile.humanSize(r.size) : '');
     // "Open in tab" only for passive types: a top-level HTML page could navigate
     // anywhere carrying its own content (the frame keeps it inside the viewer).
     const tab = $('#sfTab');
     tab.href = r.url;
-    tab.hidden = r.kind === 'html';
-    sfv.frame = null; sfv.path = f.path || '';
-    if (r.kind === 'image') {
+    tab.hidden = !how.tab;
+    sfv.path = f.path || '';
+    if (r.kind === 'video' || r.kind === 'audio') {
+      body.appendChild(sentPlayer(r, seq, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index })));
+    } else if (r.kind === 'download') {
+      body.appendChild(el('div', 'sf-plain', name + (r.size ? '\n' + DeckSentFile.humanSize(r.size) : '')));
+    } else if (r.kind === 'image') {
       const img = el('img', 'sf-img');
       img.alt = r.name || '';
       img.src = r.url;
@@ -499,11 +506,73 @@
       sfv.frame = fr;
     }
     $('#sfView').hidden = false;
+    if (how.get) {
+      sfv.again = () => openSentFile(sessionId, cardId, index, $('#sfShare'));
+      fetchSentFile(r, name, how, seq);
+    }
+  }
+  // The server streams a video or a sound to the page's own player. The link lives 2 minutes, a pause can
+  // be longer: then a new one is asked for, and it goes on where it was.
+  function sentPlayer(r, seq, reopen) {
+    const p = document.createElement(r.kind);
+    p.className = 'sf-media';
+    p.controls = true; p.playsInline = true; p.preload = 'metadata';
+    p.src = r.url;
+    let at = Date.now();
+    p.addEventListener('error', async () => {
+      if (seq !== sfv.seq || !p.isConnected) return;
+      const cannot = (why) => { if (seq === sfv.seq && p.isConnected) p.replaceWith(el('div', 'sf-plain', why)); };
+      if (Date.now() - at < 100e3) { cannot('This browser cannot play it.'); return; }
+      const time = p.currentTime, paused = p.paused;
+      at = Date.now();
+      try {
+        const next = await reopen();
+        if (seq !== sfv.seq) return;
+        p.src = next.url;
+        p.addEventListener('loadedmetadata', () => { p.currentTime = time; if (!paused) p.play().catch(() => {}); }, { once: true });
+      } catch (e) { cannot(e.message || String(e)); }
+    });
+    return p;
+  }
+  // iOS opens its share sheet only on a tap that did not have to wait. So the file comes first, into
+  // memory, and then the button.
+  async function fetchSentFile(r, name, how, seq) {
+    const share = $('#sfShare'), save = $('#sfSave');
+    const bar = (text, face) => {
+      $('#sfDlName').textContent = text;
+      save.hidden = !(sfv.dl && how.save);
+      share.hidden = !face; share.disabled = face === 'Fetching…'; share.textContent = face || 'Share';
+      $('#sfBar').hidden = false;
+    };
+    const label = name + (r.size ? ' (' + DeckSentFile.humanSize(r.size) + ')' : '');
+    if (!how.save && !how.share) { bar(NO_WAY_ON, ''); return; }
+    if (r.size > DeckSentFile.FETCH_MAX) { bar(label + ' is too large to pass on from here', ''); return; }
+    bar(label, 'Fetching…');
+    const ctl = sfv.abort = new AbortController();
+    try {
+      const res = await fetch(r.url, { signal: ctl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      if (seq !== sfv.seq) return;
+      sfv.dl = { name, blob };
+      bar(label, how.share ? 'Share' : '');
+    } catch (_) {
+      if (seq === sfv.seq) bar(label + ': not fetched', 'Try again');
+    }
+  }
+  // Nothing of the file stays: not the fetch, not the player's stream, not the copy in memory.
+  function dropSentFile() {
+    if (sfv.abort) sfv.abort.abort();
+    const p = $('#sfBody .sf-media');
+    if (p) { p.pause(); p.removeAttribute('src'); p.load(); }
+    $('#sfBody').innerHTML = '';
+    $('#sfBar').hidden = true;
+    sfv.frame = sfv.dl = sfv.abort = sfv.again = null;
   }
   function closeSentFile() {
     $('#sfView').hidden = true;
-    $('#sfBody').innerHTML = '';
-    sfv.frame = null; sfv.seq++; sfv.dl = null;
+    sfv.seq++;
+    dropSentFile();
   }
   $('#sfBack').addEventListener('click', closeSentFile);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sfView').hidden) closeSentFile(); });
@@ -525,8 +594,11 @@
     // A download from inside the file (e.g. its Export JSON): offer it here,
     // on a tap of our own, where Save and the share sheet work.
     sfv.dl = m;
-    $('#sfDlName').textContent = m.name + ' (' + DeckSentFile.humanSize(m.blob.size) + ')';
-    $('#sfShare').hidden = !(navigator.canShare && navigator.canShare({ files: [new File([m.blob], m.name, { type: m.blob.type || 'application/octet-stream' })] }));
+    const share = $('#sfShare');
+    share.hidden = !DeckSentFile.canShare(navigator, m.name, m.blob.type || 'application/octet-stream');
+    share.disabled = false; share.textContent = 'Share';
+    $('#sfSave').hidden = homeApp(); // there it opens a page without a way back
+    $('#sfDlName').textContent = homeApp() && share.hidden ? NO_WAY_ON : m.name + ' (' + DeckSentFile.humanSize(m.blob.size) + ')';
     $('#sfBar').hidden = false;
   });
   $('#sfSave').addEventListener('click', () => {
@@ -538,7 +610,7 @@
     setTimeout(() => URL.revokeObjectURL(u), 60000);
   });
   $('#sfShare').addEventListener('click', async () => {
-    if (!sfv.dl) return;
+    if (!sfv.dl) { if (sfv.again) sfv.again(); return; }
     const file = new File([sfv.dl.blob], sfv.dl.name, { type: sfv.dl.blob.type || 'application/octet-stream' });
     try { await navigator.share({ files: [file] }); } catch (e) { if (e && e.name !== 'AbortError') toast('Share failed', e.message || String(e)); }
   });

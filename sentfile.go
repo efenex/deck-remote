@@ -60,7 +60,7 @@ const (
 // content type and how the phone shows it. The transcript's media_type is
 // never trusted.
 type sentFileType struct {
-	kind  string // html | image | pdf | text | download
+	kind  string // html | image | pdf | text | video | audio | download
 	ctype string
 }
 
@@ -87,11 +87,11 @@ var sentFileTypes = map[string]sentFileType{
 	".xlsx": {"download", "application/octet-stream"},
 	".docx": {"download", "application/octet-stream"},
 	".pptx": {"download", "application/octet-stream"},
-	".mp4":  {"download", "application/octet-stream"},
-	".mov":  {"download", "application/octet-stream"},
-	".mp3":  {"download", "application/octet-stream"},
-	".m4a":  {"download", "application/octet-stream"},
-	".wav":  {"download", "application/octet-stream"},
+	".mp4":  {"video", "video/mp4"},
+	".mov":  {"video", "video/quicktime"},
+	".mp3":  {"audio", "audio/mpeg"},
+	".m4a":  {"audio", "audio/mp4"},
+	".wav":  {"audio", "audio/wav"},
 }
 
 func sentTypeOf(name string) (sentFileType, bool) {
@@ -1352,7 +1352,7 @@ func findSentFile(transcript, card string, index int) (sentFile, *docError) {
 
 var sentCardRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// POST /api/rc/sentfile/open {session, card, index} → {url, kind, name, size}.
+// POST /api/rc/sentfile/open {session, card, index} → {url, kind, type, name, size}.
 // Behind authDoc (device token with doc/act, header-only bearer, operator via
 // serve). The response URL carries a 2-minute ticket for that one file.
 func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
@@ -1420,7 +1420,7 @@ func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"url":  "/api/rc/sentfile/raw/" + raw + "/" + urlPathEscape(f.Name),
-		"kind": t.kind, "name": f.Name, "size": fi.Size(),
+		"kind": t.kind, "type": t.ctype, "name": f.Name, "size": fi.Size(),
 	})
 }
 
@@ -1507,7 +1507,7 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	case "download":
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", `attachment; filename="`+asciiName(f.Name)+`"`)
-	default:
+	default: // image, text, video, audio: ServeContent answers a player's range requests
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", "inline")
 	}

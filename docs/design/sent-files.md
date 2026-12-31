@@ -112,10 +112,30 @@ A `/clear` starts a new transcript, so an older card is not in the session's cur
 | image | .png .jpg .jpeg .gif .webp | `sandbox; default-src 'none'; …` | `<img>` |
 | pdf | .pdf | `default-src 'none'; frame-ancestors 'self'` (browser PDF viewers refuse a sandbox) | iframe, no sandbox |
 | text | .md .txt .json .csv .tsv .yaml .yml | `sandbox; default-src 'none'; …`, served as text/plain | iframe `sandbox=""` |
-| download | .svg .zip .gz .tgz .xlsx .docx .pptx .mp4 .mov .mp3 .m4a .wav | `sandbox; …`, `Content-Disposition: attachment` | download |
+| video | .mp4 .mov | `sandbox; default-src 'none'; …`, inline, `video/mp4` or `video/quicktime` | `<video>` |
+| audio | .mp3 .m4a .wav | `sandbox; default-src 'none'; …`, inline, `audio/mpeg`, `audio/mp4` or `audio/wav` | `<audio>` |
+| download | .svg .zip .gz .tgz .xlsx .docx .pptx | `sandbox; …`, `Content-Disposition: attachment` | name, size and buttons; never shown |
 
 Every response also sets `nosniff`, `no-store`, `Referrer-Policy: no-referrer` and
 `Cross-Origin-Resource-Policy: same-origin`. SVG is download-only because it can carry script.
+
+The extension alone picks the row, and `nosniff` holds the browser to it: HTML that is named
+`x.mp4` is a video that does not play, never a page.
+
+### Passing a file on
+
+In the iPhone home-screen app a link to a file replaces the whole app by the file page of iOS,
+which has no way back. So there no link to a file is followed, and "Open in tab" and Save are hidden.
+The viewer shows the file, or its name and size, and fetches it into memory. When it is there, a
+Share button appears for the share sheet (Save to Files, Save Video): iOS opens that sheet only on a
+tap that did not have to wait. At most 30 MiB, the server's own limit; a larger file has no button
+on its card. Back and Escape stop the fetch and drop the copy.
+
+A browser with a share sheet that is not the home-screen app gets Save beside Share. One without
+(most desktops) downloads a `download` type at once, as before; for video and audio it gets Save.
+
+A player asks for more of the file as it goes, also after the ticket's 2 minutes. The viewer then
+opens the file again, with every check, and continues at the same place.
 
 ### Why scripts are allowed in HTML
 
