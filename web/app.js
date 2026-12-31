@@ -2993,6 +2993,8 @@
         DeckViewport.visibleTop(vv, document.documentElement.getBoundingClientRect().top));
       if (want !== (parseFloat(sheet.style.top) || 0)) sheet.style.top = want + 'px';
     }
+    const composer = $('.composer', sheet);
+    if (composer && composer.refit && !(vv && vv.scale > 1.01)) composer.refit(); // a pinch is no keyboard
     // Snap to the tail only when the keyboard appears (the thread shrinks); on
     // dismiss the thread just grows, and snapping would throw away the scroll
     // position that dragging the thread (which blurs the composer) was after.
@@ -3373,10 +3375,27 @@
     // standalone PWA.
     const composerCap = () =>
       Math.max(110, Math.round((window.visualViewport ? window.visualViewport.height : window.innerHeight) * 0.4));
+    let cap = 0, atEnd = false;
+    const noteEnd = () => { atEnd = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 2; };
+    const toEnd = () => { ta.scrollTop = ta.scrollHeight; };
     const autosize = () => {
+      cap = composerCap();
       ta.style.height = 'auto';
-      ta.style.height = Math.min(ta.scrollHeight, composerCap()) + 'px';
+      ta.style.height = Math.min(ta.scrollHeight, cap) + 'px';
+      noteEnd();
     };
+    // The box opens on focus, BEFORE the keyboard is there, so its height was 40% of the whole
+    // screen. Nothing measured again when the keyboard came: the box ran on below the sheet, and
+    // the end of a long text and the send button were out of reach (phone 2026-12-30). applyViewport
+    // calls this after every change of the visible area.
+    composer.refit = () => {
+      if (!ta.style.height || composerCap() === cap) return; // '' = one line, not in use
+      autosize();
+      if (document.activeElement === ta && ta.selectionStart === ta.value.length) toEnd();
+    };
+    // Who was at the end stays there when the box gets smaller, for whatever reason.
+    ta.addEventListener('scroll', noteEnd, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (atEnd) toEnd(); }).observe(ta);
     ta.addEventListener('input', () => {
       autosize();
       updateComposer();
