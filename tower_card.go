@@ -33,23 +33,25 @@ type cardPage struct {
 	SHA256 string `json:"sha256,omitempty"`
 	Size   int64  `json:"size,omitempty"`
 	Lines  int    `json:"lines,omitempty"`
-	Why    string `json:"why,omitempty"` // why it cannot be opened here
+	Why    string `json:"why,omitempty"`   // why it cannot be opened here
+	Share  int    `json:"share,omitempty"` // it opens as this entry (from 1) of the card's own list (tower_share.go)
 }
 
 type towerCard struct {
-	Ask         string     `json:"ask"`
-	Title       string     `json:"title"`
-	Text        string     `json:"text"`
-	Detail      string     `json:"detail"`
-	Items       []any      `json:"items"`
-	Choices     []any      `json:"choices"`
-	ChoicesRev  string     `json:"choices_rev"`
-	Hold        string     `json:"hold"`
-	HoldLabel   string     `json:"hold_label"`
-	Pages       []cardPage `json:"pages"`
-	Rev         string     `json:"card_rev"`
-	Host        string     `json:"host"` // this machine, for "laptop" on lines written for another; not in card_rev
-	GeneratedAt string     `json:"generated_at"`
+	Ask         string      `json:"ask"`
+	Title       string      `json:"title"`
+	Text        string      `json:"text"`
+	Detail      string      `json:"detail"`
+	Items       []any       `json:"items"`
+	Choices     []any       `json:"choices"`
+	ChoicesRev  string      `json:"choices_rev"`
+	Hold        string      `json:"hold"`
+	HoldLabel   string      `json:"hold_label"`
+	Pages       []cardPage  `json:"pages"`
+	Share       []shareView `json:"share,omitempty"`
+	Rev         string      `json:"card_rev"`
+	Host        string      `json:"host"` // this machine, for "laptop" on lines written for another; not in card_rev
+	GeneratedAt string      `json:"generated_at"`
 }
 
 // The page's DOC_PATH (web/markdown.js); what follows the match is checked in docPaths, because
@@ -141,7 +143,13 @@ func (s *server) buildCard(ask map[string]any) (*towerCard, error) {
 	for _, p := range paths {
 		c.Pages = append(c.Pages, s.readCardPage(p))
 	}
-	b, err := json.Marshal([]any{cardFormat, c.Ask, c.Title, c.Text, c.Detail, c.Items, c.Choices, c.ChoicesRev, c.Hold, c.HoldLabel, c.Pages})
+	c.Share = s.cardShares(ask)
+	s.sharePages(c.Pages, c.Share)
+	shown := []any{cardFormat, c.Ask, c.Title, c.Text, c.Detail, c.Items, c.Choices, c.ChoicesRev, c.Hold, c.HoldLabel, c.Pages}
+	if len(c.Share) > 0 { // a card without a list keeps the fingerprint it had
+		shown = append(shown, c.Share)
+	}
+	b, err := json.Marshal(shown)
 	if err != nil {
 		return nil, err
 	}

@@ -188,3 +188,15 @@ take the browser's native path.
 - Files over 30 MiB, unknown extensions and denylisted names show the reason and are never
   served.
 - Subagent (sidechain) transcripts are not scanned.
+
+## Files and texts of an ask (`tower_share.go`, `web/askshare.js`)
+
+An ask in tower's overview can carry `share`: up to eight files (full path, sha256, size) or texts that the
+operator passes on. The card shows Open, Copy and Share. The phone sends the ask, the place in the list and the
+checksum it was shown, never a path. `readShare` reads the whole file (at most 30 MiB), compares the checksum and
+sends what it read, both for `share/open` and for the link it gives (2 minutes, one file, this phone).
+
+The list lifts the document viewer's roots and its words in file names, not `shareDenied`: only the home folder and
+`/tmp`; no links, hidden folders, keys or databases. Who can write tower's overview can list a file, so the list
+proves "unchanged since it was listed" and nothing else. Looking for passwords in the content is tower's job, when it
+writes the ask.
