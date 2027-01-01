@@ -252,6 +252,10 @@
   .notif-body pre{white-space:pre-wrap;background:rgba(0,0,0,.25);padding:8px;border-radius:calc(6px*var(--round));font-size:12px}
   .notif-body code{font-family:var(--mono);font-size:12px}
   .notif-actions{margin-top:10px;display:flex;gap:8px}
+  .notif-detail>summary{min-height:var(--tap);display:flex;align-items:center;cursor:pointer;color:var(--accent);font-size:14px;list-style:none}
+  .notif-detail>summary::-webkit-details-marker{display:none}
+  .notif-detail>summary::before{content:'\25B8';margin-right:8px}.notif-detail[open]>summary::before{content:'\25BE'}
+  .notif-detail-text{font-size:14px;line-height:1.45;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere}
   .notif-open{background:none;border:1px solid var(--border);color:var(--accent);border-radius:calc(10px*var(--round));padding:0 14px;min-height:var(--tap);font-size:14px;font-weight:600}
   .notif-open:disabled{color:var(--muted)}
 

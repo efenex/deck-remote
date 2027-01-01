@@ -2294,7 +2294,7 @@
     file: ['File', 'k-reply'], tower: ['Tower', 'k-err'], handin: ['Your face', 'k-needs'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
-  const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
+  const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), openDetails: new Set(), filter: 'all' };
 
   function inboxSeenAt() { return Number(localStorage.getItem(INBOX_SEEN_KEY) || 0); }
   function inboxUnread(n, seen) { return n.at > seen && !cardResolved(n); }
@@ -2490,7 +2490,7 @@
   function inboxChoiceKey() {
     return JSON.stringify(inbox.items.filter((n) => n.kind === 'ask').map((n) => {
       const ask = inboxAsk(n);
-      return [n.id, (ask && ask.choices_rev) || '', !!(choiceStore && choiceStore.supported), tower.act];
+      return [n.id, (ask && ask.choices_rev) || '', (ask && ask.detail) || '', !!(choiceStore && choiceStore.supported), tower.act];
     }));
   }
   function inboxChoices(n) {
@@ -2498,6 +2498,17 @@
     const box = ask && towerChoiceBox(ask.id, ask);
     // the question as it stands, when the notification's text is not it
     if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
+    return box;
+  }
+  // All of the question, folded: an answer needs more than its first line, and the card is not the Tower tab.
+  function inboxDetail(n) {
+    const ask = inboxAsk(n);
+    if (!ask || !String(ask.detail || '').trim()) return null;
+    const box = el('details', 'notif-detail');
+    box.open = inbox.openDetails.has(ask.id);
+    const head = el('summary', '', 'The whole question');
+    box.append(head, towerDetail(el('div', 'notif-detail-text'), ask.detail.trim()));
+    box.addEventListener('toggle', () => { if (box.open) inbox.openDetails.add(ask.id); else inbox.openDetails.delete(ask.id); });
     return box;
   }
   async function refreshTowerData(changed = false) {
@@ -2551,13 +2562,15 @@
             (known ? 'Open session ›' : 'Session no longer listed') + '</button></div>'
           : '');
       if (n.file) $('.notif-file', card).appendChild(DeckSentFile.cardEl(document, n.file, n.sessionId || '', null));
-      const choices = inboxChoices(n);
+      const detail = inboxDetail(n), choices = inboxChoices(n);
+      if (detail) card.append(detail);
       if (choices) card.append(choices);
       card.addEventListener('click', (e) => {
         if (e.target.closest('[data-sf-card]')) return; // the file's own Open (delegated)
         const btn = e.target.closest('[data-open]');
         if (btn) { e.stopPropagation(); during(btn, () => openSession(btn.dataset.open), { say: 'Opening…' }); return; }
         if (e.target.closest('[data-act]')) return; // code-block toolbar
+        if (e.target.closest('.notif-detail')) return; // a fold and links of its own
         if (inbox.openIds.has(n.id)) inbox.openIds.delete(n.id); else inbox.openIds.add(n.id);
         card.classList.toggle('open');
       });
