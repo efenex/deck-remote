@@ -1,0 +1,10 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Extras ✔   Size ✔   Submit
+
+  Extras:  One, Three, extra words
+  Size:    Large
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

@@ -13,8 +13,9 @@ import (
 // a session parked on one read as plainly idle (2026-10-21, ga-rdb).
 
 var (
-	claudeMenuFooter   = regexp.MustCompile(`(?i)enter to select.*esc to cancel`)
+	claudeMenuFooter   = regexp.MustCompile(`(?i)(?:enter to select|enter to submit|enter to confirm|space to toggle).*esc to cancel`)
 	claudeMenuHeader   = regexp.MustCompile(`^[\s│]*[☐☒✔]\s+(\S.*?)\s*$`)
+	askHeadGap         = regexp.MustCompile(` {2,}`)
 	claudeMenuOption   = regexp.MustCompile(`^[\s│]*(?:❯\s*)?(\d+)\.\s+(\S.*?)\s*$`)
 	claudeMenuRule     = regexp.MustCompile(`^[\s─━-]{6,}$`)
 	claudeMenuSelected = regexp.MustCompile(`(?m)^[\s│]*❯\s*\d+\.`)
@@ -27,6 +28,47 @@ const claudeMenuTail = 10
 
 // claudeMenuMax bounds the walk up from the footer to the ☐ header.
 const claudeMenuMax = 60
+
+// parseAskHead reads the head line of the menu of Claude Code 2.1.353 and later: "  Ask · Colour"
+// for one question, "  Ask  Colour ✔   Size   Submit" for tabs (2+ spaces between names, " ✔" =
+// answered, Submit last and not a tab). tabs holds the lone question's header too, with single set.
+func parseAskHead(line string) (tabs []askTab, single bool, ok bool) {
+	t := strings.TrimSpace(line)
+	if rest, found := strings.CutPrefix(t, "Ask · "); found {
+		if name := strings.TrimSpace(rest); name != "" {
+			return []askTab{{Header: name}}, true, true
+		}
+	}
+	rest, found := strings.CutPrefix(t, "Ask")
+	if !found {
+		return nil, false, false
+	}
+	parts := askHeadGap.Split(rest, -1)
+	if len(parts) < 3 || parts[0] != "" || parts[len(parts)-1] != "Submit" {
+		return nil, false, false
+	}
+	for _, part := range parts[1 : len(parts)-1] {
+		answered := strings.HasSuffix(part, " ✔")
+		name := strings.TrimSpace(strings.TrimSuffix(part, " ✔"))
+		if name == "" || strings.Contains(name, "✔") {
+			return nil, false, false
+		}
+		tabs = append(tabs, askTab{Header: name, Answered: answered})
+	}
+	return tabs, false, true
+}
+
+// askPlainRow is a menu row without its cursor.
+func askPlainRow(l string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "❯"))
+}
+
+// endsAskReview: the last two rows of the review of the 2.1.353 menu. A question always has the row for
+// his own words after its options, so one that offers "Cancel" itself does not end like this.
+func endsAskReview(rows []string) bool {
+	n := len(rows)
+	return n >= 2 && askPlainRow(rows[n-2]) == "1. Submit answers" && askPlainRow(rows[n-1]) == "2. Cancel"
+}
 
 // parseClaudeQuestion returns the live AskUserQuestion menu at the bottom of the
 // pane, if any. Permission dialogs are not menus (checked first by the caller).
@@ -47,8 +89,12 @@ func parseClaudeQuestion(pane string) (attentionQuestion, string, bool) {
 	if foot < 0 || menuExitVisible(strings.Join(lines[foot+1:], "\n")) {
 		return attentionQuestion{}, "", false
 	}
-	head := -1
+	head, headV2 := -1, false
 	for i := foot; i >= 0 && i > foot-claudeMenuMax; i-- {
+		if _, _, ok := parseAskHead(lines[i]); ok {
+			head, headV2 = i, true
+			break
+		}
 		if claudeMenuHeader.MatchString(lines[i]) || askTabRow.MatchString(lines[i]) {
 			head = i
 			break
@@ -58,13 +104,18 @@ func parseClaudeQuestion(pane string) (attentionQuestion, string, bool) {
 		return attentionQuestion{}, "", false
 	}
 	block := lines[head:foot]
+	if headV2 && endsAskReview(block) { // not a question with two options
+		return attentionQuestion{}, "", false
+	}
 	if !claudeMenuSelected.MatchString(strings.Join(block, "\n")) {
 		return attentionQuestion{}, "", false
 	}
 	// A tabbed multi-question menu starts with the "← ☐ A ☐ B ✔ Submit →" row instead of a
 	// "☐ header" line; the pane shows one page of it, so the header is only "Question".
 	q := attentionQuestion{Header: "Question", ID: "claude-menu"}
-	if m := claudeMenuHeader.FindStringSubmatch(lines[head]); m != nil {
+	if tabs, single, ok := parseAskHead(lines[head]); ok && single {
+		q.Header = tabs[0].Header
+	} else if m := claudeMenuHeader.FindStringSubmatch(lines[head]); m != nil {
 		q.Header = m[1]
 	}
 	var text []string
@@ -120,9 +171,15 @@ func claudeQuestionInfo(pane string) (attentionInfo, bool) {
 		return info, true
 	}
 	info.Actions, info.MenuState = []string{"dismiss"}, ap.state()
-	n := len(ap.Options) - 2
-	if !ap.Single || ap.MultiSelect || ap.Editing || n < 1 || n+1 > 9 || len(q.Options) != n+2 ||
-		ap.Options[n] != "Type something." || ap.Options[n+1] != "Chat about this" || q.Question == "" || !distinctOptionLabels(q.Options[:n]) {
+	// The TUI's own rows after the options: "Type something." and "Chat about this"; the 2.1.353 menu
+	// has only the text row.
+	extra := 2
+	if ap.V2 {
+		extra = 1
+	}
+	n := len(ap.Options) - extra
+	if !ap.Single || ap.MultiSelect || ap.Editing || n < 1 || n+1 > 9 || len(q.Options) != n+extra ||
+		ap.Options[n] != ap.placeholder() || (extra == 2 && ap.Options[n+1] != "Chat about this") || q.Question == "" || !distinctOptionLabels(q.Options[:n]) {
 		return info, true
 	}
 	q.ID, q.Options = "q0", q.Options[:n]

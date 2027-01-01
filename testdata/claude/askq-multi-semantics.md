@@ -80,3 +80,22 @@ and a simulator grounded in these transitions.
 Empty selection is rejected before any key is sent because Claude treats it as
 unanswered. More than eight supplied options (plus Other) retain the existing
 read-only fallback: multi-digit shortcuts were not verified by this fixture.
+
+# The menu of 2.1.353 and later (`askm-*.txt`)
+
+Verified 2027-01-01 in **Claude Code 2.1.358** on throwaway sessions with their own tmux server. 2.1.353 is
+the oldest version checked that has it; it no longer has the menu above. The captures are raw, without the
+screen above the menu and without trailing blank rows.
+
+- Head: `  Ask · Colour` for one question; `  Ask  Colour ✔   Size   Submit` for more, where ✔ means answered.
+  Which tab shows is colour only: the question text says it.
+- Foot, always with `esc to cancel` at its end: `enter to select`, `space to toggle` (several choices),
+  `enter to confirm` (on Next/Submit, or in the text row of several choices), `enter to submit` (in the text
+  row of one choice). `ctrl+g to edit in <editor>` only while the text row has the cursor.
+- The text row is `Type something else`; there is no "Chat about this".
+- A digit selects and goes on; for a lone question it sends at once. The digit of the text row opens it; then
+  text, Enter. With several choices a digit toggles and stays; on the text row one types after Down.
+- Review: `Colour:  Blue` per question, `Not answered` for none, long answers wrap under themselves. Then
+  `1. Submit answers` and `2. Cancel`; `1` sends.
+- A lone question with several choices has no review: Right goes to its `Submit` row, Enter there sends.
+- Esc while the text row has the cursor closes the menu and leaves the text in Claude's input line.
