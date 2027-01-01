@@ -45,6 +45,7 @@
     const sends = new Map();
     const reopened = new Map(); // ask id -> the record after which the operator wants to answer again
     let armed = null;        // {id, rev, reply, at}: a confirm choice after its first tap
+    let slip = null;         // {id, rev, at}: a tap too soon after the first one, which sent nothing
     const same = (a, b) => !!a && !!b && a.rev === b.rev && a.n === b.n;
     const isOpen = (id, r) => !!r && (r.phase === 'sent' || r.phase === 'unknown') && same(reopened.get(id), r);
     const fromServer = (c) => c && typeof c.rev === 'string' && typeof c.reply === 'string' && {
@@ -65,19 +66,24 @@
     const canSwap = (r, reply) => r.phase === 'waiting' && r.swap && r.reply !== reply;
     const store = {
       supported: false, // true once the server has shown it checks taps
-      armed: (id, rev, reply, now) => !!armed && armed.id === id && armed.rev === rev && armed.reply === reply && now - armed.at <= ARM_MAX_MS,
+      armed: (id, rev, reply, now) => !!armed && armed.at <= now && armed.id === id && armed.rev === rev && armed.reply === reply && now - armed.at <= ARM_MAX_MS,
+      // a tap too soon after a first one sent nothing: say so for a while, unless a good tap follows
+      slipped(id, rev, now) { return !!slip && slip.id === id && slip.rev === rev && now - slip.at <= ARM_MAX_MS; },
       // -> 'send' (and the ask is locked from this moment), 'arm' or 'ignore'
       tap(id, rev, choice, now) {
         const r = sends.get(id);
         if (r && (r.phase === 'sending' || (r.rev === rev && r.phase !== 'failed' && !canSwap(r, choice.reply) && !(choice.heavy && isOpen(id, r))))) return 'ignore';
+        const first = armed && armed.at <= now ? armed : null; // the clock was set back: a first tap from the future is none
         // the confirm step makes a button grow: a tap right after it may land where it did not aim
-        if (armed && armed.id === id && armed.reply !== choice.reply && now - armed.at < ARM_MIN_MS) return 'ignore';
+        const tooSoon = () => { slip = { id, rev, at: now }; return 'ignore'; };
+        if (first && first.id === id && first.reply !== choice.reply && now - first.at < ARM_MIN_MS) return tooSoon();
         if (choice.confirm) {
-          const same = armed && armed.id === id && armed.rev === rev && armed.reply === choice.reply;
-          if (same && now - armed.at < ARM_MIN_MS) { armed.at = now; return 'ignore'; } // a triple tap neither
-          if (!same || now - armed.at > ARM_MAX_MS) { armed = { id, rev, reply: choice.reply, at: now }; return 'arm'; }
+          const same = first && first.id === id && first.rev === rev && first.reply === choice.reply;
+          if (same && now - first.at < ARM_MIN_MS) { first.at = now; return tooSoon(); } // a triple tap neither
+          if (!same || now - first.at > ARM_MAX_MS) { armed = { id, rev, reply: choice.reply, at: now }; slip = null; return 'arm'; }
         }
         armed = null;
+        slip = null;
         const after = !r || r.rev !== rev ? undefined : r.phase === 'failed' ? r.after : r.n;
         sends.set(id, { rev, reply: choice.reply, phase: 'sending', error: '', at: now, mine: true, maybe: !!r && r.phase === 'failed' && r.rev === rev && r.reply === choice.reply && !!r.maybe, n: after === undefined ? 0 : after + 1, after, prior: after === undefined ? null : r.phase === 'failed' ? r.prior : r });
         return 'send';
@@ -211,8 +217,11 @@
       b.addEventListener('mousedown', (e) => e.preventDefault());
       b.addEventListener('click', (e) => {
         e.stopPropagation(); // an Inbox card opens and closes on click
-        const act = store.tap(id, data.rev, c, Date.now());
-        if (act === 'ignore') return;
+        const now = Date.now(), act = store.tap(id, data.rev, c, now);
+        if (act === 'ignore') {
+          if (store.slipped(id, data.rev, now)) { changed(); setTimeout(changed, ARM_MAX_MS + 100); }
+          return;
+        }
         changed();
         if (act === 'arm') setTimeout(changed, ARM_MAX_MS + 100);
         else send(id, data.rev, c);
@@ -237,6 +246,7 @@
     const reopen = extra('Answer again', () => { store.reopen(id); changed(); });
     wrap.paint = () => {
       const v = store.view(id, data.rev), now = Date.now(), open = store.isOpen(id, data.rev), lost = store.resend(id, data.rev);
+      const slipped = store.slipped(id, data.rev, now);
       resend.hidden = !lost;
       resend.textContent = 'Send again' + (lost ? ': ' + (data.choices.find((c) => c.reply === lost) || { label: lost }).label : '');
       reopen.hidden = !(store.mayReopen(id, data.rev) && data.choices.some((c) => c.heavy));
@@ -251,9 +261,9 @@
         if (c.advice) tag('tower\u2019s advice');
         if (c.heavy) tag(confirming ? 'then Face ID' : 'Face ID');
       });
-      status.textContent = v.text + (word && store.slow(id, now) ? ' · ' + word() : '');
-      status.className = 'tchoice-status' + (v.kind ? ' ' + v.kind : '');
-      status.hidden = !v.text;
+      status.textContent = (slipped ? 'Not sent, tap again.' + (v.text ? ' ' + v.text : '') : v.text) + (word && store.slow(id, now) ? ' · ' + word() : '');
+      status.className = 'tchoice-status' + (slipped ? ' warn' : v.kind ? ' ' + v.kind : '');
+      status.hidden = !slipped && !v.text;
     };
     wrap.append(...buttons, status, resend, reopen);
     wrap.paint();
