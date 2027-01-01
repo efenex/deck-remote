@@ -244,11 +244,14 @@ func (a *attentionSession) identify(s *server, id string, info *attentionInfo) *
 // An unseen frame under an open card might be a rewrap or amendment.
 // Let it settle over two consecutive sweeps (never probes), then give it
 // its own card once. Do not lose a different command by folding whitespace.
-func (a *attentionSession) shouldRecord(current *occurrence, tick uint64) bool {
+func (a *attentionSession) shouldRecord(current *occurrence, tick uint64, unread bool) bool {
 	settled := current.lastSweep != 0 && current.lastSweep+1 == tick
 	current.lastSweep = tick
 	if current.carded {
 		return false
+	}
+	if unread { // a menu on its way to the screen is not a new form of it
+		return settled
 	}
 	if current.transcriptID != "" {
 		return true
@@ -385,6 +388,12 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 	if info.Pending && info.ID == "" {
 		info = attentionInfo{Unavailable: true}
 	}
+	// Half a redraw of a menu that has a card reads as an unknown one: then nothing is known.
+	if info.unread && slices.ContainsFunc(a.open, func(o *occurrence) bool {
+		return o.carded && o.pane == info.pane && !slices.Contains(o.frames, info.frame)
+	}) {
+		info = attentionInfo{Unavailable: true, pane: info.pane, answered: info.answered, listed: info.listed, gone: info.gone}
+	}
 	proven := a.proofs(info, read)
 	if !info.Unavailable || len(proven) > 0 {
 		obs, err := c.nextObservation()
@@ -402,7 +411,7 @@ func (s *server) applyAttention(se sessionInfo, a *attentionSession, info attent
 	if info.Pending && !info.Unavailable {
 		current = a.identify(s, se.ID, &info)
 		info.seenAt = time.Now()
-		if read.tick != 0 && a.shouldRecord(current, read.tick) && read.notify && s.push != nil {
+		if read.tick != 0 && a.shouldRecord(current, read.tick, info.unread) && read.notify && s.push != nil {
 			carding := info
 			carding.firstSeen = current.first
 			if read.silent {

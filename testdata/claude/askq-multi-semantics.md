@@ -99,3 +99,5 @@ screen above the menu and without trailing blank rows.
   `1. Submit answers` and `2. Cancel`; `1` sends.
 - A lone question with several choices has no review: Right goes to its `Submit` row, Enter there sends.
 - Esc while the text row has the cursor closes the menu and leaves the text in Claude's input line.
+- **The transcript has the question only after it was answered** (watched for 30 s on 2.1.358: the record came
+  with the answer). So the card has to come from the screen alone: one page at a time (`askpage.go`).

@@ -627,6 +627,7 @@ func askPicks(ask pendingAsk, answers []attentionAnswer) ([]askPick, error) {
 type askIO struct {
 	initialState    string      // the phone's parsed menu snapshot, checked again before any keys
 	answersRecorded func() bool // positive transcript evidence for this submission
+	page            bool        // only the page on the screen is known and answered (askpage.go)
 	pane            func(ctx context.Context) (string, error)
 	text            func(ctx context.Context, s string) error
 	named           func(ctx context.Context, key string) error
@@ -670,6 +671,9 @@ func (io askIO) read(ctx context.Context, ask pendingAsk) (askPane, error) {
 	if !ok {
 		return askPane{}, askChanged("no live menu on screen")
 	}
+	if io.page {
+		ap = ap.alone()
+	}
 	if !ap.headersMatch(ask) {
 		return askPane{}, askChanged("tabs differ from the pending question")
 	}
@@ -706,6 +710,9 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 				return true, nil
 			}
 			continue
+		}
+		if io.page {
+			ap = ap.alone()
 		}
 		if !ap.headersMatch(ask) {
 			lastErr = askChanged("tabs changed while waiting for a key")
@@ -877,6 +884,13 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 			io.report("submitting", n, n)
 			cleared, err = io.waitClosed(ctx, ask)
 			return done, cleared, err
+		}
+		if io.page {
+			ok, err := io.until(ctx, ask, false, func(p askPane) bool { return p.Review || p.focus(ask) != 0 || !p.optionsMatch(q) })
+			if err != nil || !ok {
+				return done, false, orChanged(err, "the menu did not go on to its next page")
+			}
+			return done, false, nil
 		}
 		// The last answer can submit directly. Only send the review key if
 		// we actually observed the review and verified every displayed answer.

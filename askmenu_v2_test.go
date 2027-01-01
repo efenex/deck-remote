@@ -228,8 +228,26 @@ func TestMenuV2FromTheScreenAlone(t *testing.T) {
 	if q := one.Questions[0]; q.Header != "Colour" || q.Question != "Which colour do you want?" || len(q.Options) != 2 || q.Options[1].Label != "Blue" || q.Options[1].Description != "A cool, calm blue." {
 		t.Errorf("question %+v", q)
 	}
-	if tabs := see("askm-tabs.txt"); !tabs.Pending || !tabs.ReadOnly || strings.Join(tabs.Actions, ",") != "dismiss" || tabs.Questions[0].Header != "Question" {
+	// Of tabs the page that shows can be answered; the review has the same card, so it is one prompt.
+	tabs, later, review := see("askm-tabs.txt"), see("askm-tabs-digit.txt"), see("askm-tabs-review.txt")
+	if tabs.ReadOnly || strings.Join(tabs.Actions, ",") != "answer,dismiss" || tabs.Questions[0].Header != "Colour · Size" || tabs.Questions[0].Question != "Which colour do you want?" || len(tabs.Questions[0].Options) != 2 {
 		t.Errorf("tabs: %+v", tabs)
+	}
+	if later.Questions[0].Header != "Colour ✔ · Size" || later.Questions[0].Options[1].Label != "Large" {
+		t.Errorf("next page: %+v", later)
+	}
+	if tabs.ID != later.ID || tabs.ID != review.ID || tabs.frame != later.frame || tabs.frame != review.frame || tabs.MenuState == later.MenuState {
+		t.Errorf("one menu, more prompts: %+v %+v %+v", tabs, later, review)
+	}
+	lone := see("askm-lone-digit.txt")
+	if lone.ReadOnly || !lone.Questions[0].MultiSelect || len(lone.Questions[0].Options) != 3 || lone.Questions[0].Options[1].Label != "Two" || lone.ID != see("askm-lone.txt").ID {
+		t.Errorf("lone: %+v", lone)
+	}
+	// Somebody is typing at the laptop, or typed an answer there: only to look at.
+	for _, f := range []string{"askm-single-editing.txt", "askm-tabs-editing.txt", "askm-multi-other.txt", "askm-lone-submit.txt"} {
+		if i := see(f); !i.Pending || (i.ReadOnly != (f != "askm-lone-submit.txt")) {
+			t.Errorf("%s: %+v", f, i)
+		}
 	}
 	for file, want := range map[string]string{"askm-tabs-review.txt": "submit,dismiss", "askm-tabs-review-empty.txt": "dismiss"} {
 		r := see(file)

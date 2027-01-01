@@ -16,6 +16,7 @@ var (
 	claudeMenuFooter   = regexp.MustCompile(`(?i)(?:enter to select|enter to submit|enter to confirm|space to toggle).*esc to cancel`)
 	claudeMenuHeader   = regexp.MustCompile(`^[\s│]*[☐☒✔]\s+(\S.*?)\s*$`)
 	askHeadGap         = regexp.MustCompile(` {2,}`)
+	askOnSend          = regexp.MustCompile(`(?m)^\s*❯\s+(?:Next|Submit)\s*$`)
 	claudeMenuOption   = regexp.MustCompile(`^[\s│]*(?:❯\s*)?(\d+)\.\s+(\S.*?)\s*$`)
 	claudeMenuRule     = regexp.MustCompile(`^[\s─━-]{6,}$`)
 	claudeMenuSelected = regexp.MustCompile(`(?m)^[\s│]*❯\s*\d+\.`)
@@ -107,7 +108,7 @@ func parseClaudeQuestion(pane string) (attentionQuestion, string, bool) {
 	if headV2 && endsAskReview(block) { // not a question with two options
 		return attentionQuestion{}, "", false
 	}
-	if !claudeMenuSelected.MatchString(strings.Join(block, "\n")) {
+	if rows := strings.Join(block, "\n"); !claudeMenuSelected.MatchString(rows) && !(headV2 && askOnSend.MatchString(rows)) {
 		return attentionQuestion{}, "", false
 	}
 	// A tabbed multi-question menu starts with the "← ☐ A ☐ B ✔ Submit →" row instead of a
@@ -167,6 +168,9 @@ func claudeQuestionInfo(pane string) (attentionInfo, bool) {
 	info := attentionInfo{Pending: true, Kind: "question", ID: fmt.Sprintf("claude-question-%x", hashStr(key)),
 		Text: text, Questions: []attentionQuestion{q}, ReadOnly: true}
 	ap, ok := parseAskPane(pane)
+	if ok && ap.V2 && (!ap.Single || ap.MultiSelect) {
+		return pageInfo(info, ap), true
+	}
 	if !ok || ap.Review || ap.Cursor < 0 {
 		return info, true
 	}
@@ -185,4 +189,68 @@ func claudeQuestionInfo(pane string) (attentionInfo, bool) {
 	q.ID, q.Options = "q0", q.Options[:n]
 	info.Questions[0], info.ReadOnly, info.Actions = q, false, []string{"answer", "dismiss"}
 	return info, true
+}
+
+// unknownMenuReason is what the phone says of a menu in a form that is not known here.
+const unknownMenuReason = "deck-remote does not know this form of Claude's menu, so it sends no keys. Answer it in the terminal."
+
+// unknownMenuInfo says that Claude waits at a menu which nothing here can read: to look at only, without
+// an action, so without a key. Silence is worse: for two weeks no question reached the phone. The list
+// with its cursor and the "esc to cancel" under it have to be the live end of the screen; when the
+// transcript has the question, one of the two is enough.
+func unknownMenuInfo(pane string, ask pendingAsk, have bool) attentionInfo {
+	lines := cleanPaneLines(pane)
+	row, foot := -1, -1
+	for i := len(lines) - 1; i >= max(0, len(lines)-claudeMenuMax); i-- {
+		if low := strings.ToLower(lines[i]); foot < 0 && strings.Contains(low, "esc to cancel") && liveMenuTail(lines[i+1:]) {
+			if !have && strings.Contains(low, "enter to save") {
+				break // a setting that somebody opened at the terminal (/model), not a question
+			}
+			foot = i
+		}
+		if claudeMenuSelected.MatchString(lines[i]) {
+			row = i
+			break
+		}
+	}
+	if len(lines) == 0 || row < 0 && foot < 0 || !have && (row < 0 || foot < 0) || menuWorks(lines) {
+		return attentionInfo{}
+	}
+	info := attentionInfo{Pending: true, Kind: "question", ReadOnly: true, ReadOnlyReason: unknownMenuReason, unread: true}
+	if have {
+		info.ID = "claude-askq-" + ask.ToolUseID
+		for i, q := range ask.Questions {
+			info.Questions = append(info.Questions, attentionQuestion{Header: q.Header, ID: fmt.Sprintf("q%d", i), Question: q.Question, Options: q.Options, MultiSelect: q.MultiSelect})
+			info.Text += q.Header + ": " + q.Question + "\n"
+		}
+		info.Text = strings.TrimSpace(info.Text)
+		return info
+	}
+	head := foot
+	for head > 0 && head > foot-claudeMenuMax && !composerRule.MatchString(lines[head-1]) {
+		head--
+	}
+	q := attentionQuestion{Header: "Claude waits for a choice", ID: "q0"}
+	var text []string
+	for _, l := range lines[head:foot] {
+		if m := claudeMenuOption.FindStringSubmatch(l); m != nil {
+			q.Options = append(q.Options, attentionOption{Label: m[2]})
+		} else if clean := strings.Trim(l, " │╌─"); clean != "" && len(q.Options) == 0 {
+			text = append(text, clean)
+		}
+	}
+	q.Question = strings.Join(text, " ")
+	info.Questions, info.Text = []attentionQuestion{q}, q.Question
+	info.ID = fmt.Sprintf("claude-unknown-%x", hashStr(promptFrame(strings.Join(lines[head:foot], "\n"))))
+	return info
+}
+
+// menuWorks: Claude is at work, so a list above that is not what it waits for.
+func menuWorks(lines []string) bool {
+	for _, l := range lines[max(0, len(lines)-liveTailLines):] {
+		if spinnerLineRe.MatchString(l) || strings.Contains(strings.ToLower(l), "esc to interrupt") {
+			return true
+		}
+	}
+	return false
 }
