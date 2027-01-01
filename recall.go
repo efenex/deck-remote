@@ -111,7 +111,7 @@ func recallPeer(r recallRow) (from, name, text string, ok bool) {
 	if strings.HasPrefix(r.Origin, "peer:") {
 		from, name, text, ok = parsePeer(strings.TrimSpace(r.Body))
 		if !ok {
-			text = strings.TrimSpace(stripPasted(r.Body))
+			text = pastedText(r.Body)
 		}
 		return strings.TrimPrefix(r.Origin, "peer:"), name, text, text != ""
 	}

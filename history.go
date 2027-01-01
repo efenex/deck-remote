@@ -600,7 +600,7 @@ func humanText(raw json.RawMessage) string {
 			return ""
 		}
 	}
-	return strings.TrimSpace(stripPasted(s))
+	return pastedText(s)
 }
 
 // GET /api/rc/history?id=<id>&limit=N&offset=M — conversation history (oldest

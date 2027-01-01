@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Claude Code wraps text that was pasted into its prompt, by hand or by
@@ -54,6 +55,17 @@ func stripPasted(s string) string {
 		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
+}
+
+// pastedText trims a message but keeps the indent of the first pasted line,
+// which TrimSpace alone would eat.
+func pastedText(s string) string {
+	lines := strings.Split(stripPasted(strings.TrimSpace(s)), "\n")
+	i := 0
+	for i < len(lines) && strings.Trim(lines[i], " \t\r") == "" {
+		i++
+	}
+	return strings.TrimRightFunc(strings.Join(lines[i:], "\n"), unicode.IsSpace)
 }
 
 // pasteEnd is the index of the closing tag line of paste id, -1 when there is none.
