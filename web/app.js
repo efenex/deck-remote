@@ -702,6 +702,17 @@
     n.append(towerBtn('Try again', '', () => loadText(key)));
     return n;
   }
+  // A list from before the unfold can arrive after it, without the text: tower trims what is folded. No
+  // tap asks for the text then, so the list does, once: what texts has was asked for already.
+  function loadLackingTexts() {
+    ((tower.model && tower.model.sections) || []).forEach((sec) => {
+      ['section:' + sec.id].concat((sec.items || []).map((it) => it.key)).forEach((key) => {
+        const f = tower.folds.get(key);
+        if (!f || f.state !== 'sent' || f.want || texts.has(key) || !lacksText(key)) return;
+        loadText(key); // not waited for: loadText waits for the very load this runs in
+      });
+    });
+  }
 
   // localStorage is per origin. Remember only the tab, never permission to act.
   const towerKey = 'dr-tower-enabled';
@@ -834,7 +845,7 @@
       if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP]);
-    if (tower.enabled && tower.loaded) renderTower();
+    if (tower.enabled && tower.loaded) { renderTower(); loadLackingTexts(); }
     return failure;
   }
 
