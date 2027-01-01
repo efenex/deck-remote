@@ -17,14 +17,27 @@ func TestGoLinkOnTheCard(t *testing.T) {
 	link := func(url, word string) string {
 		return strings.Replace(cardOverview, `"choices_rev":"r1"`, `"choices_rev":"r1","go_page":[{"title":"bb-seat","word":"`+word+`","url":"`+url+`"}]`, 1)
 	}
+	e.s.cfg.towerGoPage = "https://x/"
 	for _, bad := range []string{link("http://x/", "go a"), link("javascript:alert(1)", "go a"), link("https://me@x/", "go a"), link("https://x/", "yes"), link("https://x/", "go a; ls")} {
 		e.write(t, "state/overview/overview.json", bad)
 		if _, c := e.get("card"); c["go"] != nil || c["card_rev"] != bare["card_rev"] {
 			t.Errorf("%v", c["go"])
 		}
 	}
+	e.s.cfg.towerGoPage = ""
 	good := link("https://laptop.example/#bb-seat/go%20a", "go a")
 	e.write(t, "state/overview/overview.json", good)
+	if _, c := e.get("card"); c["go"] != nil {
+		t.Error("a link while the switch is off")
+	}
+	e.s.cfg.towerGoPage = "https://laptop.example/"
+	for i, bad := range []string{"https://laptop.example.evil/#x", "https://laptop.example:8444/#x", "https://evil/#laptop.example/", "https://laptop.example/other#x", "https://laptop.example/?x#y", "https://laptop.example@evil/"} {
+		e.write(t, "state/overview/overview.json", link(bad, "go a")+strings.Repeat(" ", i+1))
+		if _, c := e.get("card"); c["go"] != nil {
+			t.Errorf("%s: %v", bad, c["go"])
+		}
+	}
+	e.write(t, "state/overview/overview.json", good+strings.Repeat(" ", 20))
 	_, c := e.get("card")
 	if l, _ := c["go"].([]any); len(l) != 1 || c["card_rev"] == bare["card_rev"] {
 		t.Fatalf("%v", c["go"])

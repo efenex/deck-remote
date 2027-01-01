@@ -47,7 +47,7 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
   const port = await freePort(), base = 'http://127.0.0.1:' + port;
   const srv = spawn(bin, ['--listen', '127.0.0.1:' + port, '--agentdeck-url', 'http://127.0.0.1:1', '--bin', deck, '--web', path.join(repo, 'web'), '--token', SHARED, '--tower-overview', overview,
-    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', 'http://localhost:' + port, '--doc-roots', root], { env: { PATH: process.env.PATH, HOME: home, DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
+    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', 'http://localhost:' + port, '--doc-roots', root, '--tower-go-page', 'https://laptop.example/'], { env: { PATH: process.env.PATH, HOME: home, DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
   t.after(() => { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   await waitHttp(base + '/healthz');
   const made = await (await fetch(base + '/api/rc/devices/mint', { method: 'POST', headers: { Authorization: 'Bearer ' + SHARED, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'one', caps: ['act'] }) })).json();

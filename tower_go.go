@@ -3,6 +3,9 @@ package main
 // A session on another machine that waits for one word of the operator. This server does not send it and
 // cannot: tower's overview gives a link to a page that the other machine serves itself, with its own Face ID
 // (`go_page` of an ask). Here the card shows that link, and how tower's look-up script says the session stands.
+//
+// Off unless --tower-go-page names that page (https://host:port/): every session on this machine can write the
+// overview, so a link to any other address never reaches the card, where it would look like the real page.
 
 import (
 	"encoding/json"
@@ -31,7 +34,11 @@ type goLink struct {
 var goWordRE = regexp.MustCompile(`^go [A-Za-z0-9._:,=+ -]{1,77}$`)
 
 // goLinks reads the links of an ask; one that is not in order is left out.
-func goLinks(ask map[string]any) []goLink {
+func goLinks(ask map[string]any, page string) []goLink {
+	own, err := url.Parse(strings.TrimSpace(page))
+	if err != nil || own.Scheme != "https" || own.Host == "" {
+		return nil
+	}
 	list, _ := ask["go_page"].([]any)
 	var out []goLink
 	for _, it := range list {
@@ -39,7 +46,7 @@ func goLinks(ask map[string]any) []goLink {
 		str := func(k string) string { s, _ := m[k].(string); return s }
 		g := goLink{Title: str("title"), Word: str("word"), Label: oneLineGo(str("label"), 80), URL: str("url")}
 		u, err := url.Parse(g.URL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || g.Title == "" || len(g.Title) > 64 || !goWordRE.MatchString(g.Word) || len(out) == goMax {
+		if err != nil || u.Scheme != "https" || u.Host != own.Host || u.User != nil || u.Path != "/" || u.RawQuery != "" || g.Title == "" || len(g.Title) > 64 || !goWordRE.MatchString(g.Word) || len(out) == goMax {
 			continue
 		}
 		out = append(out, g)
@@ -58,7 +65,7 @@ type goLooks struct {
 func (s *server) handleTowerGo(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("ask"))
 	ask, ok := s.tower.ask(id)
-	if !ok || len(goLinks(ask)) == 0 || strings.HasPrefix(id, "-") {
+	if !ok || len(goLinks(ask, s.cfg.towerGoPage)) == 0 || strings.HasPrefix(id, "-") {
 		httpError(w, http.StatusNotFound, "nothing waits for a go here")
 		return
 	}

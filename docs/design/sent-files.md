@@ -205,4 +205,5 @@ writes the ask.
 
 An ask can carry `go_page`: a session elsewhere, the one word it waits for, and an https link to a page which that
 machine serves itself. The card shows how the session stands (tower's `scripts/go_look.py`) and the link. This server
-sends no go and asks for no Face ID: the other machine does both.
+sends no go and asks for no Face ID: the other machine does both. Only links to the address in `--tower-go-page` are
+shown; without it there are none.

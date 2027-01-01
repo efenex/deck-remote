@@ -150,7 +150,7 @@ func (s *server) buildCard(ask map[string]any) (*towerCard, error) {
 	if len(c.Share) > 0 { // a card without a list keeps the fingerprint it had
 		shown = append(shown, c.Share)
 	}
-	if c.Go = goLinks(ask); len(c.Go) > 0 {
+	if c.Go = goLinks(ask, s.cfg.towerGoPage); len(c.Go) > 0 {
 		shown = append(shown, "go", c.Go)
 	}
 	b, err := json.Marshal(shown)

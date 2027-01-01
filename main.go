@@ -58,6 +58,7 @@ type config struct {
 	towerOperator    string // Tailscale login (Tailscale-User-Login) allowed to perform tower actions; empty = actions off
 	towerSession     string // agent-deck session (id or title) that receives reply-to-ask messages
 	towerRoot        string // tower checkout (journal.py, tower_tui.py); default derived from towerOverview
+	towerGoPage      string // the page of another machine where a go is given (tower_go.go); empty = no such links
 	towerModelScript string // scripts/tower_model.py; default next to the binary
 
 	// approveEnter sends Enter after "1" when the same Claude dialog is still waiting. Off
@@ -105,6 +106,7 @@ func loadConfig() config {
 	flag.StringVar(&c.towerOperator, "tower-operator", def("DECK_REMOTE_TOWER_OPERATOR", ""), "Tailscale login allowed to perform tower actions (reply-to-ask); empty = actions refused")
 	flag.StringVar(&c.towerSession, "tower-session", def("DECK_REMOTE_TOWER_SESSION", "tower"), "agent-deck session that receives tower replies")
 	flag.StringVar(&c.towerRoot, "tower-root", def("DECK_REMOTE_TOWER_ROOT", ""), "tower checkout holding scripts/journal.py + tower_tui.py (default: derived from --tower-overview)")
+	flag.StringVar(&c.towerGoPage, "tower-go-page", def("DECK_REMOTE_TOWER_GO_PAGE", ""), "https://host:port/ of the page where another machine takes a go for its sessions; an ask links only there; empty = off")
 	flag.StringVar(&c.towerModelScript, "tower-model-script", def("DECK_REMOTE_TOWER_MODEL_SCRIPT", ""), "path to scripts/tower_model.py (default: next to the binary)")
 	flag.BoolVar(&c.approveEnter, "approve-enter", def("DECK_REMOTE_APPROVE_ENTER", "") == "1", "after the key 1, press Enter too if the same Claude permission dialog is still waiting; only for a Claude version where 1 alone does not answer it")
 	flag.StringVar(&c.holdKinds, "hold-kinds", def("DECK_REMOTE_HOLD_KINDS", ""), "comma-separated kinds of permission prompt whose push waits 90 s, so that tower can answer first; only \"worktree\" exists; empty = every push goes out at once")
