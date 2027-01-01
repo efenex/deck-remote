@@ -102,7 +102,7 @@ test('composer: keyboard geometry survives focus transfer and sends once per tap
 test('composer: a refused send leaves the draft focused and ready to retry', { timeout: 60000 }, async t => {
   const base = await startMockApi(t);
   const browser = await launchBrowser(); t.after(() => browser.close());
-  const page = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   withDefaults(page.context());
   await page.route('**/api/rc/attention?*', r => r.fulfill({ json: { pending: false } }));
   const { promise: request, resolve: capture } = Promise.withResolvers();

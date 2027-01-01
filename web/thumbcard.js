@@ -183,6 +183,7 @@
   //   word      () what a slow send waits for
   //   toList    (ask) shows that ask in the list, where everything works as before
   //   changed   () the store changed here: the buttons in the list and the Inbox are drawn again
+  //   painted   () the card was drawn again, maybe another one (the list beside it on a tablet)
   function mount(o) {
     const doc = o.doc, store = o.store, now = o.now || Date.now;
     const deck = createDeck();
@@ -312,6 +313,12 @@
       return passed.box;
     }
 
+    let went = { card: null, box: null };
+    function goBox() {
+      if (went.card !== card) went = { card, box: root.DeckGo.box(doc, card.ask, card.go, { api: o.api, live: () => now() >= deadUntil }) };
+      return went.box;
+    }
+
     function lineRow(b) {
       const wrap = el('div', 'thumb-line');
       wrap.append(el('div', 'thumb-where ' + b.where, b.where === 'laptop' ? 'laptop' : b.where === 'here' ? 'terminal on ' + (card.host || 'the server') : 'terminal'));
@@ -386,7 +393,8 @@
         if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, (b) => o.openPage(p, b, card), p.lines ? p.lines + (p.lines === 1 ? ' line' : ' lines') : '')); return; }
         m.append(el('p', 'thumb-nopage', name + ' cannot be opened here: ' + (p.why || 'not readable')));
       });
-      const pass = o.share && passBox();
+      const pass = o.share && passBox(), go = card.go && root.DeckGo && goBox();
+      if (go) m.append(go);
       if (pass) m.append(pass);
       const more = el('details', 'thumb-more');
       more.open = open;
@@ -482,6 +490,7 @@
       const m = o.host.querySelector('.thumb-main');
       m.dataset.ask = card ? card.ask : '';
       m.scrollTop = at;
+      if (o.painted) o.painted();
     }
 
     return {
@@ -491,6 +500,12 @@
       refresh: () => quiet(() => { if (o.host.hidden || !resync()) paint(); }),
       reload: () => load(deck.current()),
       current: () => deck.current(),
+      // The ask he points at in the list beside it. It only reads; false: nothing changed.
+      show(id) {
+        if (busy || id === deck.current() || !all.some((a) => a.id === id)) return false;
+        load(deck.show(id));
+        return true;
+      },
     };
 
     // What became of the answer to an open ask, as tower has it now: 'answered', 'unsure' or ''.

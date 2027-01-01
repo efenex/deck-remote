@@ -27,7 +27,7 @@ test('an ask gives its files and texts to the share sheet and the clipboard', { 
   const tower = (share) => {
     fs.writeFileSync(path.join(root, 'state/asks.json'), JSON.stringify({ give: { title: 'Send three things to the owner', status: 'open' } }));
     fs.writeFileSync(overview, JSON.stringify({ generated_at: new Date().toISOString(), counts: { waiting: 1 }, waiting: [{ id: 'give', text: '[send] to the owner', detail: '**Send them today.** The page is ' + page.file + '.', items: [], share,
-      choices: [{ reply: 'sent', label: 'Sent', heavy: false }], choices_rev: 'r1' }], requests: [], in_flight: [], finished: [], deadlines: [] }));
+      choices: [{ reply: 'sent', label: 'Sent', heavy: false }], choices_rev: 'r1', go_page: [{ title: 'seat-1', word: 'go try', label: 'a try', url: 'https://laptop.example/#seat-1/go%20try' }] }], requests: [], in_flight: [], finished: [], deadlines: [] }));
     fs.utimesSync(overview, ++stamp, stamp);
   };
   tower([{ text: MAIL, label: 'Mail to the owner' }, pdf, deb, page]);
@@ -40,12 +40,14 @@ o = json.load(open(${JSON.stringify(overview)}))
 items = [{"kind": "ask", "id": w["id"], "key": "ask:" + w["id"], "status": "waiting", "fold_ok": True, "summary": w["text"], "blocks": real.blocks(w["detail"]), "choices": w["choices"], "choices_rev": w["choices_rev"]} for w in o["waiting"]]
 print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "sections": [{"id": "waiting", "title": "WAITING", "count": len(items), "items": items}]}))
 `);
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.writeFileSync(path.join(root, 'scripts/go_look.py'), 'print(\'{"go": [{"state": "ready", "since": "2027-01-01T10:00:00Z"}]}\')\n');
   const deck = path.join(dir, 'agent-deck'), bin = path.join(dir, 'deck-remote');
   fs.writeFileSync(deck, queueDeck(dir, path.join(dir, 'argv.log')), { mode: 0o755 });
   execFileSync('go', ['build', '-o', bin, '.'], { cwd: repo, stdio: 'inherit' });
   const port = await freePort(), base = 'http://127.0.0.1:' + port;
   const srv = spawn(bin, ['--listen', '127.0.0.1:' + port, '--agentdeck-url', 'http://127.0.0.1:1', '--bin', deck, '--web', path.join(repo, 'web'), '--token', SHARED, '--tower-overview', overview,
-    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', 'http://localhost:' + port, '--doc-roots', root], { env: { PATH: process.env.PATH, HOME: home, DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
+    '--tower-root', root, '--tower-model-script', model, '--tower-operator', OPERATOR, '--public-url', 'http://localhost:' + port, '--doc-roots', root, '--tower-go-page', 'https://laptop.example/'], { env: { PATH: process.env.PATH, HOME: home, DECK_REMOTE_STATE_DIR: state }, stdio: 'ignore' });
   t.after(() => { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   await waitHttp(base + '/healthz');
   const made = await (await fetch(base + '/api/rc/devices/mint', { method: 'POST', headers: { Authorization: 'Bearer ' + SHARED, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'one', caps: ['act'] }) })).json();
@@ -71,8 +73,12 @@ print(json.dumps({"header": "fixture", "generated_at": o["generated_at"], "secti
   await openApp(pg, base + '/', '#tabTower', 'visible');
   await pg.locator('#tabTower').click();
   const thumb = pg.locator('#towerThumb'), row = (text) => thumb.locator('.pass-row', { hasText: text });
-  await thumb.locator('.pass').waitFor();
+  await thumb.locator('.pass').first().waitFor();
   await pg.waitForTimeout(700);
+  // a session elsewhere that waits for a go: how it stands, and a link to that machine's own page
+  await thumb.locator('.go-state', { hasText: /^Ready since/ }).waitFor();
+  const link = thumb.locator('a.go-link');
+  assert.deepEqual([await link.innerText(), await link.getAttribute('href'), await link.getAttribute('target')], ['go try ›', 'https://laptop.example/#seat-1/go%20try', '_blank']);
   await shot(pg, 'askshare-card');
   for (const b of await thumb.locator('.pass-buttons button').all()) assert.ok((await b.boundingBox()).height >= 44);
 

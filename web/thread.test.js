@@ -2,7 +2,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { mergeFreshHistory, trimOverlap, applyAskState, sendStatusLabel, canRetry, promoteDelivered, foldSummary, firstLine } = require('./thread.js');
+const { weave, missing, trimOverlap, applyAskState, sendStatusLabel, canRetry, promoteDelivered, foldSummary, firstLine } = require('./thread.js');
+const mergeFreshHistory = (fresh, conv) => weave(conv, fresh, 'all', true); // opening a thread
 
 const h = (role, content, ts) => ({ role, content, ts, hist: true });
 const live = (role, content, ts) => ({ role, content, ts });
@@ -126,7 +127,7 @@ test('turnKey: bash rows with the same command but different output differ', () 
   assert.notStrictEqual(turnKey(a), turnKey(b));
 });
 
-const { newTailTurns } = require('./thread.js');
+const newTailTurns = missing;
 
 test('newTailTurns: a bash row in the tail is appended once, not on every poll', () => {
   const tail = [
@@ -276,7 +277,7 @@ test('photo echo adopts transcript identity and moves before newer replies on ta
   assert.equal(promoteDelivered(conv, [photo, recent]), 1);
   assert.equal(echo.hist, true);
   assert.equal(echo.ts, photo.ts);
-  assert.deepEqual(conv.map(e => e.ts), [900, 1001, 2400]);
+  assert.deepEqual(weave(conv, [photo, recent], 'tail', true).map(e => e.ts), [900, 1001, 2400]);
   assert.deepEqual(newTailTurns(conv, [photo, recent]), []);
   assert.equal(promoteDelivered(conv, [photo, recent]), 0);
 });
@@ -386,7 +387,6 @@ test('turnKey: SendUserFile cards are keyed by their call, not their (empty) con
 });
 
 test('newTailTurns: a file card already in the thread is not appended again', () => {
-  const { newTailTurns } = require('./thread.js');
   const card = (id) => ({ role: 'file', content: '📎 x', file: { id }, hist: true });
   const conv = [card('toolu_A'), card('toolu_B')];
   assert.deepStrictEqual(newTailTurns(conv, [card('toolu_A'), card('toolu_B')]), []);

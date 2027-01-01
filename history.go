@@ -79,6 +79,9 @@ type histMsg struct {
 	// Sender is a peer row's display name when the envelope names one; the
 	// client otherwise resolves the id from its session list.
 	Sender string `json:"sender,omitempty"`
+	// SendID and RequestID name the phone's own send that this row is the landing of (phonelog.go markSends).
+	SendID    string `json:"sendId,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
 	// File is the card of a Role "file" row: a SendUserFile call (sentfile.go).
 	File *sentCard `json:"file,omitempty"`
 }
@@ -640,7 +643,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	all = s.phones.claimEchoes(se.ID, all)
+	all = s.phones.markSends(se.ID, s.phones.claimEchoes(se.ID, all))
 	if se.Tool == "claude" {
 		var since int64 // cards from before a /clear only next to older messages
 		if len(all) > 0 {

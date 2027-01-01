@@ -152,6 +152,21 @@ proof, with more entropy; the grant lasts 5 minutes and works once). A second sc
 fails with "already used". If that happens to a QR you did not scan yourself, revoke the device.
 Details: `pair.go`.
 
+## On a tablet
+
+The same page, no second app. In Chrome on Android: open the URL, **Install app**. The looks of it are
+the two blocks at the end of the style sheet in `web/index.html`; `web/wide.js` has their conditions
+and the keys.
+
+- **On its side** (from 900 px wide and 600 high): the sessions and the tabs stay on the left, the open
+  session or the page of the tab stands beside them. On the Tower tab: what waits for you | the open
+  card with its answers.
+- **Upright** (from 768 px wide and 900 high): one page at a time as on a phone, with lines that are
+  not wider than reads well.
+- **Keys**, on its side only: arrows move, Enter opens, Escape closes, `r` goes to the text field. No key
+  answers, approves, sends or starts anything; Tab and Enter press a button, as in any page.
+- A phone reaches neither block, also on its side.
+
 ## Off-tailnet LAN fallback
 
 Optional. Lets the phone reach deck-remote at home **without Tailscale running**,

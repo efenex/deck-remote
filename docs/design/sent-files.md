@@ -200,3 +200,10 @@ The list lifts the document viewer's roots and its words in file names, not `sha
 `/tmp`; no links, hidden folders, keys or databases. Who can write tower's overview can list a file, so the list
 proves "unchanged since it was listed" and nothing else. Looking for passwords in the content is tower's job, when it
 writes the ask.
+
+## A go for a session on another machine (`tower_go.go`, `web/askgo.js`)
+
+An ask can carry `go_page`: a session elsewhere, the one word it waits for, and an https link to a page which that
+machine serves itself. The card shows how the session stands (tower's `scripts/go_look.py`) and the link. This server
+sends no go and asks for no Face ID: the other machine does both. Only links to the address in `--tower-go-page` are
+shown; without it there are none.

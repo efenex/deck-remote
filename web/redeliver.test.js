@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { applyAskState, canRetry, sendStatusLabel, promoteDelivered } = require('./thread.js');
+const mergeFreshHistory = (fresh, conv) => require('./thread.js').weave(conv, fresh, 'all', true); // opening a thread
 
 test('delivery reason, timestamp and original ID survive state updates', () => {
   const conv = [{ role: 'me', content: 'hello', requestId: 'r', status: 'sent', queued: true }];
@@ -62,7 +63,7 @@ test('landed row ID outranks content, reserves proof first, and survives refresh
   assert.equal(unproven.status, 'lost', 'content cannot take a claimed row');
   assert.equal(proven.status, 'delivered');
   assert.equal(proven.ts, 102);
-  const merged = thread.mergeFreshHistory([{ ...right }], conv);
+  const merged = mergeFreshHistory([{ ...right }], conv);
   assert.equal(merged.find(e => e.id === 'right').sendId, 's2');
   assert.equal(merged.find(e => e.id === 'right').status, 'delivered');
   assert.ok(merged.some(e => e.sendId === 's1'));
@@ -71,7 +72,7 @@ test('landed row ID outranks content, reserves proof first, and survives refresh
 test('content-only history merges keep the original receipt available for checking', () => {
   const thread = require('./thread.js');
   const e = { role: 'me', content: '[REDACTED]', ts: 100, sendId: 's1', requestId: 'r1', status: 'lost' };
-  const merged = thread.mergeFreshHistory([{ role: 'me', content: '[REDACTED]', ts: 101, hist: true }], [e]);
+  const merged = mergeFreshHistory([{ role: 'me', content: '[REDACTED]', ts: 101, hist: true }], [e]);
   assert.equal(merged.length, 1);
   assert.equal(merged[0].status, 'seen');
   assert.equal(merged[0].reason, 'Content seen; delivery attribution is unverified');
@@ -138,17 +139,17 @@ test('reload receipts have no message bubble or heuristic match; exact proof ado
   assert.equal(receipt.receiptOnly, true);
   assert.equal(receipt.content, undefined);
   const history = { role: 'me', content: 'original', ts: 101, id: 'row', hist: true };
-  assert.equal(thread.mergeFreshHistory([{ ...history }], [receipt]).length, 2, 'keep check actionable without guessing');
+  assert.equal(mergeFreshHistory([{ ...history }], [receipt]).length, 2, 'keep check actionable without guessing');
   assert.equal(thread.promoteDelivered([receipt], [history]), 0);
   thread.applyAskState([receipt], { requestId: 'r', state: 'delivered', landedRowId: 'row' });
-  const merged = thread.mergeFreshHistory([{ ...history }], [receipt]);
+  const merged = mergeFreshHistory([{ ...history }], [{ ...receipt }]);
   assert.equal(merged.length, 1);
   assert.equal(merged[0].receiptOnly, false);
   assert.equal(merged[0].content, 'original');
   assert.equal(thread.promoteDelivered([receipt], [history]), 1);
   assert.equal(receipt.receiptOnly, false);
   assert.equal(receipt.content, 'original');
-  assert.equal(thread.newTailTurns([receipt], [history]).length, 0);
+  assert.equal(thread.missing([receipt], [history]).length, 0);
   const [late] = thread.pendingRedeliveries(storage, 'phone', 'session');
   const conv = [{ ...history }, { role: 'reply', content: 'answer', ts: 102, hist: true }, late];
   thread.applyAskState(conv, { requestId: 'r', state: 'delivered', landedRowId: 'row' });
@@ -199,7 +200,7 @@ test('late proof corrects a content-only row and survives a far-later history pa
   assert.equal(e.status,'seen');
   applyAskState([e], {requestId:'r', sendId:'s', state:'delivered', landedRowId:'proof'});
   const proof = {role:'me', content:'[REDACTED]', ts:10000, id:'proof', hist:true};
-  const merged = thread.mergeFreshHistory([{...proof}], [e]);
+  const merged = mergeFreshHistory([{...proof}], [{...e}]);
   assert.equal(merged[0].sendId,'s');
   assert.equal(merged[0].status,'delivered');
   assert.equal(promoteDelivered([e], [proof]),1);
@@ -217,7 +218,7 @@ test('a landed row ID in a synthesized scheme falls back to content and does not
   for (const [landed, rowId] of [['queue:2026-11-14T08:00:00.000Z:aaaa', 'queue:2026-11-14T08:00:05Z:bbbbbbbbbbbb'], ['codex:2026-11-14T08:00:00Z:cccc', undefined]]) {
     const proven = () => ({ role: 'me', content: '[REDACTED]', ts: 100, sendId: 's1', requestId: 'r1', landedRowId: landed, status: 'delivered' });
     const row = () => ({ role: 'me', content: '[REDACTED]', ts: 105, id: rowId, hist: true });
-    const merged = thread.mergeFreshHistory([row()], [proven()]);
+    const merged = mergeFreshHistory([row()], [proven()]);
     assert.equal(merged.length, 1, landed);
     assert.equal(merged[0].status, 'delivered');
     assert.equal(merged[0].sendId, 's1');
@@ -231,6 +232,6 @@ test('a landed row ID in a synthesized scheme falls back to content and does not
 test('an old content-only (seen) bubble outside a fresh window is not re-appended last', () => {
   const thread = require('./thread.js');
   const seen = { role: 'me', content: '[REDACTED]', ts: 100, sendId: 's1', requestId: 'r1', status: 'seen', hist: true, id: 'old' };
-  const merged = thread.mergeFreshHistory([{ role: 'reply', content: 'later', ts: 5000, hist: true }], [seen]);
+  const merged = mergeFreshHistory([{ role: 'reply', content: 'later', ts: 5000, hist: true }], [seen]);
   assert.deepEqual(merged.map(e => e.role), ['reply']);
 });

@@ -14,7 +14,7 @@
 <title>deck-remote</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <!-- appearance options (preview): sets data-* on <html> before first paint -->
-<script src="/theme.js?v=92"></script>
+<script src="/theme.js?v=95"></script>
 <!-- apple-touch-icon: iOS uses this for the Home-Screen icon (push prereq). -->
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3Ccircle%20cx='168'%20cy='214'%20r='16'%20fill='%2373daca'/%3E%3Ccircle%20cx='168'%20cy='262'%20r='16'%20fill='%23e0af68'/%3E%3Ccircle%20cx='168'%20cy='310'%20r='16'%20fill='%23f7768e'/%3E%3Crect%20x='208'%20y='200'%20width='160'%20height='28'%20rx='14'%20fill='%237aa2f7'/%3E%3Crect%20x='208'%20y='248'%20width='128'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3Crect%20x='208'%20y='296'%20width='144'%20height='28'%20rx='14'%20fill='%23565f89'/%3E%3C/svg%3E">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20512%20512'%3E%3Crect%20width='512'%20height='512'%20rx='112'%20fill='%231a1b26'/%3E%3Crect%20x='96'%20y='150'%20width='320'%20height='212'%20rx='28'%20fill='%2324283b'%20stroke='%237aa2f7'%20stroke-width='10'/%3E%3C/svg%3E">
@@ -382,6 +382,9 @@
   .new-pill{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-bottom) + 150px);z-index:6;
     min-height:40px;padding:0 16px;border-radius:calc(20px*var(--round));border:1px solid var(--border-hi);background:var(--card-hi);
     color:var(--text);font-size:14px;font-weight:600;box-shadow:0 8px 20px rgba(0,0,0,.45)}
+  .look-pill{bottom:auto}
+  .look-line{display:flex;align-items:center;gap:10px;margin:14px 2px 6px;font-size:12.5px;font-weight:700;color:var(--st-new);scroll-margin-top:8px}
+  .look-line::before,.look-line::after{content:'';flex:1;border-top:1px solid currentColor;opacity:.5}
   .msg.err{border-left:2px solid var(--red);padding-left:8px;margin-left:1px}
   .msg.err .gutter{color:var(--red)}
   .msg.err .body{color:var(--red)}
@@ -704,6 +707,7 @@
   .sf-plain{margin:auto;padding:24px;text-align:center;color:#333;font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
   .sf-open:disabled{opacity:.6}
   .pass{margin:10px 0;border:1px solid var(--border);border-radius:calc(10px*var(--round));padding:8px 11px}
+  .go-link{display:block;min-height:48px;margin:8px 0 4px;padding:12px 14px;border:1px solid var(--accent);border-radius:calc(10px*var(--round));color:var(--accent);font-weight:700;text-decoration:none;overflow-wrap:anywhere}
   .pass-head{font-weight:700;font-size:13px;color:var(--muted)}
   .pass-row{margin:8px 0}.pass-row+.pass-row{border-top:1px solid var(--border);padding-top:8px}
   .pass-name{font-weight:600;overflow-wrap:anywhere}.pass-file{font-weight:400;font-size:12.5px;color:var(--muted);margin-left:8px}
@@ -934,6 +938,18 @@ html[data-theme=light] .tower .tid{color:var(--yellow)}
 .rmfile{border:1px solid var(--line,#3b4261);border-radius:10px;padding:8px 10px;margin:8px 0}.rmfilehead{display:flex;gap:10px;align-items:center}.rmfilewhat{flex:1;min-width:0}.rmfilename{font:600 14px ui-monospace,monospace;overflow-wrap:anywhere}
 .rmsha{font:11px ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere}.rmfile .tbtn{flex:none;min-height:44px;padding:6px 12px;border-radius:10px;border:1px solid var(--line,#3b4261);background:transparent;color:inherit}.rmfile .rmcode{margin:8px 0 0;white-space:pre-wrap}.rmtop{margin:0 0 10px;font-size:14px;font-weight:600}
 .rmgate{margin:6px 0}.rmask{margin:6px 0}.rmask .rbline{white-space:pre-wrap;overflow-wrap:anywhere}.rmask .rbbtns{margin-top:8px}.rmword{font:600 17px ui-monospace,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#3b4261);background:#16161e;color:inherit}
+/* the row's field: two lines that grow to five, or one tall line with the eye inside it on the right; 17px from .rmword, or iOS zooms */
+.rbfield{position:relative}.rbfield .rmword{display:block;line-height:24px;padding-top:13px;padding-bottom:13px}
+.rbfield input.rmword{height:52px;padding-right:52px}.rbfield .rmword:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.rbfield textarea.rmword{resize:none;min-height:76px;max-height:148px;overflow-y:auto;overflow-wrap:anywhere}
+.rbeye{position:absolute;right:3px;top:3px;width:46px;height:46px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}.rbeye[hidden]{display:none}.rbeye[aria-pressed=true]{color:var(--accent)}
+.rbeye::before{content:'';display:block;width:24px;height:24px;margin:auto;background:currentColor;-webkit-mask:var(--eye) center/contain no-repeat;mask:var(--eye) center/contain no-repeat;--eye:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
+.rbeye[aria-pressed=true]::before{--eye:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M4 20L20 4'/%3E%3C/svg%3E")}
+.rblines{margin:6px 0}.rblines .tbtn{display:block;min-height:44px;margin-top:4px;padding:6px 14px;border-radius:10px;border:1px solid var(--line,#3b4261);background:transparent;color:inherit;font-size:15px}.rblines .tbtn[hidden]{display:none}
+/* keyboard up (runner.js fitKeys): the overlay is the visible area, so the sheet's buttons stand above the keys */
+.rbback.rmkb .rmsheet{height:100%;max-height:100%;padding-bottom:10px}
+.rbback.rmlow .rbfield textarea.rmword{max-height:100px}
+@media (display-mode:standalone){.rbback.rmkb{padding-top:max(env(safe-area-inset-top),54px)}.rbback.rmkb.rmlow{padding-top:max(env(safe-area-inset-top),20px)}}
 .rbbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:10px}.rbbtns .tbtn{min-height:44px;padding:6px 18px;border-radius:10px;border:1px solid #3b4261;background:transparent;color:inherit;font-size:15px}
 .rbbtns .rmstop{border-color:var(--red);color:var(--red)}.rbbtns .tprimary{background:#9ece6a;border-color:#9ece6a;color:#1a1b26;font-weight:600}.rbbtns .tbtn:disabled{opacity:.45}
 html[data-theme=light] .tower .tcmd pre,html[data-theme=light] .tower .treply textarea{background:var(--code-bg);color:var(--text)}
@@ -976,6 +992,55 @@ html[data-turns=block] .ts{margin-left:4px}
   .subagent-panel summary{cursor:pointer;font-weight:600;min-height:24px}
   .subagent-note{color:var(--muted);padding:4px 0}
   .subagent-row{padding:8px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
+/* ===== tablet (wide.js has both conditions) — a phone reaches neither block =====
+   1. readable lines and room for a finger, upright and on its side */
+@media (min-width:768px) and (min-height:900px),(min-width:900px) and (min-height:600px){
+  :root{--read:620px;--gut:max(16px,calc((100% - var(--read))/2));--font-msg:15.5px;--font-reply:14px}
+  .convo,.inbox,.settings,.deck,.live-activity,.subagent-panel,.approve-dock,.thumb-main,.thumb-foot,.thumb-head{padding-left:var(--gut);padding-right:var(--gut)}
+  .composer-wrap{padding-left:max(0px,calc((100% - var(--read))/2));padding-right:max(0px,calc((100% - var(--read))/2))}
+  .slash-pop{left:var(--gut);right:var(--gut)}
+  .tower .tpara,.tower .tbody,.notif-body,.notif-detail-text{font-size:15.5px;line-height:1.5}
+  .toast,.seek{left:auto;width:420px}
+  .conn-acts button,.conn-acts a,.view-chip-btn,.tower .tcopy,.tower .tbtn,.tower .tdate,.tower .treply button,.tower .treply textarea,.sf-open,.code-bar button,.hold-stop,.kb-hide,.prompt-suggestion,.photo-btn,.new-pill,.vbanner button{min-height:var(--tap)}
+  .tower .tcopy,.vbanner button,.code-bar button{min-width:var(--tap)}
+  .slash-btn,.send-btn,.photo-preview button{width:var(--tap);height:var(--tap);min-width:var(--tap);min-height:var(--tap)}
+  .grabber{display:none}
+  .sheet-head{padding-top:10px}
+  .sf-tab{display:inline-flex;align-items:center;min-height:var(--tap)}
+  .tower .tsechead,.tower .tfoldhead{min-height:var(--tap);align-items:center}
+  .tower .tfolded>summary,.tower .tfrow>summary,.tower .tlegend>summary,details.msg-fold>summary,details.slash-out>summary,.subagent-panel summary{min-height:var(--tap);line-height:calc(var(--tap) - 6px)}
+}
+/* 2. panes side by side: sessions and tabs | the page of the tab, or the open session over it */
+@media (min-width:900px) and (min-height:600px){
+  :root{--side:clamp(300px,27vw,380px)}
+  #app{display:grid;grid-template-columns:var(--side) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+  #connStrip{grid-area:1/1/2/3}
+  #screenDeck,#screenDeck[hidden]{grid-area:2/1/3/2;display:block!important}
+  #screenInbox,#screenSettings,#screenTower,.wide-empty{grid-area:2/2/4/3;border-left:1px solid var(--border)}
+  #screenDeck:not([hidden])~.wide-empty{display:grid!important;place-content:center;justify-items:center;gap:8px;color:var(--muted);font-size:15px;text-align:center}
+  .wide-empty kbd{display:inline-block;min-width:24px;padding:2px 7px;border:1px solid var(--border);border-radius:calc(6px*var(--round));background:var(--card);color:var(--text);font:inherit;font-size:13px}
+  .tabbar,html.kb .tabbar{grid-area:3/1/4/2;display:flex}
+  html.kb #app{visibility:visible}
+  .scrim{display:none}
+  .sheet{left:calc(var(--side) + env(safe-area-inset-left,0px));padding-left:0;border-left:1px solid var(--border);box-shadow:none;animation:none}
+  html.kb .sheet-handle{padding-top:var(--safe-top)}
+  .docview{left:calc(var(--side) + env(safe-area-inset-left,0px));padding-left:0;border-left:1px solid var(--border)}
+  .vbanner,.rmpill{left:calc(var(--side) + 8px)}
+  /* Tower: what waits | the open one */
+  #screenTower.thumbing{display:grid;grid-template-columns:clamp(240px,34%,340px) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr)}
+  #screenTower.thumbing>*{grid-column:1/3}
+  #screenTower.thumbing>#towerHandin{max-height:40vh;overflow-y:auto}
+  #screenTower.thumbing>#towerWait{grid-area:4/1/5/2;overflow-y:auto;overscroll-behavior:contain;padding:4px 12px 16px;border-right:1px solid var(--border)}
+  #screenTower.thumbing>#towerThumb{grid-area:4/2/5/3}
+  .wait-row{display:block;width:100%;min-height:var(--tap);margin:0 0 8px;padding:10px 12px;text-align:left;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:calc(12px*var(--round))}
+  .wait-row.urgent{border-left:3px solid var(--red)}
+  .wait-title{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+  .wait-meta{display:block;margin-top:4px;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+  /* the open one, and the marker of the arrow keys */
+  #deck .card.is-open,.wait-row.is-open{background:var(--card-hi);border-color:var(--accent)}
+  .key-at{outline:2px solid var(--accent);outline-offset:2px}
+  #deck .card,#deck .group-head,#inboxList .card{scroll-margin:150px 0 24px}
+}
 </style>
 </head>
 <body>
@@ -1141,9 +1206,13 @@ html[data-turns=block] .ts{margin-left:4px}
     </div></div>
     <div class="thint" id="towerNotice" role="status" hidden></div>
     <div class="tower" id="towerHandin" hidden></div>
+    <nav class="tower" id="towerWait" aria-label="Waiting on you" hidden></nav>
     <div class="thumb tower" id="towerThumb" hidden></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
+
+  <!-- beside the sessions on a wide screen while none is open (the tablet rules show it) -->
+  <div class="wide-empty" hidden><div>Choose a session on the left.</div><div><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close · <kbd>r</kbd> to the text field</div></div>
 
   <!-- bottom tabs -->
   <div class="tabbar">
@@ -1177,29 +1246,31 @@ html[data-turns=block] .ts{margin-left:4px}
 
 <!-- ?v= matches CACHE in sw.js; bump both on any web change. Without it a
      phone can pair a fresh index.html with a stale cached app.js. -->
-<script src="/version.js?v=92"></script>
-<script src="/viewport.js?v=92"></script>
-<script src="/pulse.js?v=92"></script>
-<script src="/runbang.js?v=92"></script>
-<script src="/runner.js?v=92"></script>
-<script src="/armdiag.js?v=92"></script>
-<script src="/pair.js?v=92"></script>
-<script src="/thread.js?v=92"></script>
-<script src="/subagents.js?v=92"></script>
-<script src="/markdown.js?v=92"></script>
-<script src="/gestures.js?v=92"></script>
-<script src="/photos.js?v=92"></script>
-<script src="/sentfile.js?v=92"></script>
-<script src="/network.js?v=92"></script>
-<script src="/backlog.js?v=92"></script>
-<script src="/gatodo.js?v=92"></script>
-<script src="/recovery.js?v=92"></script>
-<script src="/taps.js?v=92"></script>
-<script src="/choices.js?v=92"></script>
-<script src="/askshare.js?v=92"></script>
-<script src="/thumbcard.js?v=92"></script>
-<script src="/handin.js?v=92"></script>
-<script src="/towerdraft.js?v=92"></script>
-<script src="/app.js?v=92"></script>
+<script src="/version.js?v=95"></script>
+<script src="/viewport.js?v=95"></script>
+<script src="/pulse.js?v=95"></script>
+<script src="/runbang.js?v=95"></script>
+<script src="/runner.js?v=95"></script>
+<script src="/armdiag.js?v=95"></script>
+<script src="/pair.js?v=95"></script>
+<script src="/thread.js?v=95"></script>
+<script src="/subagents.js?v=95"></script>
+<script src="/markdown.js?v=95"></script>
+<script src="/gestures.js?v=95"></script>
+<script src="/photos.js?v=95"></script>
+<script src="/sentfile.js?v=95"></script>
+<script src="/network.js?v=95"></script>
+<script src="/backlog.js?v=95"></script>
+<script src="/gatodo.js?v=95"></script>
+<script src="/recovery.js?v=95"></script>
+<script src="/taps.js?v=95"></script>
+<script src="/choices.js?v=95"></script>
+<script src="/askshare.js?v=95"></script>
+<script src="/askgo.js?v=95"></script>
+<script src="/thumbcard.js?v=95"></script>
+<script src="/handin.js?v=95"></script>
+<script src="/wide.js?v=95"></script>
+<script src="/towerdraft.js?v=95"></script>
+<script src="/app.js?v=95"></script>
 </body>
 </html>

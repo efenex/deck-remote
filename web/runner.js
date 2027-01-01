@@ -839,12 +839,49 @@
       });
       v.onVis = () => {
         if (document.visibilityState === 'visible') { if (v.back.isConnected) wakeOn(v); return; }
-        if (v.row && v.row.input.value) { wipe(v); v.row.msg.textContent = 'The row is empty again: the phone was locked, or you were in another app.'; }
+        const typed = v.row && v.row.input.value;
+        wipe(v);
+        if (typed) v.row.msg.textContent = 'The row is empty again: the phone was locked, or you were in another app.';
       };
       document.addEventListener('visibilitychange', v.onVis);
+      const vv = root.visualViewport;
+      if (vv) {
+        v.onKeys = () => settleKeys(v);
+        v.onPan = () => fitKeys(v);
+        vv.addEventListener('resize', v.onKeys);
+        vv.addEventListener('scroll', v.onPan);
+      }
       show(v);
       render(v, { gate: null, top: null, conn: {} });
       loop(v);
+    }
+
+    // Keyboard up: iOS keeps the page as tall as before, so the buttons at the sheet's foot stand behind the keys. The overlay takes
+    // the visible area then, measured and corrected as the session sheet does it (app.js applyViewport), and gives it back after.
+    function fitKeys(v) {
+      const vv = root.visualViewport, V = root.DeckViewport, s = v.back.style;
+      if (!vv || !V) return;
+      const was = v.back.classList.contains('rmkb');
+      // only for the row's own field: under any other one the sheet stays as it was
+      const up = !v.over && v.back.isConnected && (was || (!!v.row && document.activeElement === v.row.input)) && V.keyboardUp(vv, root.innerHeight, document.documentElement.clientHeight);
+      v.back.classList.toggle('rmkb', up);
+      v.back.classList.toggle('rmlow', up && vv.height < 420); // a small phone: the box stops at three lines
+      if (!up) { s.top = s.height = s.bottom = ''; return; }
+      if (!was) s.top = Math.max(0, vv.offsetTop) + 'px';
+      s.height = vv.height + 'px';
+      s.bottom = 'auto';
+      const top = parseFloat(s.top) || 0;
+      s.top = V.sheetTop(top, v.back.getBoundingClientRect().top, V.visibleTop(vv, document.documentElement.getBoundingClientRect().top)) + 'px';
+    }
+    // iOS moves in steps and does not always say when it is done
+    function settleKeys(v) {
+      const step = () => {
+        fitKeys(v);
+        if (v.row && v.back.classList.contains('rmkb') && document.activeElement === v.row.input) reach(v.row);
+      };
+      step();
+      (v.settling || []).forEach(clearTimeout);
+      v.settling = [100, 300, 600].map((ms) => setTimeout(step, ms));
     }
 
     async function loop(v) {
@@ -866,7 +903,7 @@
       loop(v);
     }
 
-    function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; if (!v.over) wakeOn(v); }
+    function show(v) { if (!v.back.isConnected) document.body.append(v.back); v.pill.hidden = true; if (!v.over) wakeOn(v); fitKeys(v); }
     function hide(v) { wipe(v); if (v.over) { drop(v); return; } v.back.remove(); v.pill.hidden = false; wakeOff(v); }
     function drop(v) { // the operator closed an ended view
       v.back.remove();
@@ -903,7 +940,67 @@
     }
 
     // --- the script that runs: what it asks, the row, stop ---
-    function wipe(v) { if (v.row) v.row.input.value = ''; }
+    // The row has two fields, and only the one of this question stands there: a box that grows for an answer that shows, one line
+    // and an eye for a hidden one. Whether it is hidden is the question's word, never the field's type: the eye changes that.
+    const BREAKS = /[\r\n\u2028\u2029]+/;
+    const oneLine = (t) => t.split(BREAKS).filter(Boolean).join(' ');
+    function wipe(v) {
+      const r = v.row;
+      if (!r) return;
+      eye(r, false);
+      r.word.value = r.long.value = '';
+      r.lines.hidden = true;
+      grow(r);
+    }
+    function eye(r, on) {
+      const i = r.word, type = on ? 'text' : 'password';
+      if (i.type !== type) {
+        const had = document.activeElement === i, a = i.selectionStart, b = i.selectionEnd;
+        i.type = type;
+        if (had) i.setSelectionRange(a, b);
+      }
+      r.eye.setAttribute('aria-pressed', String(on));
+      r.eye.setAttribute('aria-label', on ? 'Hide what I typed' : 'Show what I typed');
+    }
+    function fit(r, hidden) {
+      const was = r.input, next = hidden ? r.word : r.long;
+      r.eye.hidden = !hidden;
+      if (was === next) return;
+      const had = document.activeElement === was, text = was.value, at = was.selectionStart, to = was.selectionEnd;
+      eye(r, false);
+      next.value = hidden ? oneLine(text) : text;
+      was.value = '';
+      r.slot.insertBefore(next, was); // the new one takes the focus while the old one still stands, or iOS shuts the keyboard
+      if (had) next.focus();
+      was.remove();
+      r.input = next;
+      grow(r);
+      r.lines.hidden = true;
+      // a hidden field holds one line: the lines are put together, and he is told
+      if (hidden && BREAKS.test(text)) say(r, 'The lines were put together: a hidden field holds one line. Look with the eye before you send.');
+      else count(r);
+      if (had) next.setSelectionRange(at, to);
+    }
+    function say(r, words, join) {
+      r.linesText.textContent = words;
+      r.join.hidden = !join;
+      r.lines.hidden = false;
+    }
+    // The script reads one line. More of them in the box are said, and nothing is sent until he has decided.
+    function count(r) {
+      const n = r.input === r.long ? r.long.value.split(/\r\n|[\r\n\u2028\u2029]/).length : 1;
+      if (n > 1) say(r, 'This has ' + n + ' lines. The script reads one line, so it is not sent like this.', true);
+      else r.lines.hidden = true;
+    }
+    // about two lines to about five, with the text: the CSS holds both ends
+    function grow(r) {
+      const t = r.long;
+      t.style.height = '';
+      if (t.value && t.scrollHeight) t.style.height = t.scrollHeight + 2 + 'px';
+    }
+    const reach = (r) => r.send.scrollIntoView({ block: 'nearest' });
+    // a press that leaves the focus, and so the keyboard, where it is
+    const keep = (b) => b.addEventListener('mousedown', (e) => e.preventDefault());
 
     function drawAsk(v, a) {
       const route = !!(v.gate && v.gate.input_route === true);
@@ -921,6 +1018,7 @@
         const ended = !v.over || v.ended;
         const words = v.unsure ? (ended ? 'The script ended. ' : '') + "I don't know whether your last answer was sent." : !half ? '' : ended ? 'The script ended. Nothing was sent.' : 'What you typed was not sent.';
         v.row = null; v.askOn = false; v.unsure = ''; v.settled = ''; v.stopping = null;
+        if (v.onKeys) v.onKeys(); // no field any more, and a removed one says no blur everywhere
         v.askBox.replaceChildren(...(words ? [el('div', 'rbwarn', words)] : []));
         return;
       }
@@ -933,16 +1031,17 @@
       const r = v.row;
       if (a.over && r.input.value) { wipe(v); r.msg.textContent = 'What you typed was not sent.'; }
       const moved = r.a && r.a.ticket !== a.ticket;
+      if (moved) eye(r, false); // shut at the start of every question
       if (r.input.value && moved) {
         r.msg.textContent = 'The question changed. Look before you send.';
-        if (r.input.type === 'password' && a.type === 'text') { wipe(v); r.msg.textContent = 'The question changed, and what you type would show. The row is empty again.'; }
+        if (r.a.type === 'password' && a.type === 'text') { wipe(v); r.msg.textContent = 'The question changed, and what you type would show. The row is empty again.'; }
       }
       if (v.unsure && a.last && a.last === v.unsure.slice(0, 8)) { v.unsure = ''; v.settled = SENT; v.openTurn = v.turn; }
       if (v.unsure) settleSend(v);
       const shut = !!v.unsure || v.turn < v.openTurn; // an older look still shows the ticket that tower took back
       if (v.settled && !shut) { r.msg.textContent = a.over && v.settled === NOT_SENT ? 'It was not sent.' : v.settled; v.settled = ''; }
       r.a = a;
-      r.input.type = a.type;
+      fit(r, a.type === 'password');
       r.head.textContent = a.head;
       if (v.stopping) drawStopping(v);
       r.until.textContent = v.stopping ? '' : (v.conn.closed ? 'This ask was closed. The script goes on. ' : '') + a.until;
@@ -950,6 +1049,7 @@
       draw(r.text, a.text);
       r.text.hidden = r.says.hidden = !a.text || !!v.stopping;
       const folded = a.fold && !r.opened && !r.input.value, none = !!v.stopping || a.over;
+      if (folded || none) eye(r, false);
       r.openBtn.hidden = !folded || none;
       r.box.hidden = folded || none;
       r.signed.hidden = folded || none;
@@ -998,14 +1098,55 @@
       r.text = tag(el('pre', 'rbline', ''), 'ask-text');
       r.signed = tag(el('div', 'rbnote', ''), 'ask-signed');
       draw(r.signed, 'asks you: ' + v.m.file.asks);
-      r.input = tag(document.createElement('input'), 'ask-input');
-      r.input.type = 'password';
-      r.input.className = 'rmword';
-      r.input.autocomplete = 'off';
-      r.input.setAttribute('autocorrect', 'off');
-      r.input.setAttribute('autocapitalize', 'off');
-      r.input.spellcheck = false;
-      r.input.setAttribute('aria-label', 'Answer to the script');
+      const field = (name) => {
+        const i = tag(document.createElement(name), 'ask-input');
+        i.className = 'rmword';
+        i.autocomplete = 'off';
+        i.setAttribute('autocorrect', 'off');
+        i.setAttribute('autocapitalize', 'off');
+        i.spellcheck = false;
+        i.setAttribute('writingsuggestions', 'false');
+        i.setAttribute('aria-label', 'Answer to the script');
+        i.addEventListener('focus', () => settleKeys(v)); // the keys may be up already, or on their way
+        i.addEventListener('blur', () => settleKeys(v)); // on their way out, and iOS may not say when they are gone
+        return i;
+      };
+      r.word = field('input');
+      r.word.type = 'password';
+      r.word.addEventListener('input', () => { if (!r.word.value) r.lines.hidden = true; });
+      r.word.addEventListener('paste', (e) => { // a break at the end is dropped by the field, and so not sent
+        const t = e.clipboardData ? e.clipboardData.getData('text') : '';
+        if (BREAKS.test(t.replace(/[\r\n\u2028\u2029]+$/, ''))) say(r, 'What you pasted had more than one line, and a hidden field holds one. Look with the eye before you send.');
+      });
+      r.long = field('textarea');
+      r.long.rows = 2;
+      r.long.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) e.preventDefault(); });
+      r.long.addEventListener('beforeinput', (e) => { if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') e.preventDefault(); });
+      r.long.addEventListener('input', () => {
+        const was = r.long.style.height, said = r.lines.hidden;
+        grow(r);
+        count(r);
+        if (r.long.style.height !== was || r.lines.hidden !== said) reach(r); // Send moved: keep it in sight
+      });
+      r.input = r.word;
+      r.eye = tag(el('button', 'rbeye', ''), 'ask-eye');
+      r.eye.type = 'button';
+      keep(r.eye);
+      r.eye.addEventListener('click', () => eye(r, r.word.type === 'password'));
+      r.linesText = el('span', '', '');
+      r.join = tag(el('button', 'tbtn', 'Join into one line'), 'ask-join');
+      keep(r.join);
+      r.join.addEventListener('click', () => {
+        r.long.value = oneLine(r.long.value);
+        r.msg.textContent = '';
+        grow(r);
+        count(r);
+      });
+      r.lines = tag(el('div', 'rbwarn rblines', ''), 'ask-lines');
+      r.lines.setAttribute('role', 'status');
+      r.lines.append(r.linesText, r.join);
+      r.lines.hidden = true;
+      eye(r, false);
       r.send = tag(el('button', 'tbtn tprimary', 'Send'), 'ask-send');
       r.empty = tag(el('button', 'tbtn', 'Send empty'), 'ask-empty');
       r.send.addEventListener('click', () => sendRow(v, false));
@@ -1017,7 +1158,9 @@
       const btns = el('div', 'rbbtns');
       btns.append(r.empty, r.send);
       r.box = el('div', '');
-      r.box.append(r.input, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
+      r.slot = el('div', 'rbfield');
+      r.slot.append(r.input, r.eye);
+      r.box.append(r.slot, r.lines, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
       r.openBtn = tag(el('button', 'tbtn', 'Type something'), 'ask-open');
       r.openBtn.addEventListener('click', () => { r.opened = true; drawAsk(v, r.a); });
       const more = el('div', 'rbbtns');
@@ -1034,6 +1177,7 @@
       let text = r.input.value;
       if (empty && text) { r.msg.textContent = 'The row is not empty. Nothing was sent.'; return; }
       if (!empty && !text) { r.msg.textContent = 'The row is empty. To send only Enter, use "Send empty".'; return; }
+      if (r.input === r.long && BREAKS.test(text)) { count(r); r.msg.textContent = 'Not sent: the script reads one line. Join the lines, or change the text.'; return; }
       const body = { elevation: v.elevation, run: a.run, ticket: a.ticket, text };
       wipe(v);
       text = '';
@@ -1242,6 +1386,12 @@
       v.over = true;
       clearTimeout(v.timer);
       document.removeEventListener('visibilitychange', v.onVis);
+      if (v.onKeys) {
+        root.visualViewport.removeEventListener('resize', v.onKeys);
+        root.visualViewport.removeEventListener('scroll', v.onPan);
+        (v.settling || []).forEach(clearTimeout);
+        fitKeys(v); // v.over: the overlay is the whole page again
+      }
       wakeOff(v);
       v.lost = lost(v.m, reason);
       v.ended = !v.lost && (ranOut(v.ran) || ((v.top && v.top.items) || []).some((it) => it.run && (v.cur ? it.run.id === v.cur.id : !v.before.has(it.run.id)) && ranOut(it.run)));

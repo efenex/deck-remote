@@ -197,6 +197,8 @@
     history: new Map(),       // id -> {loaded, hasMore, loading} scroll-back paging state
     pushConfig: null,         // {enabled, publicKey}
     openSheetId: null,        // session id whose sheet is open
+    get wide() { return !!(wideQuery && wideQuery.matches); }, // panes side by side (wide.js)
+    look: null,               // what he had seen of it when he came (startLook)
     view: {},                 // {label, hidden}: agent-deck TUI filter applied server-side
     allSessions: new Map(),   // unfiltered list, kept only while a synced view filter hides rows (inbox/toast/sheet lookups)
     showAll: false,           // bypass that filter for this visit (?all=1)
@@ -324,6 +326,101 @@
   // ---------------------------------------------------------------------------
   // Tab navigation
   // ---------------------------------------------------------------------------
+  // A tablet on its side (wide.js, and the last block of the style sheet): the sessions stay beside what
+  // is open. Everything here does nothing on a smaller screen.
+  const wideQuery = window.DeckWide && window.matchMedia ? window.matchMedia(window.DeckWide.MEDIA) : null;
+  const keys = { list: 'deck', at: '' };  // the marker of the arrow keys: in which list, on which row
+  const unsent = new Map();               // session id -> the text in its field when another one was opened
+  // A session lies over the whole app on a phone, and over the page beside the sessions on a tablet.
+  function layers() {
+    const open = !!$('#sheet'), w = state.wide;
+    $('#app').inert = open && !w;
+    ['#screenInbox', '#screenSettings', '#screenTower'].forEach((s) => { $(s).inert = open && w; });
+    if (w) paintMarks();
+  }
+  // Chosen photos exist only in the open session: they are not dropped by a tap beside it.
+  function mayLeave() {
+    if (!$('#sheet .photo-preview')) return true;
+    toast('Photos are not sent yet', 'Send or remove them first.');
+    return false;
+  }
+  function closeViewers() {
+    if (!$('#sfView').hidden) closeSentFile();
+    if (!$('#docView').hidden) { docv.stack.length = 0; docBack(); }
+  }
+  function pickSession(id) {
+    if (!state.wide) { openSheet(id); return; }
+    const same = state.openSheetId === id && $('#sheet');
+    if (!same && !mayLeave()) return;
+    closeViewers();
+    keys.list = 'deck'; keys.at = ''; // the arrows go on from what is open
+    if (!same) openSheet(id); else paintMarks();
+  }
+  function pickTab(tab) {
+    if (state.wide) {
+      if (tab !== 'deck' && $('#sheet')) { if (!mayLeave()) return; closeSheet(); }
+      closeViewers();
+      keys.list = tab === 'tower' ? 'wait' : tab === 'inbox' ? 'inbox' : 'deck'; keys.at = '';
+    }
+    showTab(tab);
+    if (state.wide) paintMarks();
+  }
+  function pickAsk(id) {
+    keys.list = 'wait'; keys.at = '';
+    if (!thumb.show(id)) paintMarks();
+  }
+
+  const LISTS = { deck: '#deck .card,#deck .group-head', wait: '#towerWait .wait-row', inbox: '#inboxList .notif' };
+  const rowId = (n) => n.dataset.ask || n.dataset.id || 'group:' + $('.tree', n).textContent;
+  function paintMarks() {
+    for (const [list, sel] of Object.entries(LISTS)) $$(sel).forEach((n) => {
+      const id = rowId(n);
+      n.classList.toggle('key-at', list === keys.list && id === keys.at);
+      if (list !== 'inbox') n.classList.toggle('is-open', id === (list === 'deck' ? state.openSheetId : thumb && thumb.current()));
+    });
+  }
+  // The list beside the sessions that the arrows can go to, if it is in sight.
+  const mainList = () => ($('#sheet') ? '' : !$('#screenInbox').hidden ? 'inbox' : !$('#screenTower').hidden && !$('#towerWait').hidden ? 'wait' : '');
+  const FIELD = 'input,textarea,select,[contenteditable]', CONTROL = 'button,a[href],summary,[tabindex]';
+  function onKey(e) {
+    if (!state.wide || $('#app').hidden) return;
+    const on = document.activeElement, has = (sel) => !!(on && on.matches && on.matches(sel));
+    const does = DeckWide.action(e, { typing: has(FIELD), onControl: has(CONTROL), busy: !!$('.rbback') || !$('#docView').hidden || !$('#sfView').hidden });
+    if (!does) return;
+    if (keys.list !== 'deck' && keys.list !== mainList()) { keys.list = 'deck'; keys.at = ''; } // it is not in sight any more
+    const rows = () => $$(LISTS[keys.list]), marked = () => rows().find((n) => rowId(n) === keys.at);
+    if (does === 'open' && !marked()) return;
+    e.preventDefault();
+    if (does === 'blur') { on.blur(); return; }
+    if (does === 'close') { if ($('#sheet')) { if (mayLeave()) closeSheet(); } else { keys.at = ''; paintMarks(); } return; }
+    if (does === 'write') { toField(); return; }
+    if (does === 'open') { if (keys.list === 'wait') pickAsk(keys.at); else marked().click(); return; }
+    if (has(CONTROL)) on.blur(); // or Enter would press what was tapped last, not open what is marked
+    if (does === 'left' || does === 'right') {
+      const to = does === 'left' ? 'deck' : mainList();
+      if (!to || to === keys.list) return;
+      keys.list = to; keys.at = '';
+    }
+    const ids = rows().map(rowId);
+    const from = keys.at || (keys.list === 'deck' ? state.openSheetId : keys.list === 'wait' && thumb.current()) || '';
+    keys.at = does === 'up' || does === 'down' ? DeckWide.step(ids, from, does === 'up' ? -1 : 1) : ids.includes(from) ? from : ids[0] || '';
+    paintMarks();
+    if (marked()) marked().scrollIntoView({ block: 'nearest' });
+  }
+  // To the text field of what is open. An ask has its field in the list view.
+  function toField() {
+    if ($('#sheet')) { $('#composerInput').focus(); return; }
+    if ($('#screenTower').hidden) return;
+    const id = !$('#towerThumb').hidden && thumb.current();
+    if (id) askInList(id);
+    const box = $$('#towerList textarea[data-ask]').find((b) => !id || b.dataset.ask === id);
+    if (box) box.focus();
+  }
+  if (wideQuery) {
+    document.addEventListener('keydown', onKey, true); // before the viewers' own Escape, which then closes only them
+    wideQuery.addEventListener('change', () => { layers(); applyViewport(); if (tower.loaded) paintTowerView(); });
+  }
+
   function showTab(tab) {
     // Leaving the inbox marks what was shown as read (dots stay during the visit).
     if (tab !== 'inbox' && !$('#screenInbox').hidden && inbox.loaded) markInboxSeen();
@@ -1678,21 +1775,48 @@
     copy: (text, btn) => towerCopy(text, btn),
     ran: (a) => towerRan(a),
     changed: paintChoiceBoxes,
-    toList: (id) => {
-      tower.view = 'list'; // for now: the next visit opens as it was set
-      tower.localFold.set('section:waiting', false);
-      tower.localFold.set('ask:' + id, false);
-      renderTower(true);
-      const card = $$('#towerList .tcard').find((c) => { const t = $('.tid', c); return t && t.textContent === id; });
-      if (card) card.scrollIntoView({ block: 'start' });
-    },
+    toList: askInList, painted: () => { if (state.wide) paintMarks(); },
   }) : null;
+  function askInList(id) {
+    tower.view = 'list'; // for now: the next visit opens as it was set
+    tower.localFold.set('section:waiting', false);
+    tower.localFold.set('ask:' + id, false);
+    renderTower(true);
+    const card = $$('#towerList .tcard').find((c) => { const t = $('.tid', c); return t && t.textContent === id; });
+    if (card) card.scrollIntoView({ block: 'start' });
+  }
+  // On a tablet: all that waits, beside the card that is open.
+  let waitDrawn = '';
+  function paintWait(asks, on) {
+    const box = $('#towerWait');
+    if (!box) return; // the page of before an update, from the cache, with this script
+    box.hidden = !on;
+    if (!on) return;
+    const rows = asks.map((it) => {
+      const out = !it.hold && it.choices_rev ? choiceStore.outcome(it.id, it.choices_rev) : '';
+      return { id: it.id, urgent: it.status === 'urgent', title: DeckMarkdown.unmarked(it.summary || it.text || it.head || it.id),
+        meta: [it.id, it.status === 'urgent' ? 'urgent' : '', it.hold ? 'on hold' : out === 'answered' ? 'answered' : out === 'unsure' ? 'not confirmed' : ''].filter(Boolean).join(' · ') };
+    });
+    const now = JSON.stringify(rows);
+    if (now !== waitDrawn) { // else a tap could lose its row while the finger is down
+      waitDrawn = now;
+      box.replaceChildren(...(rows.length ? rows : [null]).map((r) => {
+        if (!r) return el('div', 'thint', 'Nothing waits for you.');
+        const b = el('button', 'wait-row' + (r.urgent ? ' urgent' : ''));
+        b.type = 'button'; b.dataset.ask = r.id;
+        b.append(el('span', 'wait-title', r.title), el('span', 'wait-meta', r.meta));
+        b.addEventListener('click', () => pickAsk(r.id));
+        return b;
+      }));
+    }
+    paintMarks();
+  }
   function paintTowerView() {
     const can = !!(thumb && tower.model && tower.act && choiceStore.supported);
     const asks = can ? ((tower.model.sections || []).find((s) => s.id === 'waiting') || { items: [] }).items.filter((it) => it.kind === 'ask') : [];
     // once marks were seen it stays: answering the last marked ask must not swap the screen
     if (window.DeckThumb && window.DeckThumb.defaultView(asks) === 'one') tower.viewDefault = 'one';
-    const view = tower.view || tower.viewDefault, one = can && view === 'one';
+    const view = tower.view || (can && state.wide ? 'one' : tower.viewDefault), one = can && view === 'one';
     const bar = $('#towerView');
     bar.hidden = !can;
     $$('.seg-opt', bar).forEach((b) => b.classList.toggle('on', b.dataset.v === view));
@@ -1700,6 +1824,7 @@
     $('#towerList').hidden = one;
     $('#towerThumb').hidden = !one;
     if (one) thumb.update(asks);
+    paintWait(asks, one && state.wide);
   }
   $('#towerView').addEventListener('click', (e) => {
     const b = e.target.closest && e.target.closest('.seg-opt');
@@ -2344,7 +2469,7 @@
     finally { btn.disabled = false; btn.classList.remove('busy'); btn.setAttribute('aria-busy', 'false'); }
   }
   $('#towerRefresh').addEventListener('click', () => refreshButton($('#towerRefresh'), 'Tower refresh', () => reloadTower(true)));
-  $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  $$('.tab').forEach((t) => t.addEventListener('click', () => pickTab(t.dataset.tab)));
   $('#goRefresh').addEventListener('click', () => refreshButton($('#goRefresh'), 'Deck refresh', () => loadSessions(false, true)));
 
   // ---------------------------------------------------------------------------
@@ -2585,7 +2710,8 @@
     try { await readTowerOverview(); } catch (_) {}
   }
 
-  function renderInbox() {
+  function renderInbox() { drawInbox(); if (state.wide) paintMarks(); }
+  function drawInbox() {
     const list = $('#inboxList');
     if (!list) return;
     const bar = $('#inboxFilter');
@@ -2687,7 +2813,7 @@
     return showSession(id, note);
   }
   function showSession(id, note) {
-    showTab('deck');
+    if (!state.wide) showTab('deck'); // on a tablet it lies beside the sessions, over the page he came from
     if (state.openSheetId !== id || !$('#sheet')) openSheet(id);
     if (note) sayClosed(note);
     return true;
@@ -2926,7 +3052,8 @@
     deck.appendChild(chip);
   }
 
-  function renderDeck() {
+  function renderDeck() { drawDeck(); if (state.wide) paintMarks(); }
+  function drawDeck() {
     const deck = $('#deck');
     const all = Array.from(state.sessions.values());
 
@@ -3097,7 +3224,7 @@
       card.appendChild(r);
     }
 
-    card.addEventListener('click', () => openSheet(s.id));
+    card.addEventListener('click', () => pickSession(s.id));
     return card;
   }
 
@@ -3125,9 +3252,11 @@
     const scrim = $('#scrim');
     const sheet = $('#sheet');
     if (scrim) scrim.remove();
+    const field = state.wide && $('#composerInput');
+    if (field && field.value && $('.send-btn', sheet).getAttribute('aria-busy') !== 'true') unsent.set(state.openSheetId, field.value); // not one that is on its way
     if (sheet) sheet.remove();
-    $('#app').inert = false;
     state.openSheetId = null;
+    layers();
     applyViewport(); // release modal keyboard layout even if iOS omits its final resize
     // remove session deep-link param
     const url = new URL(location.href);
@@ -3294,6 +3423,7 @@
     dropSeek(); // he opened something himself
     if ($('#sheet')) closeSheet();
     state.openSheetId = id;
+    startLook(id);
     markSeen(id);
 
     const scrim = el('div', 'scrim');
@@ -3306,10 +3436,11 @@
     document.body.appendChild(sheet);
     // The deck remains behind the modal sheet during viewport pans. It must
     // neither receive stray touches nor participate in keyboard focus traversal.
-    $('#app').inert = true;
+    layers();
 
     sheet.innerHTML = sheetHeadHTML(s);
     buildDetailSheet(sheet, s);
+    if (unsent.has(id)) { $('#composerInput').value = unsent.get(id); unsent.delete(id); $('.composer', sheet).updateSend(); }
     applyViewport();
   }
 
@@ -3449,8 +3580,15 @@
     newPill.hidden = true;
     newPill.addEventListener('click', () => { convo.scrollTop = convo.scrollHeight; hideNewPill(); });
     sheet.appendChild(newPill);
+    const lookPill = el('button', 'new-pill look-pill', '↑ New replies');
+    lookPill.id = 'lookPill';
+    lookPill.type = 'button';
+    lookPill.hidden = true;
+    lookPill.addEventListener('click', () => goToLook(s.id));
+    sheet.appendChild(lookPill);
     convo.addEventListener('scroll', () => {
       if (convo.scrollHeight - convo.scrollTop - convo.clientHeight < 80) hideNewPill();
+      if (state.look) noteLook(s.id);
     }, { passive: true });
     // Dragging the thread dismisses the on-screen keyboard (touch only, so
     // desktop typing is untouched; the keyboard no longer hides the transcript
@@ -3965,7 +4103,8 @@
 
   // Map a history entry (role "user"|"reply"|"commentary", unix-seconds ts)
   // onto a convo turn. Commentary is reply-shaped but remains a distinct row.
-  function historyToTurn(m) {
+  function historyToTurn(m) { return Object.assign(historyTurn(m), m.id && { id: m.id }, m.sendId && { sendId: m.sendId, requestId: m.requestId }); }
+  function historyTurn(m) {
     if (m.role === 'bash') {
       return { role: 'bash', content: m.content || '', stdout: m.stdout || '', stderr: m.stderr || '', ts: m.ts, hist: true };
     }
@@ -3979,7 +4118,6 @@
     }
     if (m.role === 'file') {
       // SendUserFile card (sentfile.go). Never a reply bubble, even without a card body.
-      // content: never null, or the tail reconcile (newTailTurns) would re-append it every poll.
       return { role: 'file', file: m.file || { id: '', files: [] }, content: m.content || '', id: m.id, ts: m.ts, hist: true };
     }
     const role = m.role === 'user' ? 'me' : 'reply';
@@ -3998,6 +4136,7 @@
   async function loadHistory(id) {
     state.history.set(id, { loaded: 0, hasMore: false, loading: true });
     renderConvo(id);
+    const asked = Date.now();
     let r;
     try {
       r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) +
@@ -4022,9 +4161,8 @@
       // 'me' rows, SSE replies, errors) the transcript hasn't caught up with.
       // Re-appending the whole old thread duplicated it on every reopen.
       const conv = ensureConvo(id);
-      const merged = DeckThread.mergeFreshHistory(msgs.map(historyToTurn), conv);
-      conv.length = 0;
-      merged.forEach((e) => conv.push(e));
+      setConvo(conv, DeckThread.weave(conv, msgs.map(historyToTurn), 'all', !!(r && r.hasMore)));
+      newSinceLook(id, asked);
       state.history.set(id, { loaded: msgs.length, hasMore: !!(r && r.hasMore), loading: false });
       renderConvo(id);
       renderDeck();
@@ -4066,14 +4204,9 @@
     if (state.openSheetId !== id) return; // sheet closed while in flight
     const msgs = (r && r.messages) || [];
     const conv = ensureConvo(id);
-    // Prepend older messages ahead of the existing thread, after any leading
-    // note row so the "Full history" hint stays at the very top.
-    let insertAt = 0;
-    while (insertAt < conv.length && conv[insertAt].role === 'note') insertAt++;
     // The offset counts back from the newest message, so turns appended since
-    // the last page make this one overlap the thread's head: trim it.
-    const turns = DeckThread.trimOverlap(msgs.map(historyToTurn), conv.slice(insertAt));
-    conv.splice(insertAt, 0, ...turns);
+    // the last page make this one overlap the thread's head: weave knows them.
+    setConvo(conv, DeckThread.weave(conv, msgs.map(historyToTurn), 'older', !!(r && r.hasMore)));
     state.history.set(id, {
       loaded: hs.loaded + msgs.length,
       hasMore: !!(r && r.hasMore),
@@ -4095,10 +4228,7 @@
   // which never produce an SSE `reply` event here. The SSE fast-path is kept;
   // dedup-by-content below prevents collisions when both fire.
   //
-  // Dedup: map each tail message's role (user→'me', reply→'reply') and skip it
-  // if an existing convo entry of the SAME mapped role already has the same
-  // trimmed content. We deliberately do NOT key on `ts` — live SSE entries use
-  // millisecond Date.now()/1000 while transcript ts is whole seconds.
+  // Which row is known already, and where each one stands: thread.js weave.
   async function reconcileTranscriptTail(id) {
     if (state.openSheetId !== id) return;
     if (state.reconciling.has(id)) return; // coalesce overlapping reconciles
@@ -4111,41 +4241,40 @@
       ? (convo.scrollHeight - convo.scrollTop - convo.clientHeight) < 80
       : true;
 
-    let r;
+    const asked = Date.now(), conv = ensureConvo(id), was = conv.map(rowState).join();
+    const held = () => conv.filter((e) => e.hist).length;
+    let msgs, tail, whole, woven = null;
     try {
-      r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) +
-        '&limit=' + RECONCILE_TAIL + '&offset=0');
-    } catch (_) {
-      state.reconciling.delete(id);
-      return; // graceful: a poll-driven reconcile failing is a no-op
+      // A longer one, with all that is loaded, when the short one cannot tell where it belongs.
+      for (const limit of [RECONCILE_TAIL, Math.min(200, held() + 2 * RECONCILE_TAIL)]) {
+        const r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) + '&limit=' + limit + '&offset=0').catch(() => null);
+        if (!r || state.openSheetId !== id) return; // a poll that fails is a no-op; sheet closed while in flight
+        msgs = r.messages || []; // oldest-first
+        if (!msgs.length) return;
+        tail = msgs.map(historyToTurn); whole = !r.hasMore;
+        woven = DeckThread.weave(conv, tail, 'tail', !whole);
+        if (woven) break;
+      }
     } finally {
       state.reconciling.delete(id);
     }
-    if (state.openSheetId !== id) return; // sheet closed while in flight
-
-    const msgs = (r && r.messages) || []; // oldest-first
-    if (!msgs.length) return;
-    const conv = ensureConvo(id);
-
-    // One-for-one multiset dedup on turnKey across every role (bash rows too).
-    const tail = msgs.map(historyToTurn);
-    // The transcript showing a phone bubble's text is the proof of delivery.
-    const promoted = DeckThread.promoteDelivered(conv, tail);
-    const fresh = DeckThread.newTailTurns(conv, tail);
-    fresh.forEach((turn) => conv.push(turn));
-    const appended = fresh.length;
+    if (!woven) { loadHistory(id); return; } // more came than that (the phone slept long): no silent gap
+    const appended = DeckThread.missing(conv, tail).length;
+    setConvo(conv, woven);
+    const hsNow = state.history.get(id);
+    // Keep the scroll-back offset aligned with what the thread holds.
+    if (hsNow && whole) Object.assign(hsNow, { loaded: msgs.length, hasMore: false });
+    else if (hsNow) hsNow.loaded = held();
+    const line = newSinceLook(id, asked);
 
     if (!appended) { // common case: nothing new — cheap no-op
-      if (promoted) {
+      if (line || was !== conv.map(rowState).join()) {
         const keepT = convo ? convo.scrollTop : 0;
         renderConvo(id, { keepScroll: true });
         if (convo) convo.scrollTop = keepT;
       }
       return;
     }
-    // Keep the scroll-back offset aligned with what the thread holds.
-    const hsNow = state.history.get(id);
-    if (hsNow) hsNow.loaded += appended;
 
     if (nearBottom) {
       // User is at the live edge: render normally so it sticks to the bottom.
@@ -4161,6 +4290,58 @@
     }
     renderDeck(); // refresh the card's last-reply preview
   }
+
+  const rowState = (e) => [e.id || e.requestId || e.ts, e.status || '', e.ts].join(' ');
+  function setConvo(conv, rows) { conv.length = 0; rows.forEach((e) => conv.push(e)); }
+
+  // ----- what came since he last looked -----
+  // Per session the newest row that he had before him (at the end of the thread, with the app in front).
+  // When he comes back and the agent said more since, a line stands above the first new reply, and a button
+  // brings him there. Both stay until he has seen the line.
+  const LOOK_KEY = 'dr-looked';
+  const looked = (() => { try { return JSON.parse(localStorage.getItem(LOOK_KEY)) || {}; } catch (_) { return {}; } })();
+  // state.look = {id, at: when he came, mark: what he had seen, line: the mark the line stands at, seen}
+  function startLook(id) {
+    if (state.look && state.look.id === id && state.look.line && !state.look.seen) return; // the line from before still waits for him
+    state.look = { id, at: Date.now(), mark: looked[id] || null, fresh: true, line: null, seen: false };
+  }
+  // The first transcript read after he came decides; what comes while he watches is not "since". true: a new line.
+  function newSinceLook(id, asked) {
+    if (!state.look || state.look.id !== id || !state.look.fresh || asked < state.look.at) return false;
+    state.look.fresh = false;
+    if (DeckThread.sinceLook(ensureConvo(id), state.look.mark)) state.look.line = state.look.mark;
+    return !!state.look.line;
+  }
+  function noteLook(id) {
+    const convo = $('#convo'), line = state.look && state.look.line && $('#lookLine'), pill = $('#lookPill');
+    if (!convo || !pill || !state.look || state.look.id !== id || state.openSheetId !== id) return;
+    const front = document.visibilityState === 'visible';
+    if (line && front && !state.look.seen) {
+      const l = line.getBoundingClientRect(), c = convo.getBoundingClientRect();
+      if (l.bottom > c.top && l.top < c.bottom) state.look.seen = true;
+    }
+    pill.hidden = !line || state.look.seen;
+    if (!pill.hidden) pill.style.top = convo.offsetTop + 10 + 'px';
+    if (!front || state.look.fresh || (state.look.line && !state.look.seen)) return;
+    if (!DeckThread.nearBottom(convo.scrollHeight, convo.scrollTop, convo.clientHeight)) return;
+    const mark = DeckThread.lookMark(ensureConvo(id));
+    if (!mark || (looked[id] && looked[id].id === mark.id && looked[id].ts === mark.ts)) return;
+    looked[id] = mark;
+    const keep = Object.entries(looked).sort((a, b) => b[1].ts - a[1].ts).slice(0, 200);
+    try { localStorage.setItem(LOOK_KEY, JSON.stringify(Object.fromEntries(keep))); } catch (_) { /* this visit only */ }
+  }
+  async function goToLook(id) {
+    for (let n = 0; n < 10; n++) { // he was away long: the line belongs on an older page
+      const since = state.look && DeckThread.sinceLook(ensureConvo(id), state.look.line), hs = state.history.get(id);
+      if (!since || !since.before || !hs || !hs.hasMore || state.openSheetId !== id) break;
+      const had = hs.loaded;
+      await loadOlderHistory(id);
+      if ((state.history.get(id) || {}).loaded === had) break; // it did not come
+    }
+    const line = $('#lookLine');
+    if (line && state.look && state.look.id === id) { line.scrollIntoView({ block: 'start' }); state.look.seen = true; noteLook(id); }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.openSheetId) startLook(state.openSheetId); }, true);
 
   function showNewPill(n) {
     const pill = $('#newPill');
@@ -4187,7 +4368,9 @@
     if (state.openSheetId !== id) return;
     const convo = $('#convo');
     if (!convo) return;
-    const conv = ensureConvo(id);
+    const conv = DeckThread.settle(ensureConvo(id));
+    const since = state.look && state.look.id === id && state.look.line ? DeckThread.sinceLook(conv, state.look.line) : null;
+    const lineAt = since ? since.index : -1;
 
     // Measure before the rebuild clears the list: a reader scrolled back in time keeps
     // their place unless the caller says otherwise (opts.stick) or they were at the tail.
@@ -4204,6 +4387,7 @@
     }
 
     conv.forEach((e, i) => {
+      if (i === lineAt) { const l = el('div', 'look-line', 'New since you last looked'); l.id = 'lookLine'; convo.appendChild(l); }
       if (e.role === 'me') {
         // Full-width user row: dim '›' marker, plain text body.
         if (!e.receiptOnly) {
@@ -4268,11 +4452,11 @@
         // assistant text entries) into a single row. Codex commentary remains
         // discrete so intermediary progress is durably readable message by
         // message instead of being folded into the eventual final answer.
-        if (!e.kind && i > 0 && conv[i - 1].role === 'reply' && !conv[i - 1].kind) return;
+        if (!e.kind && i > 0 && i !== lineAt && conv[i - 1].role === 'reply' && !conv[i - 1].kind) return;
         let content = e.content;
         let last = e;
         let lastIdx = i;
-        for (let j = i + 1; !e.kind && j < conv.length && conv[j].role === 'reply' && !conv[j].kind; j++) {
+        for (let j = i + 1; !e.kind && j !== lineAt && j < conv.length && conv[j].role === 'reply' && !conv[j].kind; j++) {
           content += '\n\n' + conv[j].content;
           last = conv[j];
           lastIdx = j;
@@ -4339,6 +4523,7 @@
       convo.scrollTop = target;
       if (before.wasNear || (opts && opts.stick)) hideNewPill();
     }
+    if (state.look) noteLook(id);
   }
 
   // Escape-first markdown (web/markdown.js).
@@ -4370,13 +4555,16 @@
     const conv = ensureConvo(id);
     // The same text again after a send without an answer keeps its bubble and request id: the
     // server then says what became of it and sends nothing twice.
-    let bubble = conv.filter((e) => e.role === 'me').pop();
+    let bubble = conv.lastSent; // by itself, not by its place: its row can stand higher, or not be loaded
     const again = !!bubble && !!bubble.unanswered && bubble.content === text;
-    if (again) Object.assign(bubble, { queued: true, status: 'sent', error: '' });
-    else {
+    if (again) {
+      Object.assign(bubble, { queued: true, status: 'sent', error: '' });
+      if (!conv.includes(bubble)) conv.push(Object.assign(bubble, { hist: false }));
+    } else {
       bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent', requestId: 'req-' + DeckDrafts.randomId() };
       conv.push(bubble);
     }
+    conv.lastSent = bubble;
     bubble.unanswered = false;
     bubble.handover = true; // until the server says more than "accepted"
     bubble.sending = true;
@@ -4437,7 +4625,8 @@
   async function sendPhotos(id, caption, photos) {
     const text = caption || 'Please look at the attached photos.';
     const bubble = { role: 'me', content: text, images: photos.length, ts: Date.now() / 1000, queued: true, status: 'sent', retryable: false };
-    ensureConvo(id).push(bubble); renderConvo(id, { stick: true });
+    const conv = ensureConvo(id);
+    conv.push(bubble); conv.lastSent = bubble; renderConvo(id, { stick: true });
     const form = new FormData();
     form.append('sessionId', id); form.append('profile', CURRENT_PROFILE); form.append('text', text);
     photos.forEach((photo, i) => form.append('photos', photo.blob, 'photo-' + (i + 1) + '.jpg'));
@@ -5931,7 +6120,7 @@
       if (update.value) {
         // Session composers/photos and other open forms can be memory-only. A
         // reload must not silently throw them away; persisted Tower drafts also stay.
-        const editing = $('#sheet') || $$('textarea').some(ta => ta.value) ||
+        const editing = $('#sheet') || unsent.size || $$('textarea').some(ta => ta.value) ||
           $$('input').some(input => input.value !==
             (['quietStart', 'quietEnd'].includes(input.id) ? prefs[input.id] : input.defaultValue));
         if (editing) {
@@ -5970,7 +6159,7 @@
     loadInbox();
     checkVersion();
     setInterval(checkVersion, VERSION_RECHECK_MS);
-    initTower();
+    const towerStart = initTower();
     // Deep links from a tapped notification on a cold start (the service worker opens /?notif=<id>, or
     // /?session=<id> for pushes from older servers). Not after the lists: without a connection those take
     // their full time, and what he tapped is known by its id.
@@ -5982,6 +6171,12 @@
       openNotification(params.get('notif'), params.get('session'), params.get('kind'));
     } else if (params.has('session')) {
       openSession(params.get('session'));
+    } else if (params.has('tab')) { // a shortcut on the app's icon (manifest.webmanifest)
+      const u = new URL(location.href), tab = params.get('tab');
+      u.searchParams.delete('tab');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+      if (tab === 'inbox') showTab('inbox');
+      if (tab === 'tower') { if (tower.enabled) showTab('tower'); else towerStart.then(() => { if (tower.enabled && !$('#screenDeck').hidden && !$('#sheet')) showTab('tower'); }, () => {}); }
     }
     await Promise.all([loadProfiles(), loadSessions(true)]);
     if (CURRENT_PROFILE !== profile0) await loadSessions(true); // profile defaulted/reset by loadProfiles
