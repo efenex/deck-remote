@@ -293,6 +293,7 @@ type server struct {
 	imageOK     bool
 
 	sentTickets *sentTicketStore // sent-file open tickets (sentfile.go)
+	sentRefresh sync.Mutex       // held while the inbox checks its file cards
 }
 
 func newServer(cfg config, upstream *url.URL) *server {

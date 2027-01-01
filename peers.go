@@ -37,7 +37,7 @@ var (
 // with or without Claude Code's preamble, or the cross-session form). from is
 // the sender's id; name a display name when the envelope carries one.
 func parsePeer(body string) (from, name, text string, ok bool) {
-	s := body
+	s := strings.TrimSpace(stripPasted(body)) // agent-deck pastes what it sends
 	pre := false
 	if m := peerPreambleRE.FindString(s); m != "" {
 		s, pre = s[len(m):], true

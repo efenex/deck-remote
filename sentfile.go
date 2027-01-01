@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,13 +53,14 @@ const (
 	sentFileMaxBytes = 30 << 20 // serve cap (Claude's own upload limit is 30 MiB too)
 	sentTicketTTL    = 2 * time.Minute
 	sentScanKeep     = 256 // transcripts whose sent-file scan state is cached (LRU)
+	sentChainMax     = 200 // earlier transcripts looked at for one card
 )
 
 // sentFileType is the server-side table: the extension alone decides the
 // content type and how the phone shows it. The transcript's media_type is
 // never trusted.
 type sentFileType struct {
-	kind  string // html | image | pdf | text | download
+	kind  string // html | image | pdf | text | video | audio | download
 	ctype string
 }
 
@@ -85,11 +87,11 @@ var sentFileTypes = map[string]sentFileType{
 	".xlsx": {"download", "application/octet-stream"},
 	".docx": {"download", "application/octet-stream"},
 	".pptx": {"download", "application/octet-stream"},
-	".mp4":  {"download", "application/octet-stream"},
-	".mov":  {"download", "application/octet-stream"},
-	".mp3":  {"download", "application/octet-stream"},
-	".m4a":  {"download", "application/octet-stream"},
-	".wav":  {"download", "application/octet-stream"},
+	".mp4":  {"video", "video/mp4"},
+	".mov":  {"video", "video/quicktime"},
+	".mp3":  {"audio", "audio/mpeg"},
+	".m4a":  {"audio", "audio/mp4"},
+	".wav":  {"audio", "audio/wav"},
 }
 
 func sentTypeOf(name string) (sentFileType, bool) {
@@ -145,6 +147,7 @@ type sentScan struct {
 	off   int64
 	uses  map[string]sentUse
 	cards []sentCard
+	prev  []string // ids of the conversations a /clear ended to start this one
 }
 
 var sentScans = struct {
@@ -154,6 +157,7 @@ var sentScans = struct {
 
 var (
 	sufName     = []byte(`"SendUserFile"`)
+	sufDerived  = []byte(`"derived-from"`)
 	sufResultA  = []byte(`"toolUseResult"`)
 	sufResultB  = []byte(`"tool_use_id"`)
 	sufAssistA  = []byte(`"type":"assistant"`)
@@ -167,9 +171,16 @@ var (
 // first. The scan is incremental (a live transcript only appends) and decodes
 // only lines that can matter, so it stays cheap on a 100 MB transcript.
 func scanSentFiles(path string) ([]sentCard, error) {
+	cards, _, err := scanSentChain(path)
+	return cards, err
+}
+
+// scanSentChain is scanSentFiles plus the ids of the conversations that this one
+// continues after a /clear.
+func scanSentChain(path string) ([]sentCard, []string, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sentScans.mu.Lock()
 	st := sentScans.m[path]
@@ -193,16 +204,16 @@ func scanSentFiles(path string) ([]sentCard, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.size == fi.Size() && st.mtime.Equal(fi.ModTime()) && st.off > 0 {
-		return append([]sentCard(nil), st.cards...), nil
+		return append([]sentCard(nil), st.cards...), slices.Clone(st.prev), nil
 	}
 	if fi.Size() < st.off { // rewritten: start over
-		st.off, st.uses, st.cards = 0, map[string]sentUse{}, nil
+		st.off, st.uses, st.cards, st.prev = 0, map[string]sentUse{}, nil, nil
 	}
 	if err := st.advance(path); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	st.size, st.mtime = fi.Size(), fi.ModTime()
-	return append([]sentCard(nil), st.cards...), nil
+	return append([]sentCard(nil), st.cards...), slices.Clone(st.prev), nil
 }
 
 // advance reads complete lines from st.off on; a trailing partial line is left
@@ -224,6 +235,9 @@ func (st *sentScan) advance(path string) error {
 			break // EOF or a partial line still being written
 		}
 		st.off += int64(len(line))
+		if bytes.Contains(line, sufDerived) {
+			st.derivedLine(line, strings.TrimSuffix(filepath.Base(path), ".jsonl"))
+		}
 		st.line(bytes.TrimSpace(line))
 		if err != nil {
 			break
@@ -241,6 +255,34 @@ func (st *sentScan) line(line []byte) {
 	if len(st.uses) > 0 && (bytes.Contains(line, sufUserA) || bytes.Contains(line, sufUserB)) &&
 		bytes.Contains(line, sufResultB) {
 		st.resultLine(line)
+	}
+}
+
+// derivedLine records which conversations a /clear ended to start this one, as
+// Claude Code writes it near the top of the new transcript:
+//
+//	{"type":"derived-from","sessionId":"<this one>","sessions":[{"type":"claude_code_session","id":"<earlier>","via":"clear"}]}
+//
+// Two clears in a row put both ids in one line. Only "clear" stays within the
+// session: a fork, a resume or a subprocess can come from another one.
+func (st *sentScan) derivedLine(line []byte, self string) {
+	var l struct {
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+		Sessions  []struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			Via  string `json:"via"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(line, &l) != nil || l.Type != "derived-from" || l.SessionID != self {
+		return
+	}
+	for _, p := range l.Sessions {
+		if p.Type == "claude_code_session" && p.Via == "clear" && childNativeID.MatchString(p.ID) &&
+			p.ID != self && !slices.Contains(st.prev, p.ID) {
+			st.prev = append(st.prev, p.ID)
+		}
 	}
 }
 
@@ -827,6 +869,27 @@ func sentLexical(cfg docCfg, p string) string {
 // kernel's spelling of the open fd, refuses anything but a single-link regular
 // file within the cap, and compares size and sha256 with what was sent.
 func openSent(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docError) {
+	fh, fi, de := openSentSized(cfg, home, f)
+	if de != nil || f.sha == "" {
+		return fh, fi, de
+	}
+	fail := func(d *docError) (*os.File, os.FileInfo, *docError) { fh.Close(); return nil, nil, d }
+	h := sha256.New()
+	if _, e := io.Copy(h, io.LimitReader(fh, sentFileMaxBytes+1)); e != nil {
+		return fail(docErr(404, "not readable"))
+	}
+	if hex.EncodeToString(h.Sum(nil)) != f.sha {
+		return fail(docErr(409, "the file changed on disk since it was sent"))
+	}
+	if _, e := fh.Seek(0, io.SeekStart); e != nil {
+		return fail(docErr(404, "not readable"))
+	}
+	return fh, fi, nil
+}
+
+// openSentSized is openSent without the hash of the content, which is too much
+// work for only drawing a card.
+func openSentSized(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docError) {
 	real, root, de := resolveDoc(cfg, home, f.Path, "")
 	if de != nil {
 		if de.status == http.StatusUnsupportedMediaType {
@@ -870,19 +933,37 @@ func openSent(cfg docCfg, home string, f sentFile) (*os.File, os.FileInfo, *docE
 	if fi.Size() != f.Size {
 		return fail(docErr(409, "the file changed on disk since it was sent"))
 	}
-	if f.sha != "" {
-		h := sha256.New()
-		if _, e := io.Copy(h, io.LimitReader(fh, sentFileMaxBytes+1)); e != nil {
-			return fail(docErr(404, "not readable"))
-		}
-		if hex.EncodeToString(h.Sum(nil)) != f.sha {
-			return fail(docErr(409, "the file changed on disk since it was sent"))
-		}
-		if _, e := fh.Seek(0, io.SeekStart); e != nil {
-			return fail(docErr(404, "not readable"))
+	return fh, fi, nil
+}
+
+const sentGone = "the file is no longer there: it was moved or deleted after it was sent"
+
+// plainSentErr puts a bare "not found" in words for the operator.
+func plainSentErr(de *docError) *docError {
+	if de != nil && de.msg == "not found" {
+		return docErr(de.status, sentGone)
+	}
+	return de
+}
+
+// checkSent looks at the disk for every file that still says it can be opened,
+// so a card offers no button that the open call would refuse.
+func (s *server) checkSent(cards []sentCard, cfg docCfg) []sentCard {
+	for i := range cards {
+		for j := range cards[i].Files {
+			f := &cards[i].Files[j]
+			if !f.Openable {
+				continue
+			}
+			fh, _, de := openSentSized(cfg, s.cfg.homeDir, *f)
+			if de != nil {
+				f.Openable, f.Why = false, plainSentErr(de).msg
+				continue
+			}
+			fh.Close()
 		}
 	}
-	return fh, fi, nil
+	return cards
 }
 
 // ---- session lookup ----
@@ -909,7 +990,165 @@ func (s *server) sentCards(ctx context.Context, se sessionInfo) []sentCard {
 	if err != nil || len(cards) == 0 {
 		return nil
 	}
-	return annotateSent(cards, s.sentCfg(), sentHost())
+	cfg := s.sentCfg()
+	return s.checkSent(annotateSent(cards, cfg, sentHost()), cfg)
+}
+
+// sentHome returns the transcript of session se that holds card: tp, its
+// current one, or else an earlier one of the same session. After a /clear the
+// session writes a new transcript, while the inbox still shows its older cards.
+//
+// An earlier transcript counts only for a card in this server's own inbox under
+// this session's id. The entry names the transcript the watcher read it from;
+// for an entry from before that was recorded, the /clear links lead back to it.
+// Nothing here comes from the phone except the card's id. "" = not found.
+func (s *server) sentHome(se sessionInfo, tp, card string) string {
+	has := func(p string) (bool, []string) {
+		cards, prev, err := scanSentChain(p)
+		return err == nil && slices.ContainsFunc(cards, func(c sentCard) bool { return c.ID == card }), prev
+	}
+	found, prev := has(tp)
+	if found {
+		return tp
+	}
+	if s.push == nil {
+		return ""
+	}
+	n, ok := s.push.sentEntry(se.ID, card)
+	if !ok {
+		return ""
+	}
+	if n.TranscriptID != "" {
+		if !childNativeID.MatchString(n.TranscriptID) {
+			return ""
+		}
+		if p := findTranscript(n.TranscriptID, se.Path); p != "" {
+			if ok, _ := has(p); ok {
+				return p
+			}
+		}
+		return ""
+	}
+	seen := map[string]bool{}
+	for looked := 0; len(prev) > 0 && looked < sentChainMax; looked++ {
+		id := prev[0]
+		prev = prev[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		p := findTranscript(id, se.Path)
+		if p == "" {
+			continue
+		}
+		// A transcript that ended before the card was sent cannot hold it, nor can those before it.
+		if fi, err := os.Stat(p); err != nil || fi.ModTime().Unix() < n.File.Ts {
+			continue
+		}
+		ok, older := has(p)
+		if ok {
+			return p
+		}
+		prev = append(prev, older...)
+	}
+	return ""
+}
+
+// sentEntry is the inbox entry that shows card of session.
+func (pm *pushManager) sentEntry(session, card string) (notification, bool) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for _, n := range pm.notifs {
+		if n.Kind == "file" && n.SessionID == session && n.File != nil && n.File.ID == card {
+			return n, true
+		}
+	}
+	return notification{}, false
+}
+
+// Why a card's file cannot be fetched although it may still be there.
+const (
+	sentNoSession    = "its session is no longer in the list"
+	sentNoTranscript = "the conversation it was sent in can no longer be read"
+)
+
+// sentRefreshWait is how long the inbox waits for its file cards to be checked.
+var sentRefreshWait = 2 * time.Second
+
+// refreshSentSoon is refreshSent with a limit on the wait: the session list and a
+// first look through long transcripts can take seconds just after a start. Then
+// the inbox comes with the cards as they were stored; the check goes on, and the
+// next read has its result. The open call checks everything by itself.
+func (s *server) refreshSentSoon(ctx context.Context, list []cardWire) []cardWire {
+	if !slices.ContainsFunc(list, func(w cardWire) bool { return w.File != nil }) || !s.sentRefresh.TryLock() {
+		return list
+	}
+	done := make(chan []cardWire, 1)
+	go func() {
+		defer s.sentRefresh.Unlock()
+		ctx, cancel := cliCtx(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		fresh := slices.Clone(list)
+		s.refreshSent(ctx, fresh)
+		done <- fresh
+	}()
+	select {
+	case fresh := <-done:
+		return fresh
+	case <-time.After(sentRefreshWait):
+		return list
+	}
+}
+
+// refreshSent replaces the file cards of inbox entries, which are as old as the
+// push, by what the open call would do now.
+func (s *server) refreshSent(ctx context.Context, list []cardWire) {
+	ctx = withPaneMemory(ctx) // the inbox does not wait for a tmux slot
+	sessions, err := s.listSessions(ctx)
+	if err != nil {
+		return // nothing is known: leave the cards as they are
+	}
+	cfg := s.sentCfg()
+	current := map[string]string{}
+	for i := range list {
+		n := &list[i]
+		if n.File == nil {
+			continue
+		}
+		at := slices.IndexFunc(sessions, func(se sessionInfo) bool { return se.ID == n.SessionID })
+		if at < 0 {
+			n.File = closedSent(*n.File, sentNoSession)
+			continue
+		}
+		se := sessions[at]
+		tp, known := current[se.ID]
+		if !known {
+			tp = s.sentTranscript(ctx, se)
+			current[se.ID] = tp
+		}
+		if tp == "" {
+			n.File = closedSent(*n.File, sentNoTranscript)
+			continue
+		}
+		cards, _ := scanSentFiles(s.sentHome(se, tp, n.File.ID))
+		c := slices.IndexFunc(cards, func(c sentCard) bool { return c.ID == n.File.ID })
+		if c < 0 {
+			n.File = closedSent(*n.File, sentNoTranscript)
+			continue
+		}
+		n.File = &s.checkSent(annotateSent(cards[c:c+1], cfg, sentHost()), cfg)[0]
+	}
+}
+
+// closedSent is card without anything to open, and why.
+func closedSent(card sentCard, why string) *sentCard {
+	card.Files = slices.Clone(card.Files)
+	for i := range card.Files {
+		if f := &card.Files[i]; f.Openable {
+			f.Openable, f.Why = false, why
+		}
+	}
+	return &card
 }
 
 // mergeSentRows splices file rows into a history list by timestamp. When older
@@ -965,7 +1204,8 @@ func (s *server) watchSentFiles(ctx context.Context, se sessionInfo, sw *sessWat
 	}
 	for _, c := range stepSentWatch(sw, p, annotateSent(cards, s.sentCfg(), sentHost())) {
 		cc := c
-		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc, wire: fileWireBody})
+		s.push.send(pushPayload{Title: se.Title, Body: sentBody(c), SessionID: se.ID, Kind: "file", File: &cc, wire: fileWireBody,
+			transcript: strings.TrimSuffix(filepath.Base(p), ".jsonl")})
 	}
 }
 
@@ -1112,7 +1352,7 @@ func findSentFile(transcript, card string, index int) (sentFile, *docError) {
 
 var sentCardRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// POST /api/rc/sentfile/open {session, card, index} → {url, kind, name, size}.
+// POST /api/rc/sentfile/open {session, card, index} → {url, kind, type, name, size}.
 // Behind authDoc (device token with doc/act, header-only bearer, operator via
 // serve). The response URL carries a 2-minute ticket for that one file.
 func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
@@ -1149,6 +1389,9 @@ func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "no transcript for this session")
 		return
 	}
+	if home := s.sentHome(se, tp, body.Card); home != "" {
+		tp = home
+	}
 	f, de := findSentFile(tp, body.Card, body.Index)
 	if de != nil {
 		logf(de.status, "", de.msg)
@@ -1162,7 +1405,7 @@ func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fh, fi, de := openSent(s.sentCfg(), s.cfg.homeDir, f)
-	if de != nil {
+	if de = plainSentErr(de); de != nil {
 		logf(de.status, f.Path, de.msg)
 		httpError(w, de.status, de.msg)
 		return
@@ -1177,7 +1420,7 @@ func (s *server) handleSentFileOpen(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"url":  "/api/rc/sentfile/raw/" + raw + "/" + urlPathEscape(f.Name),
-		"kind": t.kind, "name": f.Name, "size": fi.Size(),
+		"kind": t.kind, "type": t.ctype, "name": f.Name, "size": fi.Size(),
 	})
 }
 
@@ -1237,7 +1480,7 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fh, fi, de := openSent(s.sentCfg(), s.cfg.homeDir, f)
-	if de != nil {
+	if de = plainSentErr(de); de != nil {
 		httpError(w, de.status, de.msg)
 		return
 	}
@@ -1264,7 +1507,7 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	case "download":
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", `attachment; filename="`+asciiName(f.Name)+`"`)
-	default:
+	default: // image, text, video, audio: ServeContent answers a player's range requests
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", "inline")
 	}

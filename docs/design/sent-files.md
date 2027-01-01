@@ -52,14 +52,32 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
 - **Thread:** `/api/rc/history` splices the cards in by timestamp. This works for both
   transcript-parsed and recall-served history.
 - **Inbox:** the watcher baselines each Claude session's cards when it first sees the session.
-  After that, each new card pushes a `file` entry that carries the card.
+  After that, each new card pushes a `file` entry that carries the card and the id of the
+  transcript it was read from. Each time the inbox is read, `refreshSent` replaces the stored
+  card by what the open call would do now: a file that is gone or changed, or whose session or
+  transcript can no longer be found, says so and offers no button.
+
+### After a `/clear`
+
+A `/clear` starts a new transcript, so an older card is not in the session's current one.
+`sentHome` then looks for the card in an earlier transcript of the same session, under these rules:
+
+- This server's own inbox has a `file` entry for that session id and that `tool_use` id. Without
+  one nothing earlier is looked at.
+- The entry names its transcript. An entry from before that was recorded has no name; for it the
+  links that Claude Code writes near the top of a new transcript lead back:
+  `{"type":"derived-from","sessionId":…,"sessions":[{"type":"claude_code_session","id":…,"via":"clear"}]}`.
+  Only `via: "clear"` is followed. A fork, a resume or a subprocess can come from another session.
+- The card is read from that transcript again, with every check below. The inbox entry itself
+  never yields a path.
 
 ## Open
 
 1. The phone sends `{session, card, index}` to `POST /api/rc/sentfile/open`. It never sends a
    path. The route sits behind `authDoc`: a device token with `doc`/`act`, a header-only bearer,
    and the operator via serve.
-2. The server finds the session and its transcript, then the card by `tool_use` id. It takes the
+2. The server finds the session and its transcript (or an earlier one, see "After a `/clear`"),
+   then the card by `tool_use` id. It takes the
    path from that call's `input.files`, matched to the result attachment Claude Code validated
    (`pathValidated`). A relative input path is resolved against the `cwd` of the tool_use line;
    the card then carries the attachment's absolute path.
@@ -94,10 +112,30 @@ the file cannot open here, it shows `on <host>: <path> — <why>`.
 | image | .png .jpg .jpeg .gif .webp | `sandbox; default-src 'none'; …` | `<img>` |
 | pdf | .pdf | `default-src 'none'; frame-ancestors 'self'` (browser PDF viewers refuse a sandbox) | iframe, no sandbox |
 | text | .md .txt .json .csv .tsv .yaml .yml | `sandbox; default-src 'none'; …`, served as text/plain | iframe `sandbox=""` |
-| download | .svg .zip .gz .tgz .xlsx .docx .pptx .mp4 .mov .mp3 .m4a .wav | `sandbox; …`, `Content-Disposition: attachment` | download |
+| video | .mp4 .mov | `sandbox; default-src 'none'; …`, inline, `video/mp4` or `video/quicktime` | `<video>` |
+| audio | .mp3 .m4a .wav | `sandbox; default-src 'none'; …`, inline, `audio/mpeg`, `audio/mp4` or `audio/wav` | `<audio>` |
+| download | .svg .zip .gz .tgz .xlsx .docx .pptx | `sandbox; …`, `Content-Disposition: attachment` | name, size and buttons; never shown |
 
 Every response also sets `nosniff`, `no-store`, `Referrer-Policy: no-referrer` and
 `Cross-Origin-Resource-Policy: same-origin`. SVG is download-only because it can carry script.
+
+The extension alone picks the row, and `nosniff` holds the browser to it: HTML that is named
+`x.mp4` is a video that does not play, never a page.
+
+### Passing a file on
+
+In the iPhone home-screen app a link to a file replaces the whole app by the file page of iOS,
+which has no way back. So there no link to a file is followed, and "Open in tab" and Save are hidden.
+The viewer shows the file, or its name and size, and fetches it into memory. When it is there, a
+Share button appears for the share sheet (Save to Files, Save Video): iOS opens that sheet only on a
+tap that did not have to wait. At most 30 MiB, the server's own limit; a larger file has no button
+on its card. Back and Escape stop the fetch and drop the copy.
+
+A browser with a share sheet that is not the home-screen app gets Save beside Share. One without
+(most desktops) downloads a `download` type at once, as before; for video and audio it gets Save.
+
+A player asks for more of the file as it goes, also after the ticket's 2 minutes. The viewer then
+opens the file again, with every check, and continues at the same place.
 
 ### Why scripts are allowed in HTML
 
