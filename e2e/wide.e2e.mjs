@@ -244,3 +244,20 @@ test('the shortcuts on the icon open Tower and the Inbox', { timeout: 90e3 }, as
   await page.goto(base + '/?tab=nonsense');
   await page.locator('#screenDeck').waitFor();
 });
+
+test('the page of before the update with the script of after it: Tower still draws its answers', { timeout: 90e3 }, async (t) => {
+  const { page, base, errors, posts } = await open(t, { width: 390, height: 844 });
+  await page.route(base + '/', async (r) => {
+    const res = await r.fetch(), html = await res.text(), old = html.replace(/<nav[^>]*id="towerWait"[^>]*><\/nav>/, '').replace(/<script src="\/wide\.js[^>]*><\/script>/, '');
+    assert.ok(old.length < html.length - 80, 'both are taken out');
+    return r.fulfill({ response: res, body: old });
+  });
+  await page.goto(base + '/');
+  await page.locator('#tabTower').click();
+  await page.locator('#towerView [data-v="one"]').click();
+  await page.locator('.thumb-answers button').first().waitFor();
+  await page.locator('#towerView [data-v="list"]').click();
+  await page.locator('#towerList .tcard').first().waitFor();
+  assert.equal(await page.locator('#towerWait').count(), 0);
+  assert.deepEqual([errors, posts], [[], []]);
+});

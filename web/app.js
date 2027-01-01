@@ -1789,6 +1789,7 @@
   let waitDrawn = '';
   function paintWait(asks, on) {
     const box = $('#towerWait');
+    if (!box) return; // the page of before an update, from the cache, with this script
     box.hidden = !on;
     if (!on) return;
     const rows = asks.map((it) => {
