@@ -183,6 +183,7 @@
   //   word      () what a slow send waits for
   //   toList    (ask) shows that ask in the list, where everything works as before
   //   changed   () the store changed here: the buttons in the list and the Inbox are drawn again
+  //   painted   () the card was drawn again, maybe another one (the list beside it on a tablet)
   function mount(o) {
     const doc = o.doc, store = o.store, now = o.now || Date.now;
     const deck = createDeck();
@@ -489,6 +490,7 @@
       const m = o.host.querySelector('.thumb-main');
       m.dataset.ask = card ? card.ask : '';
       m.scrollTop = at;
+      if (o.painted) o.painted();
     }
 
     return {
@@ -498,6 +500,12 @@
       refresh: () => quiet(() => { if (o.host.hidden || !resync()) paint(); }),
       reload: () => load(deck.current()),
       current: () => deck.current(),
+      // The ask he points at in the list beside it. It only reads; false: nothing changed.
+      show(id) {
+        if (busy || id === deck.current() || !all.some((a) => a.id === id)) return false;
+        load(deck.show(id));
+        return true;
+      },
     };
 
     // What became of the answer to an open ask, as tower has it now: 'answered', 'unsure' or ''.

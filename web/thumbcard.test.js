@@ -344,3 +344,23 @@ test('the one-ask card keeps the word of a good run, whatever the state of the a
   assert.match(app, /const ran = towerRan\(it\)/);
   assert.match(app, /DeckRunBang\.askRan\(it, tower\.runLocal, tower\.host\)/); // the list and the card say the same words
 });
+
+test('show: the ask he points at comes in front and is only read; not while an answer goes out, and never an unknown one', async () => {
+  const r = rig([ask('a'), ask('b'), Object.assign(ask('c'), { hold: 'wait' })]);
+  await r.see();
+  assert.equal(r.thumb.show('b'), true); await tick();
+  assert.deepEqual([r.thumb.current(), /Q b/.test(r.text())], ['b', true]);
+  assert.deepEqual([r.thumb.show('b'), r.thumb.show('gone')], [false, false]);
+  r.thumb.show('c'); await tick();
+  await r.see(); // a refresh leaves it there, also on hold
+  assert.equal(r.thumb.current(), 'c');
+  r.thumb.show('a'); await tick();
+  await r.tap('yes');
+  r.thumb.show('b'); await tick(); // an answer that was chosen, but not sent, is gone with the card
+  assert.equal(r.button('Send'), undefined);
+  r.thumb.show('a'); await tick();
+  let done; r.reply = () => new Promise((ok) => { done = ok; });
+  await r.tap('yes'); await r.tap('Send');
+  assert.deepEqual([r.thumb.show('b'), r.thumb.current(), r.posts.length], [false, 'a', 1]);
+  done({}); await tick();
+});
