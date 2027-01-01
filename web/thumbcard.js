@@ -426,6 +426,8 @@
         const box = el('div', 'thumb-confirm');
         box.setAttribute('role', 'group');
         box.append(el('div', 'thumb-sends', 'Send “' + picked.reply + '”'), el('div', 'thumb-for', 'for “' + read(card).question + '”'));
+        const typed = o.typed && o.choices.typedNote(picked.reply, o.typed(id));
+        if (typed) box.append(el('div', 'tchoice-status warn', typed));
         const going = busy && store.view(id, card.choices_rev).text;
         if (busy && o.word && store.slow(id, now())) { const n = el('div', 'tchoice-status', o.word()); n.setAttribute('role', 'status'); box.append(n); }
         if (/^No connection/.test(going)) { const n = el('div', 'tchoice-status warn', 'No connection, sending again'); n.setAttribute('role', 'status'); box.append(n); }

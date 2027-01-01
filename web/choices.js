@@ -266,7 +266,7 @@
         b.textContent = confirming ? 'Tap again to confirm: ' + c.label : c.label;
         const tag = (text) => { const n = node('span', 'tchoice-tag'); n.textContent = text; b.append(n); };
         if (confirming && c.reply !== c.label) tag('sends: ' + c.reply);
-        if (confirming && other(c.reply, said)) tag('you already typed: ' + quote(said));
+        if (confirming && typedNote(c.reply, said)) tag(typedNote(c.reply, said));
         if (c.advice) tag('tower\u2019s advice');
         if (c.heavy) tag(confirming ? 'then Face ID' : 'Face ID');
       });
@@ -340,7 +340,9 @@
   const heldApi = (api, confirmFn) => (method, path, body, ...rest) => (method === 'POST' && /\/tower\/runner\/(start|gate)$/.test(path)
     ? held(api, confirmFn, path, body, 'Run it anyway?') : api(method, path, body, ...rest));
 
-  const api = { read, waits, createStore, box, held, heldApi, persist, isLost, ARM_MIN_MS, ARM_MAX_MS };
+  const typedNote = (reply, text) => (other(reply, text) ? 'you already typed: ' + quote(text) : '');
+
+  const api = { read, typedNote, waits, createStore, box, held, heldApi, persist, isLost, ARM_MIN_MS, ARM_MAX_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DeckChoices = api;
 }(typeof window !== 'undefined' ? window : globalThis));

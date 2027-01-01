@@ -109,7 +109,7 @@ const refusal = (code) => Object.assign(new Error('nothing was sent'), { status:
 function rig(asks) {
   const doc = page(), host = doc.createElement('div'), store = C.createStore();
   const r = { doc, store, asks, titles: {}, posts: [], faceID: [], reply: async () => ({}), clock: 1e6, repaints: 0 };
-  r.thumb = T.mount({ doc, host, store, choices: C, openPage() {}, copy() {}, toList() {}, now: () => r.clock, changed: () => { r.repaints++; },
+  r.thumb = T.mount({ doc, host, store, choices: C, openPage() {}, copy() {}, toList() {}, now: () => r.clock, typed: (id) => (r.typed || {})[id] || '', changed: () => { r.repaints++; },
     answer: async (body, a) => { r.posts.push(body); r.faceID.push(a.heavy); return r.reply(body); },
     api: async (method, url) => {
       const id = decodeURIComponent(url.split('ask=')[1]), a = r.asks.find((x) => x.id === id);
@@ -224,6 +224,20 @@ test('heavy, and not marked: the card says so and sends with Face ID; light does
   assert.doesNotMatch(r.text(), /Face ID/);
   await r.tap('yes'); await r.tap('Send');
   assert.deepEqual(r.faceID, [true, true, false]);
+});
+
+test('he typed another answer before: the card says so above Send, and not when it is the same one', async () => {
+  const r = rig([ask('a'), ask('b')]);
+  await r.see();
+  r.typed = { a: ' No ' };
+  await r.tap('yes');
+  assert.match(r.text(), /you already typed: No/);
+  await r.tap('No'); // the way back
+  await r.tap('no');
+  assert.doesNotMatch(r.text(), /already typed/);
+  await r.tap('Send');
+  await r.tap('yes');
+  assert.doesNotMatch(r.text(), /already typed/, 'another ask');
 });
 
 test('no connection: the card says that it sends again, and then one tap is enough', async () => {
