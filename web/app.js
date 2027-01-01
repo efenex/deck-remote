@@ -198,6 +198,7 @@
     pushConfig: null,         // {enabled, publicKey}
     openSheetId: null,        // session id whose sheet is open
     get wide() { return !!(wideQuery && wideQuery.matches); }, // panes side by side (wide.js)
+    look: null,               // what he had seen of it when he came (startLook)
     view: {},                 // {label, hidden}: agent-deck TUI filter applied server-side
     allSessions: new Map(),   // unfiltered list, kept only while a synced view filter hides rows (inbox/toast/sheet lookups)
     showAll: false,           // bypass that filter for this visit (?all=1)
@@ -3421,6 +3422,7 @@
     dropSeek(); // he opened something himself
     if ($('#sheet')) closeSheet();
     state.openSheetId = id;
+    startLook(id);
     markSeen(id);
 
     const scrim = el('div', 'scrim');
@@ -3577,8 +3579,15 @@
     newPill.hidden = true;
     newPill.addEventListener('click', () => { convo.scrollTop = convo.scrollHeight; hideNewPill(); });
     sheet.appendChild(newPill);
+    const lookPill = el('button', 'new-pill look-pill', '↑ New replies');
+    lookPill.id = 'lookPill';
+    lookPill.type = 'button';
+    lookPill.hidden = true;
+    lookPill.addEventListener('click', () => goToLook(s.id));
+    sheet.appendChild(lookPill);
     convo.addEventListener('scroll', () => {
       if (convo.scrollHeight - convo.scrollTop - convo.clientHeight < 80) hideNewPill();
+      if (state.look) noteLook(s.id);
     }, { passive: true });
     // Dragging the thread dismisses the on-screen keyboard (touch only, so
     // desktop typing is untouched; the keyboard no longer hides the transcript
@@ -4093,7 +4102,8 @@
 
   // Map a history entry (role "user"|"reply"|"commentary", unix-seconds ts)
   // onto a convo turn. Commentary is reply-shaped but remains a distinct row.
-  function historyToTurn(m) {
+  function historyToTurn(m) { return Object.assign(historyTurn(m), m.id && { id: m.id }, m.sendId && { sendId: m.sendId, requestId: m.requestId }); }
+  function historyTurn(m) {
     if (m.role === 'bash') {
       return { role: 'bash', content: m.content || '', stdout: m.stdout || '', stderr: m.stderr || '', ts: m.ts, hist: true };
     }
@@ -4107,7 +4117,6 @@
     }
     if (m.role === 'file') {
       // SendUserFile card (sentfile.go). Never a reply bubble, even without a card body.
-      // content: never null, or the tail reconcile (newTailTurns) would re-append it every poll.
       return { role: 'file', file: m.file || { id: '', files: [] }, content: m.content || '', id: m.id, ts: m.ts, hist: true };
     }
     const role = m.role === 'user' ? 'me' : 'reply';
@@ -4126,6 +4135,7 @@
   async function loadHistory(id) {
     state.history.set(id, { loaded: 0, hasMore: false, loading: true });
     renderConvo(id);
+    const asked = Date.now();
     let r;
     try {
       r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) +
@@ -4150,9 +4160,8 @@
       // 'me' rows, SSE replies, errors) the transcript hasn't caught up with.
       // Re-appending the whole old thread duplicated it on every reopen.
       const conv = ensureConvo(id);
-      const merged = DeckThread.mergeFreshHistory(msgs.map(historyToTurn), conv);
-      conv.length = 0;
-      merged.forEach((e) => conv.push(e));
+      setConvo(conv, DeckThread.weave(conv, msgs.map(historyToTurn), 'all', !!(r && r.hasMore)));
+      newSinceLook(id, asked);
       state.history.set(id, { loaded: msgs.length, hasMore: !!(r && r.hasMore), loading: false });
       renderConvo(id);
       renderDeck();
@@ -4194,14 +4203,9 @@
     if (state.openSheetId !== id) return; // sheet closed while in flight
     const msgs = (r && r.messages) || [];
     const conv = ensureConvo(id);
-    // Prepend older messages ahead of the existing thread, after any leading
-    // note row so the "Full history" hint stays at the very top.
-    let insertAt = 0;
-    while (insertAt < conv.length && conv[insertAt].role === 'note') insertAt++;
     // The offset counts back from the newest message, so turns appended since
-    // the last page make this one overlap the thread's head: trim it.
-    const turns = DeckThread.trimOverlap(msgs.map(historyToTurn), conv.slice(insertAt));
-    conv.splice(insertAt, 0, ...turns);
+    // the last page make this one overlap the thread's head: weave knows them.
+    setConvo(conv, DeckThread.weave(conv, msgs.map(historyToTurn), 'older', !!(r && r.hasMore)));
     state.history.set(id, {
       loaded: hs.loaded + msgs.length,
       hasMore: !!(r && r.hasMore),
@@ -4223,10 +4227,7 @@
   // which never produce an SSE `reply` event here. The SSE fast-path is kept;
   // dedup-by-content below prevents collisions when both fire.
   //
-  // Dedup: map each tail message's role (user→'me', reply→'reply') and skip it
-  // if an existing convo entry of the SAME mapped role already has the same
-  // trimmed content. We deliberately do NOT key on `ts` — live SSE entries use
-  // millisecond Date.now()/1000 while transcript ts is whole seconds.
+  // Which row is known already, and where each one stands: thread.js weave.
   async function reconcileTranscriptTail(id) {
     if (state.openSheetId !== id) return;
     if (state.reconciling.has(id)) return; // coalesce overlapping reconciles
@@ -4239,6 +4240,7 @@
       ? (convo.scrollHeight - convo.scrollTop - convo.clientHeight) < 80
       : true;
 
+    const asked = Date.now();
     let r;
     try {
       r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) +
@@ -4255,25 +4257,26 @@
     if (!msgs.length) return;
     const conv = ensureConvo(id);
 
-    // One-for-one multiset dedup on turnKey across every role (bash rows too).
-    const tail = msgs.map(historyToTurn);
-    // The transcript showing a phone bubble's text is the proof of delivery.
-    const promoted = DeckThread.promoteDelivered(conv, tail);
-    const fresh = DeckThread.newTailTurns(conv, tail);
-    fresh.forEach((turn) => conv.push(turn));
-    const appended = fresh.length;
+    const tail = msgs.map(historyToTurn), whole = !(r && r.hasMore);
+    const was = conv.map(rowState).join();
+    const woven = DeckThread.weave(conv, tail, 'tail', !whole);
+    if (!woven) { loadHistory(id); return; } // more came than one tail holds (the phone slept): no silent gap
+    const appended = DeckThread.missing(conv, tail).length;
+    setConvo(conv, woven);
+    const hsNow = state.history.get(id);
+    // Keep the scroll-back offset aligned with what the thread holds.
+    if (hsNow && whole) Object.assign(hsNow, { loaded: msgs.length, hasMore: false });
+    else if (hsNow) hsNow.loaded += appended;
+    const line = newSinceLook(id, asked);
 
     if (!appended) { // common case: nothing new — cheap no-op
-      if (promoted) {
+      if (line || was !== conv.map(rowState).join()) {
         const keepT = convo ? convo.scrollTop : 0;
         renderConvo(id, { keepScroll: true });
         if (convo) convo.scrollTop = keepT;
       }
       return;
     }
-    // Keep the scroll-back offset aligned with what the thread holds.
-    const hsNow = state.history.get(id);
-    if (hsNow) hsNow.loaded += appended;
 
     if (nearBottom) {
       // User is at the live edge: render normally so it sticks to the bottom.
@@ -4289,6 +4292,58 @@
     }
     renderDeck(); // refresh the card's last-reply preview
   }
+
+  const rowState = (e) => [e.id || e.requestId || e.ts, e.status || '', e.ts].join(' ');
+  function setConvo(conv, rows) { conv.length = 0; rows.forEach((e) => conv.push(e)); }
+
+  // ----- what came since he last looked -----
+  // Per session the newest row that he had before him (at the end of the thread, with the app in front).
+  // When he comes back and the agent said more since, a line stands above the first new reply, and a button
+  // brings him there. Both stay until he has seen the line.
+  const LOOK_KEY = 'dr-looked';
+  const looked = (() => { try { return JSON.parse(localStorage.getItem(LOOK_KEY)) || {}; } catch (_) { return {}; } })();
+  // state.look = {id, at: when he came, mark: what he had seen, line: the mark the line stands at, seen}
+  function startLook(id) {
+    if (state.look && state.look.id === id && state.look.line && !state.look.seen) return; // the line from before still waits for him
+    state.look = { id, at: Date.now(), mark: looked[id] || null, fresh: true, line: null, seen: false };
+  }
+  // The first transcript read after he came decides; what comes while he watches is not "since". true: a new line.
+  function newSinceLook(id, asked) {
+    if (!state.look || state.look.id !== id || !state.look.fresh || asked < state.look.at) return false;
+    state.look.fresh = false;
+    if (DeckThread.sinceLook(ensureConvo(id), state.look.mark)) state.look.line = state.look.mark;
+    return !!state.look.line;
+  }
+  function noteLook(id) {
+    const convo = $('#convo'), line = state.look && state.look.line && $('#lookLine'), pill = $('#lookPill');
+    if (!convo || !pill || !state.look || state.look.id !== id || state.openSheetId !== id) return;
+    const front = document.visibilityState === 'visible';
+    if (line && front && !state.look.seen) {
+      const l = line.getBoundingClientRect(), c = convo.getBoundingClientRect();
+      if (l.bottom > c.top && l.top < c.bottom) state.look.seen = true;
+    }
+    pill.hidden = !line || state.look.seen;
+    if (!pill.hidden) pill.style.top = convo.offsetTop + 10 + 'px';
+    if (!front || state.look.fresh || (state.look.line && !state.look.seen)) return;
+    if (!DeckThread.nearBottom(convo.scrollHeight, convo.scrollTop, convo.clientHeight)) return;
+    const mark = DeckThread.lookMark(ensureConvo(id));
+    if (!mark || (looked[id] && looked[id].id === mark.id && looked[id].ts === mark.ts)) return;
+    looked[id] = mark;
+    const keep = Object.entries(looked).sort((a, b) => b[1].ts - a[1].ts).slice(0, 200);
+    try { localStorage.setItem(LOOK_KEY, JSON.stringify(Object.fromEntries(keep))); } catch (_) { /* this visit only */ }
+  }
+  async function goToLook(id) {
+    for (let n = 0; n < 10; n++) { // he was away long: the line belongs on an older page
+      const since = state.look && DeckThread.sinceLook(ensureConvo(id), state.look.line), hs = state.history.get(id);
+      if (!since || !since.before || !hs || !hs.hasMore || state.openSheetId !== id) break;
+      const had = hs.loaded;
+      await loadOlderHistory(id);
+      if ((state.history.get(id) || {}).loaded === had) break; // it did not come
+    }
+    const line = $('#lookLine');
+    if (line && state.look && state.look.id === id) { line.scrollIntoView({ block: 'start' }); state.look.seen = true; noteLook(id); }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.openSheetId) startLook(state.openSheetId); }, true);
 
   function showNewPill(n) {
     const pill = $('#newPill');
@@ -4315,7 +4370,9 @@
     if (state.openSheetId !== id) return;
     const convo = $('#convo');
     if (!convo) return;
-    const conv = ensureConvo(id);
+    const conv = DeckThread.settle(ensureConvo(id));
+    const since = state.look && state.look.id === id && state.look.line ? DeckThread.sinceLook(conv, state.look.line) : null;
+    const lineAt = since ? since.index : -1;
 
     // Measure before the rebuild clears the list: a reader scrolled back in time keeps
     // their place unless the caller says otherwise (opts.stick) or they were at the tail.
@@ -4332,6 +4389,7 @@
     }
 
     conv.forEach((e, i) => {
+      if (i === lineAt) { const l = el('div', 'look-line', 'New since you last looked'); l.id = 'lookLine'; convo.appendChild(l); }
       if (e.role === 'me') {
         // Full-width user row: dim '›' marker, plain text body.
         if (!e.receiptOnly) {
@@ -4396,11 +4454,11 @@
         // assistant text entries) into a single row. Codex commentary remains
         // discrete so intermediary progress is durably readable message by
         // message instead of being folded into the eventual final answer.
-        if (!e.kind && i > 0 && conv[i - 1].role === 'reply' && !conv[i - 1].kind) return;
+        if (!e.kind && i > 0 && i !== lineAt && conv[i - 1].role === 'reply' && !conv[i - 1].kind) return;
         let content = e.content;
         let last = e;
         let lastIdx = i;
-        for (let j = i + 1; !e.kind && j < conv.length && conv[j].role === 'reply' && !conv[j].kind; j++) {
+        for (let j = i + 1; !e.kind && j !== lineAt && j < conv.length && conv[j].role === 'reply' && !conv[j].kind; j++) {
           content += '\n\n' + conv[j].content;
           last = conv[j];
           lastIdx = j;
@@ -4467,6 +4525,7 @@
       convo.scrollTop = target;
       if (before.wasNear || (opts && opts.stick)) hideNewPill();
     }
+    if (state.look) noteLook(id);
   }
 
   // Escape-first markdown (web/markdown.js).

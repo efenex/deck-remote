@@ -382,6 +382,9 @@
   .new-pill{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-bottom) + 150px);z-index:6;
     min-height:40px;padding:0 16px;border-radius:calc(20px*var(--round));border:1px solid var(--border-hi);background:var(--card-hi);
     color:var(--text);font-size:14px;font-weight:600;box-shadow:0 8px 20px rgba(0,0,0,.45)}
+  .look-pill{bottom:auto}
+  .look-line{display:flex;align-items:center;gap:10px;margin:14px 2px 6px;font-size:12.5px;font-weight:700;color:var(--st-new);scroll-margin-top:8px}
+  .look-line::before,.look-line::after{content:'';flex:1;border-top:1px solid currentColor;opacity:.5}
   .msg.err{border-left:2px solid var(--red);padding-left:8px;margin-left:1px}
   .msg.err .gutter{color:var(--red)}
   .msg.err .body{color:var(--red)}

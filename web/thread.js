@@ -88,58 +88,121 @@
   // taken when the PWA sends or receives; the transcript's can lag or lead).
   const SAME_TURN_SECS = 120;
 
-  // Re-seed a thread from a fresh history page. Rows that came from history
-  // (hist: true) are replaced by the fresh copy; live rows (sent from here,
-  // SSE replies, notes, errors) are kept after it unless the transcript has
-  // caught up with them. Matching is one-for-one and time-bounded, so an old
-  // "yes" in the transcript does not swallow a new "yes" still in flight.
   // Row IDs deck-remote and agent-deck share are native ones (Claude line
   // uuid, Codex item id). Each side synthesizes its own for queue-absorbed
-  // Claude prompts (queue:<ts>:<hash>, different ts and hash) and id-less rows
-  // (codex:/line: here, none in deck-remote's Codex history), so those never
-  // compare: a proven bubble then falls back to the time-bounded content match
-  // (it stays delivered: the owner proved it), instead of showing twice.
+  // Claude prompts (queue:<ts>:<hash>: the hash is of the text, the times are
+  // those of the queue and of the absorbed line, seconds apart) and for id-less
+  // rows (codex:/line: here, none in deck-remote's Codex history), which never compare.
   function nativeRowId(id) { return !!id && !/^(queue|codex|line):/.test(id); }
+  const QUEUE_ID = /^queue:(.+):([0-9a-f]+)$/, QUEUE_SKEW_MS = 10000;
+  function sameRowId(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const x = QUEUE_ID.exec(a), y = QUEUE_ID.exec(b);
+    return !!x && !!y && x[2] === y[2] && Math.abs(Date.parse(x[1]) - Date.parse(y[1])) <= QUEUE_SKEW_MS;
+  }
+  // Is transcript row f the landing of his own copy e? By the send itself: the server puts the send id
+  // on the row (phonelog.go markSends), or the receipt names the row.
+  function proves(e, f) {
+    if (e.sendId && f.sendId) return e.sendId === f.sendId;
+    return sameRowId(f.id, e.landedRowId);
+  }
+  // exact: one of the rows proves it, so the text does not count. Only without any proof (another harness,
+  // an older server) the text does, one for one and bounded in time.
   function rowMatch(e, f, exact) {
-    if (exact) return f.id === e.landedRowId;
+    if (exact) return proves(e, f);
     if (e.receiptOnly) return false; // no message content survived the reload
+    if (f.sendId && e.sendId) return false; // the row of another send
     if (e.landedRowId && nativeRowId(e.landedRowId) && nativeRowId(f.id)) return false;
     return sameEcho(e, f);
   }
 
-  function mergeFreshHistory(fresh, current) {
-    const used = new Set();
-    const claimed = new Map(current.filter(e => e.landedRowId).map(e => [e.landedRowId, e]));
-    const first = fresh.find((e) => e.ts);
-    const kept = current.filter((e) => {
-      if (e.hist && !e.sendId) return false;
-      // A delivered echo can have missed tail reconciliation (sheet closed),
-      // or predate the hist promotion fix. Once outside this history window it
-      // belongs on an older page, not after the newest reply. Keep unresolved
-      // sends regardless of age so queued/failed messages remain actionable.
-      if (e.role === 'me' && (e.status === 'delivered' || e.hist) && first && e.ts &&
-          e.ts < first.ts - SAME_TURN_SECS &&
-          (!e.landedRowId || !fresh.some(f => f.id === e.landedRowId))) return false;
-      if (e.role !== 'me' && e.role !== 'reply') return true;
-      const exact = !!e.landedRowId && fresh.some(f => f.id === e.landedRowId);
-      for (let i = fresh.length - 1; i >= 0; i--) {
-        const f = fresh[i];
-        if (claimed.has(f.id) && claimed.get(f.id) !== e) continue;
-        if (used.has(i) || !rowMatch(e, f, exact)) continue;
-        if (!exact && f.ts && e.ts && f.ts < e.ts - SAME_TURN_SECS) continue;
-        used.add(i);
-        if (e.sendId) {
-          Object.assign(f, e, { hist: true, ts: f.ts, id: f.id, content: f.content,
-            receiptOnly: false,
-            status: e.status === 'delivered' ? 'delivered' : 'seen', queued: false,
-            reason: e.status === 'delivered' ? 'Seen in the target transcript' : 'Content seen; delivery attribution is unverified',
-            redeliveryReason: '', error: '', statusTs: f.ts || e.statusTs });
-        }
-        return false;
-      }
-      return true;
+  // ----- the order of a thread: one list, one rule -----
+  // The transcript's rows stand in the transcript's own order. Everything else (his own copy of a message,
+  // a reply that came live, a note) stands at its time: a message at its landing, or at its sending as long
+  // as it has not landed. Its copy goes when the transcript has the row. So what landed is never below a
+  // later reply, and nothing is put at the end only because it was not recognised.
+  const hasLanded = (e) => e.role === 'me' && (!!e.hist || e.status === 'delivered' || e.status === 'seen');
+  const placeTime = (e) => (e.role === 'me' && e.status === 'delivered' && e.statusTs) || e.ts || (e.kind === 'no-history' ? -Infinity : Infinity);
+  function place(rows, own) {
+    const out = [], rest = own.map((e, i) => [placeTime(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let last = -Infinity; // a row picked up late has an early time: what counts is how far the list has come
+    rows.forEach((f) => {
+      if (f.ts > last) last = f.ts;
+      while (rest.length && rest[0][0] < last) out.push(rest.shift()[2]);
+      out.push(f);
     });
-    return fresh.concat(kept);
+    return out.concat(rest.map((x) => x[2]));
+  }
+  // Puts conv in order, in place: for an entry that was added or whose time changed. A receipt can come
+  // after its row was drawn: then his copy takes the place of that row.
+  function settle(conv) {
+    const own = conv.filter((e) => !e.hist);
+    const rows = conv.filter((e) => e.hist).map((f) => {
+      const i = f.role === 'me' && !f.sendId ? own.findIndex((e) => e.role === 'me' && proves(e, f)) : -1;
+      return i < 0 ? f : adopt(own.splice(i, 1)[0], f, true);
+    });
+    // What he sends now stands under what he was reading, also when his clock runs behind.
+    const last = rows.reduce((t, f) => Math.max(t, f.ts || 0), 0);
+    // A note without a time of its own gets that of what stands above it, once: it does not sink under later replies.
+    own.forEach((e) => { if (!e.ts && last && e.kind !== 'no-history') e.ts = last; if (e.role === 'me' && e.queued && !e.sendId && !e.placed) { e.placed = true; if (e.ts < last) e.ts = last; } });
+    const out = place(rows, own);
+    conv.length = 0;
+    out.forEach((e) => conv.push(e));
+    return conv;
+  }
+  // Which entry of the thread is this transcript row? Per row of the page an entry of conv, or null.
+  function pair(conv, page) {
+    const used = new Set();
+    const take = (f, ok) => { const all = conv.filter((x) => !used.has(x) && ok(x)), e = all.find((x) => x.sendId) || all[0]; if (e) used.add(e); return e || null; };
+    const out = page.map((f) => take(f, (e) => e === f || (e.hist && (f.id && e.id ? f.id === e.id : turnKey(e) === turnKey(f) && (!e.ts || !f.ts || e.ts === f.ts)))));
+    // a reply that came live, or a command he sent, has no id and another time; the row takes its place.
+    // A message with a delivery status is promoteDelivered's: by its send.
+    return out.map((e, i) => e || take(page[i], (x) => !x.hist && !x.status && x.content != null && turnKey(x) === turnKey(page[i]) && (!x.ts || !page[i].ts || page[i].ts >= x.ts - SAME_TURN_SECS)));
+  }
+
+  // The rows of a page that the thread does not have in any form.
+  function missing(conv, page) { const has = pair(conv, page); return page.filter((f, i) => !has[i]); }
+
+  // weave(conv, page, how, hasMore) -> the thread with a page of transcript rows in it, in order.
+  //   how      'all': the page is the newest and replaces what was loaded (opening); 'tail': the newest rows,
+  //            for a thread that is open; 'older': the page before what is loaded
+  //   hasMore  the transcript has rows before this page
+  // null (tail only, conv is untouched): more came than the page holds. Load with 'all' instead of leaving a gap.
+  function weave(conv, page, how, hasMore) {
+    if (how === 'tail' && !hasMore) how = 'all'; // it is the whole transcript (short, or just after /clear)
+    if (how === 'older' && !page.every((f) => f.id)) page = trimOverlap(page, conv.filter((e) => e.hist));
+    if (how === 'tail' && conv.some((e) => e.hist) && !pair(conv, page).some((e) => e && e.hist)) return null;
+    promoteDelivered(conv, page);
+    const ids = new Set(page.map((f) => f.id).filter(Boolean));
+    const found = pair(conv, page);
+    // a fresh row wins (a command gets its output later), but his own message keeps what is known of its send
+    const fresh = page.map((f, i) => (found[i] && found[i].hist && (found[i].sendId || (how !== 'all' && found[i].status)) ? found[i] : f));
+    const same = new Set(found.filter(Boolean));
+    const loaded = conv.filter((e) => e.hist && !same.has(e) && !ids.has(e.id));
+    const rows = how === 'all' ? fresh : how === 'older' ? fresh.concat(loaded) : loaded.concat(fresh);
+    const first = rows.find((f) => f.ts);
+    return place(rows, conv.filter((e) => !e.hist && !same.has(e) &&
+      // landed, and before what is loaded: it is on an older page, or in the conversation before /clear
+      !(hasLanded(e) && first && placeTime(e) < first.ts)));
+  }
+
+  // ----- what came since he last looked -----
+  const AGENT = { reply: 1, file: 1 };
+  // The newest transcript row, kept per session while the end of the thread is in sight.
+  function lookMark(conv) {
+    for (let i = conv.length - 1; i >= 0; i--) if (conv[i].hist && conv[i].ts) return { id: conv[i].id || '', ts: conv[i].ts };
+    return null;
+  }
+  // {index of the first new entry, before: the mark is on an older page}, or null.
+  function sinceLook(conv, mark) {
+    if (!mark || !mark.ts) return null;
+    const at = mark.id ? conv.findIndex((e) => e.hist && e.id === mark.id) : -1;
+    const fresh = (e, i) => !!AGENT[e.role] && e.kind !== 'commentary' && (at >= 0 ? i > at : e.ts > mark.ts);
+    const index = conv.findIndex(fresh);
+    if (index < 0) return null;
+    const first = conv.find((e) => e.hist && e.ts);
+    return { index, before: at < 0 && !!first && first.ts > mark.ts };
   }
 
   // Trim an older history page where it overlaps the thread's head. Paging is
@@ -157,26 +220,6 @@
     }
     return older;
   }
-
-  // Which tail turns (oldest-first, already mapped to convo turns) are missing
-  // from the thread? One-for-one multiset match on turnKey over every role, so a
-  // genuine repeat still counts but a row seen on the last poll (bash rows
-  // included) is not appended again.
-  function newTailTurns(conv, tail) {
-    const seen = new Map();
-    conv.forEach((e) => {
-      if (e.content == null) return;
-      const k = turnKey(e);
-      seen.set(k, (seen.get(k) || 0) + 1);
-    });
-    return tail.filter((t) => {
-      const k = turnKey(t);
-      const left = seen.get(k) || 0;
-      if (left > 0) { seen.set(k, left - 1); return false; }
-      return true;
-    });
-  }
-
 
   // ----- phone-message delivery status -----
   // A bubble the operator sent from the phone walks sent (server accepted) ->
@@ -200,6 +243,7 @@
       if (e) e.requestId = ev.requestId;
     }
     if (!e) return null;
+    if (e.hist && e.sendId && !e.status) return e; // a row that the transcript gave with its send: nothing more to learn
     // Positive agent-deck proof is monotonic. A later landed receipt may add
     // the row ID, but a weaker status must not take delivery back.
     if (e.status === 'delivered' && ev.state !== 'delivered') return e;
@@ -237,18 +281,37 @@
   // time-bounded and labelled seen (unverified), since a human may have typed
   // the same text. Adopt history ownership to avoid re-appending old echoes.
   // Returns how many bubbles changed, including already-delivered SSE echoes.
+  function adopt(e, f, exact) {
+    if (e.receiptOnly || e.images) {
+      // Keep the canonical references for later polls, without losing the
+      // image chip when this transcript represents attachments as text only.
+      e.images = f.images || photoCount(f.content) || e.images || 0;
+      e.content = f.content;
+      e.receiptOnly = false;
+    }
+    e.status = exact || e.landedRowId || e.status === 'delivered' ? 'delivered' : 'seen'; e.queued = false; e.error = ''; e.retryable = false;
+    e.reason = e.status === 'delivered' ? 'Seen in the target transcript' : 'Content seen; delivery attribution is unverified'; e.redeliveryReason = '';
+    if (f.ts) e.ts = e.statusTs = f.ts;
+    e.hist = true;
+    if (f.id) e.id = f.id;
+    if (f.origin) e.origin = f.origin;
+    return e;
+  }
   function promoteDelivered(conv, tail) {
     const used = new Set();
-    const photos = [];
     const recovered = [];
-    const claimed = new Map(conv.filter(e => e.landedRowId).map(e => [e.landedRowId, e]));
+    const owner = new Map(); // the rows that are proven to be one of his sends, one for one
+    const mine = conv.filter((e) => e.role === 'me'), theirs = tail.filter((f) => f.role === 'me');
+    const apart = (e, f) => (f.sendId || f.id === e.landedRowId ? 0 : Math.abs(Date.parse(QUEUE_ID.exec(f.id)[1]) - Date.parse(QUEUE_ID.exec(e.landedRowId)[1])));
+    mine.flatMap((e) => theirs.filter((f) => proves(e, f)).map((f) => [apart(e, f), e, f])).sort((a, b) => a[0] - b[0])
+      .forEach(([, e, f]) => { if (!owner.has(f) && ![...owner.values()].includes(e)) owner.set(f, e); });
     let n = 0;
     conv.forEach((e) => {
       if (e.role !== 'me' || (!e.hist && !e.status)) return;
-      const exact = !!e.landedRowId && tail.some(f => f.role === 'me' && f.id === e.landedRowId);
+      const exact = tail.some(f => owner.get(f) === e);
       for (let i = 0; i < tail.length; i++) {
         const f = tail[i];
-        if (used.has(i) || f.role !== 'me' || (claimed.has(f.id) && claimed.get(f.id) !== e)) continue;
+        if (used.has(i) || f.role !== 'me' || (owner.has(f) && owner.get(f) !== e)) continue;
         if (!rowMatch(e, f, exact)) continue;
         // Reserve rows already reconciled on an earlier poll, so the same
         // transcript "yes" cannot deliver another queued "yes" next time.
@@ -256,26 +319,8 @@
         if (!exact && f.ts && e.ts && f.ts < e.ts - SAME_TURN_SECS) continue;
         used.add(i);
         if (e.hist && (!exact || e.id === f.id)) return;
-        if (e.receiptOnly) {
-          recovered.push(e);
-          e.content = f.content;
-          e.images = f.images || photoCount(f.content);
-          e.receiptOnly = false;
-        }
-        if (e.images) {
-          // Keep the canonical references for later polls, without losing the
-          // image chip when this transcript represents attachments as text only.
-          e.content = f.content;
-          e.images = f.images || photoCount(f.content) || e.images;
-          photos.push(e);
-        }
-        e.status = e.landedRowId || e.status === 'delivered' ? 'delivered' : 'seen'; e.queued = false; e.error = ''; e.retryable = false;
-        e.reason = e.status === 'delivered' ? 'Seen in the target transcript' : 'Content seen; delivery attribution is unverified'; e.redeliveryReason = '';
-        if (f.ts) e.statusTs = f.ts;
-        e.hist = true;
-        if (f.id) e.id = f.id;
-        if (f.ts) e.ts = f.ts;
-        if (f.origin) e.origin = f.origin;
+        if (e.receiptOnly) recovered.push(e);
+        adopt(e, f, exact);
         n++;
         return;
       }
@@ -288,14 +333,6 @@
         Object.assign(row, e);
         conv.splice(conv.indexOf(e), 1);
       }
-    });
-    // A pre-fix echo may already sit after newer history. Move just the
-    // reconciled photos back before later transcript rows; leave pending sends
-    // and untimestamped notes alone rather than sorting the whole conversation.
-    photos.forEach((e) => {
-      const from = conv.indexOf(e);
-      const to = conv.findIndex((f, i) => i < from && f.hist && f.ts && e.ts && f.ts > e.ts);
-      if (to >= 0) { conv.splice(from, 1); conv.splice(to, 0, e); }
     });
     return n;
   }
@@ -470,7 +507,7 @@
     return Math.max(0, Math.min(before.top, scrollHeight));
   }
 
-  const api = { nearBottom, scrollAfterRender, NEAR_BOTTOM_PX, beginRedelivery, finishRedelivery, pendingRedeliveries, retryLabel, attentionChipLabel, answerProgressLabel, answerFailureLabel, mergeSessionRow, firstLine, foldSummary, newTailTurns, turnKey, photoCount, imagesLabel, bashBlockHTML, mergeFreshHistory, trimOverlap, applyAskState, promoteDelivered, sendStatusLabel, canRetry, awaitsOutcome };
+  const api = { nearBottom, scrollAfterRender, NEAR_BOTTOM_PX, beginRedelivery, finishRedelivery, pendingRedeliveries, retryLabel, attentionChipLabel, answerProgressLabel, answerFailureLabel, mergeSessionRow, firstLine, foldSummary, weave, missing, settle, lookMark, sinceLook, turnKey, photoCount, imagesLabel, bashBlockHTML, trimOverlap, applyAskState, promoteDelivered, sendStatusLabel, canRetry, awaitsOutcome };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckThread = api;
 })(typeof window !== 'undefined' ? window : globalThis);

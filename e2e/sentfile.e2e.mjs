@@ -131,7 +131,7 @@ test('SendUserFile card, sandboxed HTML viewer, storage + export bridge', { time
   const cards = page.locator('#convo .sentfile');
   await cards.nth(2).waitFor();
   // Interleaved by time after the text reply, each once, none rendered as a reply bubble; a few
-  // reconcile polls later there are still exactly three (file rows carry content for newTailTurns).
+  // reconcile polls later there are still exactly three (file rows are known by their call).
   await page.waitForTimeout(1500);
   const rows = await page.evaluate(() => [...document.querySelectorAll('#convo > .msg, #convo > .sentfile')].map((n) => n.className + ':' + (n.dataset.card || '')));
   assert.deepStrictEqual(rows, ['msg reply:', 'sentfile:toolu_big', 'sentfile:toolu_sheet', 'sentfile:toolu_pdf']);
