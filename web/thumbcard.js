@@ -312,6 +312,12 @@
       return passed.box;
     }
 
+    let went = { card: null, box: null };
+    function goBox() {
+      if (went.card !== card) went = { card, box: root.DeckGo.box(doc, card.ask, card.go, { api: o.api, live: () => now() >= deadUntil }) };
+      return went.box;
+    }
+
     function lineRow(b) {
       const wrap = el('div', 'thumb-line');
       wrap.append(el('div', 'thumb-where ' + b.where, b.where === 'laptop' ? 'laptop' : b.where === 'here' ? 'terminal on ' + (card.host || 'the server') : 'terminal'));
@@ -386,7 +392,8 @@
         if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, (b) => o.openPage(p, b, card), p.lines ? p.lines + (p.lines === 1 ? ' line' : ' lines') : '')); return; }
         m.append(el('p', 'thumb-nopage', name + ' cannot be opened here: ' + (p.why || 'not readable')));
       });
-      const pass = o.share && passBox();
+      const pass = o.share && passBox(), go = card.go && root.DeckGo && goBox();
+      if (go) m.append(go);
       if (pass) m.append(pass);
       const more = el('details', 'thumb-more');
       more.open = open;

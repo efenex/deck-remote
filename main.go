@@ -252,6 +252,7 @@ type server struct {
 	towerAsks  *towerStore    // state/asks.json: the title of an ask (tower_card.go)
 	towerMu    sync.Mutex
 	hand       *handStore   // answers that a device of the operator's brought (device_answers.go)
+	goLook     goLooks      // how a session on another machine stands (tower_go.go)
 	replyMu    sync.Mutex   // one answer to tower at a time, from its checks to the queue (handleTowerReply)
 	vaultHTTP  *http.Client // test seam for the Vault probe; nil = a 5 s client (tower_vaultprobe.go)
 	vaultProbe vaultProbeCache
@@ -413,6 +414,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/rc/arm-diag", s.auth(http.HandlerFunc(s.handleArmDiagGet)))
 	mux.Handle("POST /api/rc/tower/share/open", s.auth(s.authAct(http.HandlerFunc(s.handleShareOpen)))) // a file of an ask (tower_share.go)
 	mux.HandleFunc("GET "+shareRawPath+"{ticket}/{name}", s.handleShareRaw)                             // ticket-only
+	mux.Handle("GET /api/rc/tower/go", s.auth(s.authAct(http.HandlerFunc(s.handleTowerGo))))            // how a session that waits for a go stands (tower_go.go)
 	mux.Handle("GET /api/rc/tower/card", s.auth(s.authAct(http.HandlerFunc(s.handleTowerCard))))        // one ask as one card (tower_card.go)
 	// answers from another device of the operator (device_answers.go)
 	mux.Handle("POST /api/rc/handin/state", s.authHandin(s.handleHandState))

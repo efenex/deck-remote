@@ -34,6 +34,7 @@ const SHELL = [
   '/gatodo.js?v=90',
   '/towerdraft.js?v=90',
   '/askshare.js?v=90',
+  '/askgo.js?v=90',
   '/thumbcard.js?v=90',
   '/handin.js?v=90',
   '/taps.js?v=90',

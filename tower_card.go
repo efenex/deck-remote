@@ -49,6 +49,7 @@ type towerCard struct {
 	HoldLabel   string      `json:"hold_label"`
 	Pages       []cardPage  `json:"pages"`
 	Share       []shareView `json:"share,omitempty"`
+	Go          []goLink    `json:"go,omitempty"` // tower_go.go
 	Rev         string      `json:"card_rev"`
 	Host        string      `json:"host"` // this machine, for "laptop" on lines written for another; not in card_rev
 	GeneratedAt string      `json:"generated_at"`
@@ -148,6 +149,9 @@ func (s *server) buildCard(ask map[string]any) (*towerCard, error) {
 	shown := []any{cardFormat, c.Ask, c.Title, c.Text, c.Detail, c.Items, c.Choices, c.ChoicesRev, c.Hold, c.HoldLabel, c.Pages}
 	if len(c.Share) > 0 { // a card without a list keeps the fingerprint it had
 		shown = append(shown, c.Share)
+	}
+	if c.Go = goLinks(ask); len(c.Go) > 0 {
+		shown = append(shown, "go", c.Go)
 	}
 	b, err := json.Marshal(shown)
 	if err != nil {
