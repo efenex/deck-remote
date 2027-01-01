@@ -212,11 +212,12 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 		return
 	}
-	_, raw, mtime, err := s.tower.load()
+	doc, raw, mtime, err := s.tower.load()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "error": "overview unreadable: " + err.Error()})
 		return
 	}
+	s.sweepChoices(doc, time.Now())
 	var buf bytes.Buffer
 	buf.WriteString(`{"enabled":true,"mtime":`)
 	buf.WriteString(time.Time(mtime).UTC().Format(`"2006-01-02T15:04:05Z"`))

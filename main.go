@@ -264,6 +264,7 @@ type server struct {
 	typed      []typedReply                                           // typed answers until tower has them (tower_typed.go)
 	lostSends  []lostSend                                             // answers a restart left without a verdict
 	choices    map[string]choiceSend                                  // one tap per ask revision (tower_choices.go)
+	choiceGone map[string]int64                                       // since when an ask with a record is no longer open; guarded by towerMu
 	outbox     []*outItem                                             // answers until tower has them (tower_outbox.go); guarded by towerMu
 	outRunning bool                                                   // its worker runs; guarded by towerMu
 	outBad     error                                                  // the file could not be read, nor put aside
