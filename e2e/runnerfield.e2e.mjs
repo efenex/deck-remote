@@ -99,6 +99,7 @@ test('the input row on a phone', async (t) => {
       s = await state();
       assert.deepStrictEqual([s.type, s.value, s.focus, s.at, s.to], ['text', SECRET, true, before.at, before.to], 'shown: same text, same cursor, the field keeps the focus');
       assert.strictEqual(await page.getByRole('button', { name: 'Hide what I typed', pressed: true }).count(), 1);
+      await page.waitForFunction(() => !document.querySelector('.rbeye.pressed')); // the press shows for a moment
       await shot('2-hidden-eye-open');
       await eye.tap();
       s = await state();
