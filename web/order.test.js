@@ -165,7 +165,7 @@ test('since he last looked: the first new row of the agent, and nothing for his 
   assert.equal(T.sinceLook(EVENING, null), null, 'never looked: nothing to compare with');
   const own = EVENING.concat(me('09:55:00', 'mine'), sent('09:56:00', 'waits', 4));
   assert.equal(T.sinceLook(own, T.lookMark(EVENING)), null);
-  assert.deepEqual(T.lookMark(own), { id: 'me09:55:00', ts: at('09:55:00') });
+  assert.deepEqual(T.lookMark(own), T.lookMark(EVENING), 'his own message is no reply that he saw');
 });
 
 test('the receipt comes after the row was drawn: still one', () => {
@@ -199,4 +199,74 @@ test('the same text twice within seconds, from an older server without send ids 
   const a = landed(sent('09:19:09', 'go on', 1), '09:19:12', q('11.300')), b = landed(sent('09:19:12', 'go on', 2), '09:19:15', q('14.300'));
   const all = [me('09:16:32', 'first'), me('09:19:11', 'go on', { id: q('11.100') }), me('09:19:14', 'go on', { id: q('14.100') }), reply('09:20:00', 'r')];
   for (const how of ['all', 'tail']) assert.deepEqual(page([{ ...a }, { ...b }], all, how, false).map((e) => e.sendId || e.content), ['first', 'S1', 'S2', 'r'], how);
+});
+
+// doSend as it stands in app.js, with a server that does not answer the first time
+function sender(conv) {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'app.js'), 'utf8'), ids = [];
+  let n = 0;
+  const ctx = { state: { pending: new Map() }, CURRENT_PROFILE: 'default', ensureConvo: () => conv, renderConvo: () => T.settle(conv), renderDeck() {}, toast() {}, DeckThread: T, DeckDrafts: { randomId: () => String(++n) },
+    api: async (m, p, body) => { ids.push(body.requestId); throw Object.assign(new Error('no answer'), { unsure: true }); } };
+  require('node:vm').runInNewContext(src.slice(src.indexOf('  async function doSend('), src.indexOf('  // The first news of a send')) + '\nthis.send = doSend;', ctx);
+  return { ids, send: (text) => ctx.send('s1', text, false) };
+}
+const into = (conv, rows) => { conv.length = 0; rows.forEach((e) => conv.push(e)); };
+
+test('no answer, then the row is found: the same text again goes out under the same request id', async () => {
+  const now = Math.floor(Date.now() / 1000), old = Array.from({ length: 4 }, (_, i) => ({ ...reply('09:00:00', 'r' + i), id: 'o' + i, ts: now - 900 + i }));
+  const mine = { ...me('09:00:00', 'go on', { id: 'u1' }), ts: now + 1 }, later = (n) => Array.from({ length: n }, (_, i) => ({ ...reply('09:00:00', 'n' + i), id: 'n' + i, ts: now + 5 + i }));
+  for (const [what, rows, how, more] of [
+    ['a short thread', [...old, mine], 'tail', false],
+    ['a longer one', [...old, mine], 'tail', true],
+    ['loaded anew after more than 12 rows', [...old, mine, ...later(14)], 'all', true],
+    ['loaded anew, its row is on an older page', later(30), 'all', true],
+    ['another message, typed in the terminal, stands after it', [...old, mine, { ...mine, id: 'u2', content: 'typed there', ts: now + 9 }], 'tail', true],
+  ]) {
+    const conv = old.map((e) => ({ ...e })), s = sender(conv);
+    await s.send('go on');
+    if (what.includes('older page')) into(conv, page(conv, [...old, mine], 'tail', true)); // a poll had found it
+    into(conv, page(conv, rows.map((e) => ({ ...e })), how, more));
+    await s.send('go on');
+    assert.deepEqual(s.ids, ['req-1', 'req-1'], what);
+    await s.send('something else'); await s.send('go on');
+    assert.equal(new Set(s.ids).size, 3, 'after another message it is a new one');
+  }
+});
+
+test('a row that gets another id while the thread is open stands there once', () => {
+  const q = me('09:30:00', 'typed there', { id: 'queue:2026-01-05T09:30:00.100Z:bbbbbbbbbbbb' }), taken = me('09:31:00', 'typed there', { id: 'u7' });
+  const before = Array.from({ length: 20 }, (_, i) => reply('09:' + (10 + i) + ':00', 'b' + i));
+  const conv = page([], [...before, q], 'all');
+  const all = [...before, reply('09:30:30', 'end of the turn'), taken, reply('09:32:00', 'answer')];
+  assert.deepEqual(texts(page(conv.slice(), all.slice(-12), 'tail')), texts(all), 'also what is older than the page stays');
+  // it waited through a long turn: its old place is before the page, so the page cannot tell. Ask for more.
+  const long = [...before, ...Array.from({ length: 15 }, (_, i) => reply('09:30:' + (10 + i), 'step ' + i)), taken];
+  const open = [...before, q, ...long.slice(20, 35)];
+  assert.equal(page(open.slice(), long.slice(-12), 'tail'), null);
+  assert.deepEqual(texts(page(open.slice(), long.slice(-30), 'tail')), texts(long));
+});
+
+test('the same words again are another message: the one that was picked up in a turn stays', () => {
+  const q = me('09:30:00', 'go on', { id: 'queue:2026-01-05T09:30:00.100Z:bbbbbbbbbbbb' });
+  const all = [reply('09:29:00', 'a'), q, ...Array.from({ length: 14 }, (_, i) => reply('09:31:' + (10 + i), 'x' + i)), me('09:40:00', 'go on', { id: 'u8' })];
+  const conv = page([], all.slice(0, -1), 'all', false);
+  assert.equal(page(conv.slice(), all.slice(-12), 'tail'), null, 'asks for more');
+  assert.deepEqual(texts(page(conv, all, 'tail', false)), texts(all));
+});
+
+test('a live reply that comes after its row is not shown beside it', () => {
+  const rows = EVENING.slice(0, 4).map(({ id, ...e }) => e), live = { role: 'reply', content: 'r2', ts: at('09:20:50') };
+  const conv = rows.concat(live);
+  assert.deepEqual(texts(T.settle(conv)), texts(rows));
+  for (const how of ['tail', 'all']) assert.deepEqual(texts(page(rows.concat({ ...live }), rows.map((e) => ({ ...e })), how, false)), texts(rows), how);
+  const other = { role: 'reply', content: 'r2', ts: at('09:40:00') };
+  assert.equal(texts(T.settle(rows.concat(other))).pop(), 'r2', 'the same words much later are another reply');
+});
+
+test('since he last looked: his own message waited at the end, a reply above it is new', () => {
+  const q = me('09:30:00', 'mine', { id: 'queue:2026-01-05T09:30:00.100Z:bbbbbbbbbbbb' }), had = [reply('09:20:00', 'a'), q];
+  const mark = T.lookMark(had);
+  assert.deepEqual(T.sinceLook([had[0], reply('09:30:30', 'new'), q, reply('09:31:00', 'answer')], mark), { index: 1, before: false });
+  const only = T.lookMark([q]);
+  assert.equal(T.sinceLook([reply('09:30:30', 'new'), q], only).index, 0);
 });

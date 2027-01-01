@@ -4241,33 +4241,30 @@
       ? (convo.scrollHeight - convo.scrollTop - convo.clientHeight) < 80
       : true;
 
-    const asked = Date.now();
-    let r;
+    const asked = Date.now(), conv = ensureConvo(id), was = conv.map(rowState).join();
+    const held = () => conv.filter((e) => e.hist).length;
+    let msgs, tail, whole, woven = null;
     try {
-      r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) +
-        '&limit=' + RECONCILE_TAIL + '&offset=0');
-    } catch (_) {
-      state.reconciling.delete(id);
-      return; // graceful: a poll-driven reconcile failing is a no-op
+      // A longer one, with all that is loaded, when the short one cannot tell where it belongs.
+      for (const limit of [RECONCILE_TAIL, Math.min(200, held() + 2 * RECONCILE_TAIL)]) {
+        const r = await api('GET', '/api/rc/history?id=' + encodeURIComponent(id) + '&limit=' + limit + '&offset=0').catch(() => null);
+        if (!r || state.openSheetId !== id) return; // a poll that fails is a no-op; sheet closed while in flight
+        msgs = r.messages || []; // oldest-first
+        if (!msgs.length) return;
+        tail = msgs.map(historyToTurn); whole = !r.hasMore;
+        woven = DeckThread.weave(conv, tail, 'tail', !whole);
+        if (woven) break;
+      }
     } finally {
       state.reconciling.delete(id);
     }
-    if (state.openSheetId !== id) return; // sheet closed while in flight
-
-    const msgs = (r && r.messages) || []; // oldest-first
-    if (!msgs.length) return;
-    const conv = ensureConvo(id);
-
-    const tail = msgs.map(historyToTurn), whole = !(r && r.hasMore);
-    const was = conv.map(rowState).join();
-    const woven = DeckThread.weave(conv, tail, 'tail', !whole);
-    if (!woven) { loadHistory(id); return; } // more came than one tail holds (the phone slept): no silent gap
+    if (!woven) { loadHistory(id); return; } // more came than that (the phone slept long): no silent gap
     const appended = DeckThread.missing(conv, tail).length;
     setConvo(conv, woven);
     const hsNow = state.history.get(id);
     // Keep the scroll-back offset aligned with what the thread holds.
     if (hsNow && whole) Object.assign(hsNow, { loaded: msgs.length, hasMore: false });
-    else if (hsNow) hsNow.loaded += appended;
+    else if (hsNow) hsNow.loaded = held();
     const line = newSinceLook(id, asked);
 
     if (!appended) { // common case: nothing new — cheap no-op
@@ -4558,13 +4555,16 @@
     const conv = ensureConvo(id);
     // The same text again after a send without an answer keeps its bubble and request id: the
     // server then says what became of it and sends nothing twice.
-    let bubble = conv.filter((e) => e.role === 'me').pop();
+    let bubble = conv.lastSent; // by itself, not by its place: its row can stand higher, or not be loaded
     const again = !!bubble && !!bubble.unanswered && bubble.content === text;
-    if (again) Object.assign(bubble, { queued: true, status: 'sent', error: '' });
-    else {
+    if (again) {
+      Object.assign(bubble, { queued: true, status: 'sent', error: '' });
+      if (!conv.includes(bubble)) conv.push(Object.assign(bubble, { hist: false }));
+    } else {
       bubble = { role: 'me', content: text, ts: Date.now() / 1000, queued: true, status: slash ? '' : 'sent', requestId: 'req-' + DeckDrafts.randomId() };
       conv.push(bubble);
     }
+    conv.lastSent = bubble;
     bubble.unanswered = false;
     bubble.handover = true; // until the server says more than "accepted"
     bubble.sending = true;
@@ -4625,7 +4625,8 @@
   async function sendPhotos(id, caption, photos) {
     const text = caption || 'Please look at the attached photos.';
     const bubble = { role: 'me', content: text, images: photos.length, ts: Date.now() / 1000, queued: true, status: 'sent', retryable: false };
-    ensureConvo(id).push(bubble); renderConvo(id, { stick: true });
+    const conv = ensureConvo(id);
+    conv.push(bubble); conv.lastSent = bubble; renderConvo(id, { stick: true });
     const form = new FormData();
     form.append('sessionId', id); form.append('profile', CURRENT_PROFILE); form.append('text', text);
     photos.forEach((photo, i) => form.append('photos', photo.blob, 'photo-' + (i + 1) + '.jpg'));
