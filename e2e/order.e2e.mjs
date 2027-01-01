@@ -61,6 +61,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
   const pill = page.locator('#lookPill');
   assert.equal(await pill.textContent(), '↑ New replies');
   assert.equal(await page.locator('#lookLine').isVisible(), true);
+  if (size.width >= 900) assert.ok((await pill.boundingBox()).height >= 44, 'room for a finger on a tablet');
   await pill.click();
   await page.waitForFunction(() => document.querySelector('#lookPill').hidden);
   const line = await page.locator('#lookLine').boundingBox(), convo = await page.locator('#convo').boundingBox();
