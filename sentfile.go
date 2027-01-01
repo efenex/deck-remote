@@ -1381,6 +1381,7 @@ type sentTicket struct {
 	card       string
 	index      int
 	transcript string
+	ask, sha   string // a file of an ask instead (tower_share.go)
 	exp        time.Time
 }
 
@@ -1550,23 +1551,9 @@ const (
 // credential (no bearer can ride an iframe src); with --tower-operator set the
 // request must also come through serve as the operator, as for /api/rc/doc.
 func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
-	if ok {
-		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
-	}
+	t, ok := s.sentTicketOK(w, r)
 	if !ok {
-		httpError(w, http.StatusGone, "link expired: open the file again from its card")
 		return
-	}
-	if s.cfg.towerOperator != "" {
-		if ok, why := viaServeProxy(r); !ok {
-			httpError(w, http.StatusForbidden, why)
-			return
-		}
-		if !strings.EqualFold(tsLogin(r), s.cfg.towerOperator) {
-			httpError(w, http.StatusForbidden, "Tailscale identity is not the operator")
-			return
-		}
 	}
 	f, de := findSentFile(t.transcript, t.card, t.index)
 	if de != nil {
@@ -1584,6 +1571,34 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer fh.Close()
+	serveSent(w, r, typ, f.Name, fi.ModTime(), fh)
+}
+
+// sentTicketOK is the ticket of a raw request, when it may be used; else it has answered.
+func (s *server) sentTicketOK(w http.ResponseWriter, r *http.Request) (sentTicket, bool) {
+	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
+	if ok {
+		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
+	}
+	if !ok {
+		httpError(w, http.StatusGone, "link expired: open the file again from its card")
+		return sentTicket{}, false
+	}
+	if s.cfg.towerOperator != "" {
+		if ok, why := viaServeProxy(r); !ok {
+			httpError(w, http.StatusForbidden, why)
+			return sentTicket{}, false
+		}
+		if !strings.EqualFold(tsLogin(r), s.cfg.towerOperator) {
+			httpError(w, http.StatusForbidden, "Tailscale identity is not the operator")
+			return sentTicket{}, false
+		}
+	}
+	return t, true
+}
+
+// serveSent writes one checked file with the headers of its kind.
+func serveSent(w http.ResponseWriter, r *http.Request, typ sentFileType, name string, mod time.Time, body io.ReadSeeker) {
 	h := w.Header()
 	h.Set("Content-Type", typ.ctype)
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -1593,34 +1608,35 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	switch typ.kind {
 	case "html":
 		h.Set("Content-Security-Policy", sentCSPHTML)
-		b, err := io.ReadAll(io.LimitReader(fh, sentFileMaxBytes+1))
+		b, err := io.ReadAll(io.LimitReader(body, sentFileMaxBytes+1))
 		if err != nil {
 			httpError(w, http.StatusNotFound, "not readable")
 			return
 		}
-		http.ServeContent(w, r, "", fi.ModTime(), bytes.NewReader(injectSentShim(b)))
+		http.ServeContent(w, r, "", mod, bytes.NewReader(injectSentShim(b)))
 		return
 	case "pdf":
 		h.Set("Content-Security-Policy", sentCSPPDF)
 		h.Set("Content-Disposition", "inline")
 	case "download":
 		h.Set("Content-Security-Policy", sentCSPInert)
-		h.Set("Content-Disposition", `attachment; filename="`+asciiName(f.Name)+`"`)
+		h.Set("Content-Disposition", `attachment; filename="`+asciiName(name)+`"`)
 	default: // image, text, video, audio: ServeContent answers a player's range requests
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", "inline")
 	}
-	http.ServeContent(w, r, "", fi.ModTime(), fh)
+	http.ServeContent(w, r, "", mod, body)
 }
 
 // redactSentTicket keeps a sent-file ticket out of the request log.
 func redactSentTicket(p string) string {
-	const pre = "/api/rc/sentfile/raw/"
-	if rest, ok := strings.CutPrefix(p, pre); ok {
-		if _, name, ok := strings.Cut(rest, "/"); ok {
-			return pre + "…/" + name
+	for _, pre := range []string{"/api/rc/sentfile/raw/", shareRawPath} {
+		if rest, ok := strings.CutPrefix(p, pre); ok {
+			if _, name, ok := strings.Cut(rest, "/"); ok {
+				return pre + "…/" + name
+			}
+			return pre + "…"
 		}
-		return pre + "…"
 	}
 	return p
 }

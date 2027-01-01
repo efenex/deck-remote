@@ -703,6 +703,13 @@
   video.sf-media{background:#000}
   .sf-plain{margin:auto;padding:24px;text-align:center;color:#333;font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
   .sf-open:disabled{opacity:.6}
+  .pass{margin:10px 0;border:1px solid var(--border);border-radius:calc(10px*var(--round));padding:8px 11px}
+  .pass-head{font-weight:700;font-size:13px;color:var(--muted)}
+  .pass-row{margin:8px 0}.pass-row+.pass-row{border-top:1px solid var(--border);padding-top:8px}
+  .pass-name{font-weight:600;overflow-wrap:anywhere}.pass-file{font-weight:400;font-size:12.5px;color:var(--muted);margin-left:8px}
+  .pass-words{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:9.5em;overflow:auto;font-size:14.5px}
+  .pass-buttons{display:flex;gap:8px;margin-top:6px}.tower .pass .tbtn{min-height:44px;flex:1;font-size:15px}
+  .pass-say:empty{display:none}.pass-say{margin-top:6px;font-size:13.5px;color:var(--yellow);overflow-wrap:anywhere}
   .sf-img{max-width:100%;margin:auto;object-fit:contain}
 
   /* iOS home-screen app, black-translucent: the web view is drawn full-screen but
@@ -1189,6 +1196,7 @@ html[data-turns=block] .ts{margin-left:4px}
 <script src="/recovery.js?v=91"></script>
 <script src="/taps.js?v=91"></script>
 <script src="/choices.js?v=91"></script>
+<script src="/askshare.js?v=91"></script>
 <script src="/thumbcard.js?v=91"></script>
 <script src="/handin.js?v=91"></script>
 <script src="/towerdraft.js?v=91"></script>
