@@ -526,8 +526,13 @@
   }
   async function openShare(ask, index, f, from) {
     const seq = ++sfv.seq, page = ++docv.seq;
+    const view = async () => {
+      const r = await shareLink(ask, index, f.sha256);
+      r.url += '?view=1';
+      return r;
+    };
     try {
-      const r = await during(from, () => shareLink(ask, index, f.sha256), { say: 'Opening…' });
+      const r = await during(from, view, { say: 'Opening…' });
       if (seq !== sfv.seq) return;
       if (/\.(?:md|markdown|txt)$/i.test(f.path) && r.kind === 'text') { // a page: shown as one
         const content = await during(from, async () => (await shareBytes(r)).text(), { say: 'Opening…' });
@@ -539,7 +544,7 @@
         showDoc(d);
         return;
       }
-      showSentFile(r, seq, { name: f.name, path: f.path, where: 'on ' + (tower.host || 'the server') + ': ' + f.path, link: () => shareLink(ask, index, f.sha256), again: (b) => openShare(ask, index, f, b) });
+      showSentFile(r, seq, { name: f.name, path: f.path, where: 'on ' + (tower.host || 'the server') + ': ' + f.path, link: view, again: (b) => openShare(ask, index, f, b) });
     } catch (e) { if (seq === sfv.seq) toast('Cannot open ' + (f.name || 'file'), e.message || String(e)); }
   }
   const shareKept = new Map(); // what was unfolded in the list
@@ -549,7 +554,7 @@
     list: async (ask) => (await api('GET', '/api/rc/tower/card?ask=' + encodeURIComponent(ask))).share || [],
     get: async (ask, index, sha) => { const r = await shareLink(ask, index, sha); return { name: r.name, type: r.type, blob: await shareBytes(r) }; },
     write: (text) => navigator.clipboard.writeText(text),
-    share: (d) => navigator.share(d.file ? { files: [new File([d.file.blob], d.file.name, { type: d.file.blob.type || 'application/octet-stream' })] } : { text: d.text }),
+    share: (d) => navigator.share(d.file ? { files: [new File([d.file.blob], d.file.name, { type: d.file.type.split(';')[0] })] } : { text: d.text }),
     save: saveBlob,
   });
   function askShare(ask) { // in the list: from tower's overview

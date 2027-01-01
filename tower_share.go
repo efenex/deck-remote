@@ -8,7 +8,7 @@ package main
 //
 //	GET  /api/rc/tower/card          carries the list (shareView), with why one cannot be opened
 //	POST /api/rc/tower/share/open    {ask, index, sha256} -> a 2-minute link to that one file
-//	GET  /api/rc/tower/share/raw/…   the bytes
+//	GET  /api/rc/tower/share/raw/…   the listed bytes as a download, or the viewer with ?view=1
 //
 // The phone names an ask, a place in its list and the checksum it was shown; never a path. The file is
 // read whole at that moment and what was read is what is hashed and sent, so it is exactly the listed
@@ -306,7 +306,8 @@ func (s *server) handleShareRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	typ := shareTypeOf(v.Name)
-	if typ.kind == "text" && !utf8.Valid(b) {
+	// Only Open may use the viewer, which adds a script to HTML.
+	if r.URL.RawQuery != "view=1" || (typ.kind == "text" && !utf8.Valid(b)) {
 		typ = sentFileType{"download", "application/octet-stream"}
 	}
 	serveSent(w, r, typ, v.Name, mod, bytes.NewReader(b))
