@@ -19,6 +19,10 @@
   // "since 07:57, tower is busy": from when an answer waits, and what for
   const waits = (since, why) => [since ? 'since ' + net.clock(since) : '', why || ''].filter(Boolean).join(', ');
   const oneLine = (s) => typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s);
+  // another answer than what he typed; spaces around it and capitals do not matter
+  const other = (reply, text) => { const t = typeof text === 'string' ? text.trim() : ''; return !!t && t.toLowerCase() !== reply.trim().toLowerCase(); };
+  // what he typed as one short line: a quote, not the whole of it
+  const quote = (s) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > 60 ? t.slice(0, 60) + '…' : t; };
 
   // The ask's buttons, or null. No field, no buttons; anything off, no buttons.
   function read(ask) {
@@ -202,9 +206,11 @@
   }
 
   // The buttons of one ask, or null. word() says what a slow send waits for. send(id, rev, choice) posts; changed() repaints every box.
-  function box(doc, id, ask, store, send, changed, word) {
+  // typed() says what he typed to this ask ('' when nothing): another answer than that takes a second tap.
+  function box(doc, id, ask, store, send, changed, word, typed) {
     const data = read(ask);
     if (!data) return null;
+    const typedText = () => { const t = typeof typed === 'function' ? typed() : ''; return typeof t === 'string' ? t : ''; };
     const node = (tag, cls) => { const n = doc.createElement(tag); n.className = cls; return n; };
     const wrap = node('div', 'tchoices');
     wrap.dataset.ask = id;
@@ -217,7 +223,9 @@
       b.addEventListener('mousedown', (e) => e.preventDefault());
       b.addEventListener('click', (e) => {
         e.stopPropagation(); // an Inbox card opens and closes on click
-        const now = Date.now(), act = store.tap(id, data.rev, c, now);
+        const now = Date.now(), said = typedText();
+        // both would go out, so another answer than the typed one is confirmed first
+        const act = store.tap(id, data.rev, other(c.reply, said) ? Object.assign({}, c, { confirm: true }) : c, now);
         if (act === 'ignore') {
           if (store.slipped(id, data.rev, now)) { changed(); setTimeout(changed, ARM_MAX_MS + 100); }
           return;
@@ -246,7 +254,7 @@
     const reopen = extra('Answer again', () => { store.reopen(id); changed(); });
     wrap.paint = () => {
       const v = store.view(id, data.rev), now = Date.now(), open = store.isOpen(id, data.rev), lost = store.resend(id, data.rev);
-      const slipped = store.slipped(id, data.rev, now);
+      const slipped = store.slipped(id, data.rev, now), said = typedText();
       resend.hidden = !lost;
       resend.textContent = 'Send again' + (lost ? ': ' + (data.choices.find((c) => c.reply === lost) || { label: lost }).label : '');
       reopen.hidden = !(store.mayReopen(id, data.rev) && data.choices.some((c) => c.heavy));
@@ -258,6 +266,7 @@
         b.textContent = confirming ? 'Tap again to confirm: ' + c.label : c.label;
         const tag = (text) => { const n = node('span', 'tchoice-tag'); n.textContent = text; b.append(n); };
         if (confirming && c.reply !== c.label) tag('sends: ' + c.reply);
+        if (confirming && other(c.reply, said)) tag('you already typed: ' + quote(said));
         if (c.advice) tag('tower\u2019s advice');
         if (c.heavy) tag(confirming ? 'then Face ID' : 'Face ID');
       });

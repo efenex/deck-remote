@@ -969,7 +969,9 @@
   function paintChoices() { paintChoiceBoxes(); if (thumb) thumb.refresh(); }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
-    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true));
+    // what he typed counts for the question he typed it to: once the ask changed it is no answer to this one
+    const typed = () => (seenWhenSent.has(askId) && seenWhenSent.get(askId) !== askSeen(tower.data, askId) ? '' : tower.sends.typed(askId));
+    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true), typed);
     if (!box) return box;
     const old = el('div', 'tchoice-age');
     const paint = box.paint;
