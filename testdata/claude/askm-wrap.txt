@@ -1,0 +1,17 @@
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Folder   Size   Submit
+
+  │ This question is long on purpose so that it does not fit on one line of a
+  │ narrow screen, which of the two folders goes first?
+  ❯ 1. The old folder with the pictures of the summer before last
+       (Recommended)
+       This is the older folder, holding photos from the summer before last.
+       Choosing it starts the sequence with the oldest pictures, so they are
+       handled first before anything newer is considered.
+    2. The new one
+       This is the newer folder, with the most recent pictures. Choosing it
+       starts the sequence with the latest material, so recent items are
+       handled first before the older folder is reached.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

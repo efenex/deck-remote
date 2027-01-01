@@ -37,7 +37,7 @@ func TestPromptPartialLayouts(t *testing.T) {
 			}
 		})
 	}
-	if count != 21 {
+	if count != 41 {
 		t.Fatalf("review prompt corpus: %d screens", count)
 	}
 	for name, s := range map[string]string{"staleComposer": composer(t) + "\n Do you want to\n proceed?\n ❯ 1. Yes", "numberedDraft": "──────────\n❯ 1. text\n──────────", "staleTabs": composer(t) + "\n ← ☐ Test ✔ Submit →", "partial": "───────\n❯"} {

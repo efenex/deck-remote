@@ -39,6 +39,8 @@ type attentionInfo struct {
 	seenAt                    time.Time // ledger row: when this prompt was last read off a live source
 	sole, unanchored          bool
 	answered, listed, gone    []string
+	page                      bool                // the questions are the one page on the screen (askpage.go)
+	unread                    bool                // a list waits that is not known here, or is being redrawn (unknownMenuInfo)
 	MenuState                 string              `json:"menuState,omitempty"`
 	Pending                   bool                `json:"pending"`
 	Kind                      string              `json:"kind,omitempty"` // approval | question

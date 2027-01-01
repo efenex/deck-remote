@@ -1,0 +1,14 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Extras
+
+  Pick several?
+  ❯ 1. [ ] One
+           Option one
+    2. [ ] Two
+           Option two
+    3. [ ] Three
+           Option three
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

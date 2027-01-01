@@ -1,0 +1,11 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour   Size   Submit
+
+  Which colour do you want?
+  ❯ 1. Red
+       A warm, bold red.
+    2. Blue
+       A cool, calm blue.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

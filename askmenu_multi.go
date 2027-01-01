@@ -54,9 +54,11 @@ func multiSelectKeys(ask pendingAsk, i int, ap askPane, p askPick) ([]askMultiKe
 	ap = cloneAskPane(ap)
 	var keys []askMultiKey
 	add := func(text, named string) {
-		ap.Tabs[i].Answered = false
-		for _, checked := range ap.Checked {
-			ap.Tabs[i].Answered = ap.Tabs[i].Answered || checked
+		if !ap.V2 || !ap.Single { // the head of a lone 2.1.353 question shows no answer mark
+			ap.Tabs[i].Answered = false
+			for _, checked := range ap.Checked {
+				ap.Tabs[i].Answered = ap.Tabs[i].Answered || checked
+			}
 		}
 		keys = append(keys, askMultiKey{Text: text, Named: named, After: cloneAskPane(ap)})
 	}
@@ -78,7 +80,7 @@ func multiSelectKeys(ask pendingAsk, i int, ap askPane, p askPick) ([]askMultiKe
 	}
 	if p.Text != "" && ap.Options[other] != p.Text {
 		prior := ap.Options[other]
-		if prior == "Type something" {
+		if prior == ap.placeholder() {
 			prior = ""
 		}
 		if len([]rune(prior)) > maxEraseRunes {
@@ -100,7 +102,7 @@ func multiSelectKeys(ask pendingAsk, i int, ap askPane, p askPick) ([]askMultiKe
 			r = r[:len(r)-1]
 			ap.Options[other], ap.Checked[other] = string(r), len(r) > 0
 			if len(r) == 0 {
-				ap.Options[other] = "Type something"
+				ap.Options[other] = ap.placeholder()
 			}
 			add("", "BSpace")
 		}
@@ -111,8 +113,12 @@ func multiSelectKeys(ask pendingAsk, i int, ap askPane, p askPick) ([]askMultiKe
 		ap.Editing = false
 		add("", "Up")
 	}
-	// Right reaches the next question or review, including a lone multi-select.
-	keys = append(keys, askMultiKey{Named: "Right"})
+	// Right reaches the next question or review, including a lone multi-select. On a lone one of the
+	// 2.1.353 menu it only moves the cursor to the Submit row: that state is what Enter submits.
+	if ap.Single && ap.V2 {
+		ap.Cursor, ap.ContinueFocused, ap.Editing = len(q.Options)+1, true, false
+	}
+	keys = append(keys, askMultiKey{Named: "Right", After: cloneAskPane(ap)})
 	return keys, nil
 }
 
@@ -146,7 +152,28 @@ func (io askIO) multiSelect(ctx context.Context, ask pendingAsk, i int, ap askPa
 			return orChanged(err, "multi-select toggle or text did not match; stopped before submitting")
 		}
 	}
-	return nil
+	if !ap.Single || !ap.V2 { // every other form goes on to a review, which the caller verifies
+		return nil
+	}
+	return io.loneSubmit(ctx, ask, keys[len(keys)-1].After)
+}
+
+// loneSubmit sends Enter on the Submit row of a lone multi-select (2.1.353 menu, no review), which
+// submits at once: the screen must show exactly the pick with the cursor on that row, and is read
+// once more right before the key.
+func (io askIO) loneSubmit(ctx context.Context, ask pendingAsk, want askPane) error {
+	ready := func(live askPane) bool { return live.state() == want.state() }
+	if ok, err := io.until(ctx, ask, false, ready); err != nil || !ok {
+		return orChanged(err, "the Submit row does not show the answer; stopped before submitting")
+	}
+	live, err := io.read(ctx, ask)
+	if err != nil {
+		return err
+	}
+	if !ready(live) {
+		return askChanged("multi-select state changed; refresh the question")
+	}
+	return io.enter(ctx)
 }
 
 func (p askPick) labels(q askQuestion) []string {

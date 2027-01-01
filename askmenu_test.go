@@ -148,7 +148,12 @@ type askSim struct {
 	// send-keys process was killed with the request).
 	failKey func(n int) error
 	sent    int
+	// v2 draws and handles the menu of Claude Code 2.1.353 and later (askmenu_v2_test.go).
+	v2 bool
 }
+
+// askSimV2 makes every new simulator a v2 one, so that the same walks run on both menus.
+var askSimV2 bool
 
 type laggedKey struct {
 	due   int
@@ -179,12 +184,17 @@ func (s *askSim) flush() {
 }
 
 func newAskSim(ask pendingAsk) *askSim {
-	return &askSim{ask: ask, multi: make([][]int, len(ask.Questions)), answers: make([]string, len(ask.Questions)), freeText: map[int]string{}}
+	s := &askSim{ask: ask, multi: make([][]int, len(ask.Questions)), answers: make([]string, len(ask.Questions)), freeText: map[int]string{}, v2: askSimV2}
+	s.single = s.v2 && len(ask.Questions) == 1 // a lone question has no tabs there
+	return s
 }
 
 func (s *askSim) gone() bool { return s.focus > len(s.ask.Questions) }
 
 func (s *askSim) render() string {
+	if s.v2 {
+		return s.renderV2()
+	}
 	if s.gone() {
 		return "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
 	}
@@ -326,6 +336,8 @@ func (s *askSim) sendEnter() {
 	if s.editing {
 		s.freeText[s.focus], s.answers[s.focus], s.editing = s.typed, s.typed, false
 		s.advance()
+	} else if s.v2 && !s.gone() && s.focus < len(s.ask.Questions) && s.cursor == len(s.ask.Questions[s.focus].Options)+1 {
+		s.advance() // on the Next or Submit row
 	}
 }
 
@@ -350,6 +362,10 @@ func (s *askSim) sendNamed(k string) {
 	case k == "Left" && s.focus > 0 && !s.editing:
 		s.focus--
 		s.cursor = 0
+	case k == "Right" && !s.editing && s.v2 && s.single:
+		if q := s.ask.Questions[0]; q.MultiSelect {
+			s.cursor = len(q.Options) + 1 // no tab to go to: the Submit row
+		}
 	case k == "Right" && !s.editing:
 		s.advance()
 	case k == "Up" && s.cursor > 0:
