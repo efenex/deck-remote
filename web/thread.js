@@ -124,7 +124,18 @@
   // later reply, and nothing is put at the end only because it was not recognised.
   const hasLanded = (e) => e.role === 'me' && (!!e.hist || e.status === 'delivered' || e.status === 'seen');
   const placeTime = (e) => (e.role === 'me' && e.status === 'delivered' && e.statusTs) || e.ts || (e.kind === 'no-history' ? -Infinity : Infinity);
+  // A live reply whose row is there already (Codex, Pi: the row can be first) is that row, one for one.
+  function withoutDoubles(rows, own) {
+    const used = new Set();
+    return own.filter((e) => {
+      if (e.role !== 'reply') return true;
+      const f = rows.find((x) => !used.has(x) && turnKey(x) === turnKey(e) && (!x.ts || !e.ts || Math.abs(x.ts - e.ts) <= SAME_TURN_SECS));
+      if (f) used.add(f);
+      return !f;
+    });
+  }
   function place(rows, own) {
+    own = withoutDoubles(rows, own);
     const out = [], rest = own.map((e, i) => [placeTime(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let last = -Infinity; // a row picked up late has an early time: what counts is how far the list has come
     rows.forEach((f) => {
@@ -168,18 +179,28 @@
   //   how      'all': the page is the newest and replaces what was loaded (opening); 'tail': the newest rows,
   //            for a thread that is open; 'older': the page before what is loaded
   //   hasMore  the transcript has rows before this page
-  // null (tail only, conv is untouched): more came than the page holds. Load with 'all' instead of leaving a gap.
+  // null (tail only, conv is untouched): the page is too short to tell. Ask for a longer one, or load with 'all'.
   function weave(conv, page, how, hasMore) {
     if (how === 'tail' && !hasMore) how = 'all'; // it is the whole transcript (short, or just after /clear)
     if (how === 'older' && !page.every((f) => f.id)) page = trimOverlap(page, conv.filter((e) => e.hist));
     if (how === 'tail' && conv.some((e) => e.hist) && !pair(conv, page).some((e) => e && e.hist)) return null;
+    // The same for a queued row from before the page: this page cannot say whether the new row is that one or a repeat.
+    if (how === 'tail') {
+      const has = pair(conv, page), start = conv.findIndex((e) => e.hist && has.includes(e));
+      if (page.some((f, i) => !has[i] && conv.some((e, j) => j < start && e.hist && QUEUE_ID.test(e.id || '') && turnKey(e) === turnKey(f) &&
+        !conv.some((x) => !x.hist && x.role === 'me' && (proves(x, f) || sameEcho(x, f)))))) return null;
+    }
     promoteDelivered(conv, page);
     const ids = new Set(page.map((f) => f.id).filter(Boolean));
     const found = pair(conv, page);
     // a fresh row wins (a command gets its output later), but his own message keeps what is known of its send
-    const fresh = page.map((f, i) => (found[i] && found[i].hist && (found[i].sendId || (how !== 'all' && found[i].status)) ? found[i] : f));
+    const fresh = page.map((f, i) => (found[i] && found[i].hist && (found[i].sendId || found[i].unanswered || (how !== 'all' && found[i].status)) ? found[i] : f));
     const same = new Set(found.filter(Boolean));
-    const loaded = conv.filter((e) => e.hist && !same.has(e) && !ids.has(e.id));
+    // The page is the end of the transcript without a hole: what stands after its first known row and is not in
+    // it, is not in the transcript any more (a queued row gets another id when the session takes it up). What
+    // stands before that row is only older than the page, and stays.
+    const known = how === 'tail' ? conv.findIndex((e) => e.hist && same.has(e)) : Infinity;
+    const loaded = conv.filter((e, i) => e.hist && !same.has(e) && !ids.has(e.id) && i < known);
     const rows = how === 'all' ? fresh : how === 'older' ? fresh.concat(loaded) : loaded.concat(fresh);
     const first = rows.find((f) => f.ts);
     return place(rows, conv.filter((e) => !e.hist && !same.has(e) &&
@@ -189,10 +210,12 @@
 
   // ----- what came since he last looked -----
   const AGENT = { reply: 1, file: 1 };
-  // The newest transcript row, kept per session while the end of the thread is in sight.
+  // The newest transcript row that is not his own (that one can wait at the end, with replies coming above it),
+  // kept per session while the end of the thread is in sight.
   function lookMark(conv) {
-    for (let i = conv.length - 1; i >= 0; i--) if (conv[i].hist && conv[i].ts) return { id: conv[i].id || '', ts: conv[i].ts };
-    return null;
+    const rows = conv.filter((e) => e.hist && e.ts), seen = rows.filter((e) => e.role !== 'me').pop();
+    if (seen) return { id: seen.id || '', ts: seen.ts };
+    return rows.length ? { id: '', ts: rows[rows.length - 1].ts } : null; // only his own: by the time
   }
   // {index of the first new entry, before: the mark is on an older page}, or null.
   function sinceLook(conv, mark) {
