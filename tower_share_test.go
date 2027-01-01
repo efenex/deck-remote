@@ -101,8 +101,9 @@ func TestShareGivesExactlyTheListedFile(t *testing.T) {
 	e := newShareEnv(t)
 	a, b := e.put(t, "out/letter.pdf", "%PDF letter"), e.put(t, "out/app_1.0.deb", "!<arch> deb")
 	page := e.put(t, "out/my-token-page.md", "# old token\n")
-	html := e.put(t, "out/list.html", "<html><head></head><body>x</body></html>")
-	e.list(t, "see "+page, listed(a, "%PDF letter"), listed(b, "!<arch> deb"), listed(page, "# old token\n"), listed(html, "<html><head></head><body>x</body></html>"),
+	const source = "<html><head></head><body>x</body></html>"
+	html := e.put(t, "out/list.html", source)
+	e.list(t, "see "+page, listed(a, "%PDF letter"), listed(b, "!<arch> deb"), listed(page, "# old token\n"), listed(html, source),
 		map[string]any{"text": "Hello,\nthe files.", "label": "For the customer"})
 	_, c := e.get("give")
 	got, _ := json.Marshal(c["share"])
@@ -126,13 +127,33 @@ func TestShareGivesExactlyTheListedFile(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("open %d: %d %v", i, code, o)
 		}
-		w := e.do("GET", o["url"].(string), "")
+		url := o["url"].(string)
+		if w := e.do("GET", url, ""); w.Code != 200 || w.Body.String() != want.body {
+			t.Errorf("download %d: %d %q", i, w.Code, w.Body)
+		}
+		w := e.do("GET", url+"?view=1", "")
 		if w.Code != 200 || w.Body.String() != want.body || w.Header().Get("Content-Type") != want.ctype || w.Header().Get("Content-Disposition") != want.disp || w.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("raw %d: %d %q %v", i, w.Code, w.Body, w.Header())
 		}
 	}
 	_, o := e.open(3, v[3].SHA256)
-	if w := e.do("GET", o["url"].(string), ""); !strings.HasPrefix(w.Header().Get("Content-Security-Policy"), "sandbox allow-scripts") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'none'") {
+	url := o["url"].(string)
+	for _, query := range []string{"", "?view=", "?view=wrong", "?view=1&view=0"} {
+		w := e.do("GET", url+query, "")
+		if w.Code != 200 || w.Body.String() != source {
+			t.Errorf("HTML download %q: status %d, got %d bytes, want the listed %d bytes", query, w.Code, w.Body.Len(), len(source))
+		}
+		h := w.Header()
+		if h.Get("Content-Disposition") != `attachment; filename="list.html"` || h.Get("Content-Type") != "application/octet-stream" ||
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store" || h.Get("Content-Security-Policy") != sentCSPInert {
+			t.Errorf("HTML download %q: %v", query, h)
+		}
+	}
+	w := e.do("GET", url+"?view=1", "")
+	if w.Code != 200 || w.Header().Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(w.Body.String(), sentShim) {
+		t.Errorf("HTML viewer missing its script or type: %d %v", w.Code, w.Header())
+	}
+	if !strings.HasPrefix(w.Header().Get("Content-Security-Policy"), "sandbox allow-scripts") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'none'") {
 		t.Errorf("html csp: %v", w.Header())
 	}
 	if code, _ := e.open(4, sum("Hello,\nthe files.")); code != 409 {
@@ -306,7 +327,7 @@ func TestShareTextThatIsNoText(t *testing.T) {
 	p := e.put(t, "a.log", "x\xff\xfe")
 	e.list(t, "x", listed(p, "x\xff\xfe"))
 	_, o := e.open(0, sum("x\xff\xfe"))
-	if w := e.do("GET", o["url"].(string), ""); w.Header().Get("Content-Type") != "application/octet-stream" {
+	if w := e.do("GET", o["url"].(string)+"?view=1", ""); w.Header().Get("Content-Type") != "application/octet-stream" {
 		t.Errorf("%v", w.Header())
 	}
 }

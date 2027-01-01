@@ -63,6 +63,32 @@ test('a file: fetched at the tap with the checksum of the card, then shared', as
   assert.deepEqual(log, [['get', 'ask1', 1, 'x'], ['share', 'a.pdf']]);
 });
 
+test('only Open asks for the HTML viewer, Share uses the download with its original name and type', async () => {
+  const { boot } = require('./apprig.testlib.js');
+  const entry = { ...FILE, name: 'list.html', path: '/list.html', kind: 'html' };
+  const link = { ...entry, url: '/file', type: 'text/html; charset=utf-8' };
+  const { app, ctx, els } = await boot((url) => {
+    if (url === '/api/rc/tower/share/open') return link;
+  }, null, ['shareBox']);
+  ctx.DeckSentFile = require('./sentfile.js');
+  ctx.File = File;
+  const fetch = ctx.fetch, source = '<html>original</html>\r\n';
+  const blob = new Blob([source], { type: 'application/octet-stream' });
+  let shared;
+  ctx.fetch = (url, opts) => url === link.url ? { ok: true, blob: async () => blob } : fetch(url, opts);
+  ctx.navigator.share = async ({ files }) => { shared = files[0]; };
+  const o = app.shareBox();
+  const file = await o.get('ask1', 0, entry.sha256);
+  assert.equal(file.blob, blob);
+  await o.share({ file });
+  assert.equal(shared.name, entry.name);
+  assert.equal(shared.type, 'text/html');
+  assert.equal(await shared.text(), source);
+  els.set('#sfBody .sf-media', null);
+  await o.open('ask1', 0, entry);
+  assert.equal(els.get('#sfBody').children[0].src, link.url + '?view=1');
+});
+
 test('the phone wants a fresh tap: the second one has the file at hand', async () => {
   let no = true;
   const { box, log } = rig([FILE], { share: async (d) => { if (no) { no = false; throw refuse('NotAllowedError'); } log.push(['share', d.file.name]); } });
