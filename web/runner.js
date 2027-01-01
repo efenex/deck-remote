@@ -970,13 +970,16 @@
       eye(r, false);
       next.value = hidden ? oneLine(text) : text;
       was.value = '';
-      was.replaceWith(next);
+      r.slot.insertBefore(next, was); // the new one takes the focus while the old one still stands, or iOS shuts the keyboard
+      if (had) next.focus();
+      was.remove();
       r.input = next;
+      grow(r);
       r.lines.hidden = true;
       // a hidden field holds one line: the lines are put together, and he is told
       if (hidden && BREAKS.test(text)) say(r, 'The lines were put together: a hidden field holds one line. Look with the eye before you send.');
       else count(r);
-      if (had) { next.focus(); next.setSelectionRange(at, to); }
+      if (had) next.setSelectionRange(at, to);
     }
     function say(r, words, join) {
       r.linesText.textContent = words;
@@ -1153,9 +1156,9 @@
       const btns = el('div', 'rbbtns');
       btns.append(r.empty, r.send);
       r.box = el('div', '');
-      const slot = el('div', 'rbfield');
-      slot.append(r.input, r.eye);
-      r.box.append(slot, r.lines, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
+      r.slot = el('div', 'rbfield');
+      r.slot.append(r.input, r.eye);
+      r.box.append(r.slot, r.lines, tag(el('div', 'rbnote', 'We hide it in our log. The script can keep it, and a session on ' + v.m.file.host + ' that cheats can read it.'), 'ask-under'), btns, r.wait);
       r.openBtn = tag(el('button', 'tbtn', 'Type something'), 'ask-open');
       r.openBtn.addEventListener('click', () => { r.opened = true; drawAsk(v, r.a); });
       const more = el('div', 'rbbtns');

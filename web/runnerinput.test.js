@@ -859,3 +859,32 @@ test('a Stop from another tab hides the row: the eye is shut with it', async (t)
   await v.tick();
   assert.deepStrictEqual([input.shown, input.type], [false, 'password']);
 });
+
+test('the question changes its kind while he types: the new field takes the keyboard before the old one goes', async (t) => {
+  let q = OPEN();
+  const v = await view(t, { gate: () => running(q) });
+  const box = type('half');
+  box.focus();
+  let stood = null; // was the old field still on the page when the new one took the focus
+  const focus = Node.prototype.focus;
+  Node.prototype.focus = function () { stood = box.isConnected; focus.call(this); };
+  t.after(() => { Node.prototype.focus = focus; });
+  q = Q({ ticket: T2 });
+  await v.tick();
+  assert.deepStrictEqual([stood, box.isConnected, document.activeElement === rm('ask-input'), rm('ask-input').tag], [true, false, true, 'input']);
+});
+
+test('a box that grew is two lines again at the next question that shows', async (t) => {
+  let q = OPEN();
+  const v = await view(t, { gate: () => running(q) });
+  const box = type('long');
+  box.style.height = '148px';
+  q = Q({ ticket: T2 });
+  await v.tick();
+  assert.strictEqual(box.style.height, '');
+});
+
+test('keyboard up in the home-screen app: the sheet leaves room for the clock, as the session sheet does', () => {
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8');
+  assert.ok(css.includes('@media (display-mode:standalone){.rbback.rmkb{padding-top:max(env(safe-area-inset-top),54px)}.rbback.rmkb.rmlow{padding-top:max(env(safe-area-inset-top),20px)}}'));
+});
