@@ -64,7 +64,7 @@ func (s *server) loadTypedLocked() {
 	// what waits in the outbox counts, also when this file lacks it
 	defer func() {
 		for _, it := range s.outbox {
-			if it.State == typedWaiting && it.Choice == nil && !slices.ContainsFunc(s.typed, func(r typedReply) bool { return r.ID == it.ID }) {
+			if it.State == typedWaiting && it.Choice == nil && it.Hand == "" && !slices.ContainsFunc(s.typed, func(r typedReply) bool { return r.ID == it.ID }) {
 				s.typed = append(s.typed, typedReply{ID: it.ID, Client: it.Client, Ask: it.Ask, Text: it.Text, State: typedWaiting, At: it.At, Started: true})
 			}
 		}
@@ -214,7 +214,9 @@ func (s *server) notifyTowerSend(ask, state string) {
 	p := pushPayload{Title: "Tower", Kind: "tower",
 		Body: fmt.Sprintf("Your answer to ask %s did not reach tower. Open the Tower tab to send it again.", ask),
 		wire: "An answer to tower was not delivered"}
-	if state == choiceUnknown {
+	if ask == "" {
+		p.Body = "Your message to tower did not arrive, or that is not certain. Ask tower before you send it again."
+	} else if state == choiceUnknown {
 		p.Body = fmt.Sprintf("It is not certain that tower has your answer to ask %s. Check before you send it again.", ask)
 		p.wire = "An answer to tower is not confirmed"
 	}
