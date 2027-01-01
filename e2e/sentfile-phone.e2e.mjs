@@ -188,6 +188,36 @@ test('Back and Escape during the fetch leave nothing behind; a fetch that fails 
   assert.deepEqual(page.problems, []);
 });
 
+test('no connection: a film says so and can be tried again, and why one file failed is not said of the next', { timeout: 120e3 }, async (t) => {
+  const { page, card } = await start(t, { home: true, share: true });
+  let dead = true;
+  await page.route('**/api/rc/sentfile/raw/**', (r) => (dead ? r.abort() : r.continue()));
+  await card('tone.wav').locator('.sf-open').tap();
+  const why = page.locator('#sfBody .sf-plain');
+  await why.filter({ hasText: 'did not come: no connection' }).waitFor();
+  assert.doesNotMatch(await why.innerText(), /cannot play/);
+  await shot(page, 'sound-no-connection');
+  dead = false;
+  await why.locator('button', { hasText: 'Try again' }).tap();
+  await page.waitForFunction(() => { const a = document.querySelector('audio.sf-media'); return a && a.duration > 1.9; });
+  await page.tap('#sfBack');
+
+  // "Try again" of one file fails at the server; the next file's bar starts clean.
+  dead = true;
+  await card('all.zip').locator('.sf-open').tap();
+  await page.locator('#sfShare', { hasText: 'Try again' }).waitFor();
+  await page.route('**/api/rc/sentfile/open*', (r) => r.fulfill({ status: 503, json: { error: 'the disk is away' } }));
+  await page.tap('#sfShare');
+  await page.locator('#sfBar .tap-note', { hasText: 'the disk is away' }).waitFor();
+  await page.unroute('**/api/rc/sentfile/open*');
+  await page.tap('#sfBack');
+  dead = false;
+  await card('drawing.svg').locator('.sf-open').tap();
+  await page.locator('#sfShare', { hasText: /^Share$/ }).waitFor();
+  assert.doesNotMatch(await page.locator('#sfBar').innerText(), /disk is away/);
+  assert.deepEqual(page.problems, []);
+});
+
 test('a browser without a share sheet downloads as before, and saves a sound beside the player', { timeout: 120e3 }, async (t) => {
   // No operator check here: Chromium sends a test's extra headers with a page's requests, not with a download.
   const { page, card } = await start(t, { operator: '' });

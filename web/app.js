@@ -482,7 +482,7 @@
     tab.hidden = !how.tab;
     sfv.path = f.path || '';
     if (r.kind === 'video' || r.kind === 'audio') {
-      body.appendChild(sentPlayer(r, seq, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index })));
+      body.appendChild(sentPlayer(r, seq, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }), (b) => openSentFile(sessionId, cardId, index, b)));
     } else if (r.kind === 'download') {
       body.appendChild(el('div', 'sf-plain', name + (r.size ? '\n' + DeckSentFile.humanSize(r.size) : '')));
     } else if (r.kind === 'image') {
@@ -513,7 +513,7 @@
   }
   // The server streams a video or a sound to the page's own player. The link lives 2 minutes, a pause can
   // be longer: then a new one is asked for, and it goes on where it was.
-  function sentPlayer(r, seq, reopen) {
+  function sentPlayer(r, seq, reopen, retry) {
     const p = document.createElement(r.kind);
     p.className = 'sf-media';
     p.controls = true; p.playsInline = true; p.preload = 'metadata';
@@ -521,8 +521,20 @@
     let at = Date.now();
     p.addEventListener('error', async () => {
       if (seq !== sfv.seq || !p.isConnected) return;
-      const cannot = (why) => { if (seq === sfv.seq && p.isConnected) p.replaceWith(el('div', 'sf-plain', why)); };
-      if (Date.now() - at < 100e3) { cannot('This browser cannot play it.'); return; }
+      const cannot = (why, again) => {
+        if (seq !== sfv.seq || !p.isConnected) return;
+        const box = el('div', 'sf-plain', why);
+        if (again) { const b = el('button', 'sf-open', 'Try again'); b.type = 'button'; b.addEventListener('click', () => again(b)); box.append(b); }
+        p.replaceWith(box);
+      };
+      if (Date.now() - at < 100e3) {
+        // A film that does not come and one of a wrong kind end in the same error. One byte tells them apart.
+        try {
+          await DeckNetwork.request(fetch, p.src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, (res) => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.arrayBuffer(); }, 8000);
+        } catch (e) { cannot('The file did not come: ' + (e.name === 'TypeError' ? 'no connection' : e.message || e) + '.', retry); return; }
+        cannot('This browser cannot play it.');
+        return;
+      }
       const time = p.currentTime, paused = p.paused;
       at = Date.now();
       try {
@@ -530,7 +542,7 @@
         if (seq !== sfv.seq) return;
         p.src = next.url;
         p.addEventListener('loadedmetadata', () => { p.currentTime = time; if (!paused) p.play().catch(() => {}); }, { once: true });
-      } catch (e) { cannot(e.message || String(e)); }
+      } catch (e) { cannot(e.message || String(e), retry); }
     });
     return p;
   }
@@ -567,6 +579,7 @@
     if (p) { p.pause(); p.removeAttribute('src'); p.load(); }
     $('#sfBody').innerHTML = '';
     $('#sfBar').hidden = true;
+    $$('#sfBar .tap-note').forEach((n) => n.remove()); // why "Try again" failed for the file before this one
     sfv.frame = sfv.dl = sfv.abort = sfv.again = null;
   }
   function closeSentFile() {
