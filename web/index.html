@@ -797,6 +797,7 @@ html[data-theme=light] .tower .tdraft .tdrafttext{background:var(--code-bg);colo
 .tower .tlegend{margin:14px 12px}.tower .tlegend>summary{cursor:pointer;font-size:13px;color:var(--muted,#737aa2)}
 .tower .thint{margin:4px 12px 10px;font-size:12px;color:var(--muted,#737aa2)}
 /* BACKLOG rows (backlog.js): hints sit inside the card; 16px date input so iOS does not zoom */
+.handin{padding:10px 12px}.handin>*{margin:6px 0}.handin .thint{margin:6px 0}.handin-text{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid currentColor;padding-left:10px}.handin-code{font-family:ui-monospace,monospace;font-size:20px;letter-spacing:1px}.handin-q{max-height:45vh;overflow:auto}.handin-row{display:flex;gap:10px}.tower .handin-row .tcopy{flex:1;min-height:44px;font-size:14px}
 .tower .tbrow .thint{margin:4px 0 0}.tower .tbrow .tage{font-variant-numeric:tabular-nums}
 .tower .tgarow .thint{margin:4px 0 0}.tower .tgapend{color:var(--yellow,#e0af68)}.tower .tgafilter{display:block;margin:4px 12px 8px;width:calc(100% - 24px);box-sizing:border-box}
 .tower .tgahead{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:40vh;overflow:auto;margin:6px 0;opacity:.85}.tower .tgapending{margin:4px 12px}
@@ -1113,6 +1114,7 @@ html[data-turns=block] .ts{margin-left:4px}
       <button class="icon-btn" id="towerRefresh" title="Refresh" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></button>
     </div></div>
     <div class="thint" id="towerNotice" role="status" hidden></div>
+    <div class="tower" id="towerHandin" hidden></div>
     <div class="thumb tower" id="towerThumb" hidden></div>
     <div class="inbox tower" id="towerList"><div class="placeholder"><div class="big">⏳</div>Loading overview…</div></div>
   </div>
@@ -1169,6 +1171,7 @@ html[data-turns=block] .ts{margin-left:4px}
 <script src="/taps.js?v=90"></script>
 <script src="/choices.js?v=90"></script>
 <script src="/thumbcard.js?v=90"></script>
+<script src="/handin.js?v=90"></script>
 <script src="/towerdraft.js?v=90"></script>
 <script src="/app.js?v=90"></script>
 </body>

@@ -816,6 +816,7 @@
 
   async function fetchTower() {
     let failure = null;
+    if (handin) handin.refresh();
     const askedAt = Date.now();
     if (!whoKnown) readTowerWho();
     const initial = !towerKnown;
@@ -1509,6 +1510,18 @@
     if (!cred) throw local('Face ID was cancelled');
     return DeckRunBang.credentialJSON(cred);
   }
+
+  // What another device brought and waits for his face (handin.js).
+  const handin = window.DeckHandin && $('#towerHandin') ? window.DeckHandin.mount({
+    doc: document, host: $('#towerHandin'), api, face: passkeyAssert, toast,
+    when: (at) => { const d = new Date(at * 1000); return isNaN(d) ? '?' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); },
+    question: (c) => {
+      const box = el('div', 'handin-q');
+      box.append(el('b', '', c.title || c.ask), towerDetail(el('div', 'tbody'), [c.text, c.detail].filter(Boolean).join('\n')));
+      if (c.hold) box.append(el('div', 'thint', 'On HOLD: ' + c.hold));
+      return box;
+    },
+  }) : null;
 
   // Runner mode v1 (runner.js): the sheet, gates and banner; the server re-checks everything.
   const runnerUI = window.DeckRunner ? DeckRunner.mount({
@@ -2254,7 +2267,7 @@
   const INBOX_KIND = {
     approval: ['Approval', 'k-needs'], question: ['Question', 'k-needs'], stall: ['Stalled', 'k-stall'],
     reply: ['Reply', 'k-reply'], error: ['Error', 'k-err'], test: ['Test', ''],
-    file: ['File', 'k-reply'], tower: ['Tower', 'k-err'],
+    file: ['File', 'k-reply'], tower: ['Tower', 'k-err'], handin: ['Your face', 'k-needs'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
   const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
@@ -2545,6 +2558,12 @@
   // alone left the operator on whichever session they already had open (the tower's), not the
   // one that rang.
   async function openNotification(id, sessionId, kind) {
+    if (kind === 'handin') { // what waits for his face stands on top of the Tower tab
+      if ($('#sheet')) closeSheet();
+      showTab('tower');
+      if (handin) handin.show();
+      return;
+    }
     if (sessionId && NEEDS_KINDS.has(kind)) {
       if (await openSession(sessionId, id)) return;
     }
@@ -4912,6 +4931,7 @@
       }
       return;
     }
+    if (ev.type === 'handin') { if (handin) handin.refresh(); return; }
     if (ev.type === 'tower-reply-waiting') {
       if (ev.choice) { if (choiceStore) { choiceStore.sync({ [ev.ask]: ev.choice }); paintChoices(); } }
       else { tower.sends.waiting(ev.ask, ev.requestId, ev.at, ev.why); paintTyped(); }
