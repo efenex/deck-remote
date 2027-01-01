@@ -14,7 +14,11 @@ const RUN = 'ask1:0:bbbbbbbb:r1';
 const at = (h, m) => new Date(2026, 11, 27, h, m).getTime() / 1000;
 
 class Node {
-  constructor(tag, text) { this.tag = tag; this.text = text; this.kids = []; this.up = null; this.attrs = {}; this.on = {}; this.hidden = false; this.disabled = false; this.value = ''; this.className = ''; this.classList = { toggle() {}, remove() {}, add() {} }; this.style = { setProperty() {} }; }
+  replaceWith(n) { const up = this.up; n.remove(); n.up = up; up.kids[up.kids.indexOf(this)] = n; this.up = null; }
+  focus() { document.activeElement = this; }
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+  scrollIntoView() {}
+  constructor(tag, text) { if (tag === 'textarea') Object.defineProperty(this, 'type', { get: () => 'textarea' }); this.tag = tag; this.text = text; this.kids = []; this.up = null; this.attrs = {}; this.on = {}; this.hidden = false; this.disabled = false; this.value = ''; this.className = ''; this.classList = { toggle() {}, remove() {}, add() {} }; this.style = { setProperty() {} }; }
   get textContent() { return this.tag === '#text' ? this.text : this.kids.map((k) => k.textContent).join(''); }
   set textContent(v) { this.replaceChildren(...(v === '' ? [] : [String(v)])); }
   append(...list) { for (const x of list) { const n = typeof x === 'string' ? new Node('#text', x) : x; n.remove(); n.up = this; this.kids.push(n); } }
@@ -231,7 +235,7 @@ test('the question goes from hidden to visible while he types: the row is wiped,
   assert.strictEqual(input.value, VALUE);
   q = Q({ ticket: T2, secret: false, text: 'Name:', state: 'maybe' });
   await v.tick();
-  assert.deepStrictEqual([rm('ask-input').type, rm('ask-input').value], ['text', '']);
+  assert.deepStrictEqual([rm('ask-input').tag, rm('ask-input').value, input.value], ['textarea', '', '']);
   assert.match(rm('ask-msg').textContent, /question changed/i);
 });
 
@@ -698,4 +702,160 @@ test('a line for a script that is stopping, or whose approval ended: refused, an
     assert.strictEqual(rm('ask-msg').textContent, words);
     t.mock.timers.reset();
   }
+});
+
+// --- the field: a box for an answer that shows, one line and an eye for a hidden one ---
+const OPEN = (o) => Q(Object.assign({ secret: false, text: 'Name:' }, o));
+const type = (text) => { const i = rm('ask-input'); i.value = text; if (i.on.input) i.on.input({ target: i }); return i; };
+const press = (k, ev) => { let stopped = false; rm('ask-input').on[k](Object.assign({ preventDefault() { stopped = true; } }, ev)); return stopped; };
+const seen = () => { const e = rm('ask-eye'); return [rm('ask-input').type, e.attrs['aria-pressed'], e.attrs['aria-label']]; };
+const SHUT = ['password', 'false', 'Show what I typed'];
+const SEEN = ['text', 'true', 'Hide what I typed'];
+
+test('a question that shows: a box of two lines, no eye, and what stands in it is sent exactly', async (t) => {
+  const v = await view(t, { gate: () => running(OPEN()) });
+  const box = rm('ask-input');
+  assert.deepStrictEqual([box.tag, box.rows, box.autocomplete, box.attrs.autocorrect, box.attrs.autocapitalize, box.spellcheck, box.attrs['aria-label']], ['textarea', 2, 'off', 'off', 'off', false, 'Answer to the script']);
+  assert.strictEqual(rm('ask-eye').shown, false);
+  const long = '  a long answer '.repeat(12);
+  type(long);
+  assert.strictEqual(rm('ask-lines').shown, false);
+  await rm('ask-send').click();
+  await settle();
+  assert.deepStrictEqual(v.calls, [['input', { elevation: 'e1', run: RUN, ticket: T1, text: long }]]);
+});
+
+test('Enter puts no line break in the box, and sends nothing', async (t) => {
+  const v = await view(t, { gate: () => running(OPEN()) });
+  type('one');
+  assert.strictEqual(press('keydown', { key: 'Enter' }), true);
+  assert.strictEqual(press('keydown', { key: 'Enter', shiftKey: true }), true);
+  assert.strictEqual(press('keydown', { key: 'Enter', isComposing: true }), false); // it ends a word being composed
+  assert.strictEqual(press('keydown', { key: 'a' }), false);
+  assert.strictEqual(press('beforeinput', { inputType: 'insertLineBreak' }), true);
+  assert.strictEqual(press('beforeinput', { inputType: 'insertParagraph' }), true);
+  assert.strictEqual(press('beforeinput', { inputType: 'insertFromPaste' }), false);
+  await settle();
+  assert.deepStrictEqual(v.calls, []);
+});
+
+test('pasted lines are not sent silently: said under the field, and he decides', async (t) => {
+  for (const [pasted, joined, n] of [['one\ntwo', 'one two', 2], ['one\r\n\r\ntwo\n', 'one two', 4], ['one\n', 'one', 2], ['one\u2028two', 'one two', 2]]) {
+    const v = await view(t, { gate: () => running(OPEN()) });
+    type(pasted);
+    assert.strictEqual(rm('ask-lines').shown, true);
+    assert.match(rm('ask-lines').textContent, new RegExp('This has ' + n + ' lines\\. The script reads one line'));
+    await rm('ask-send').click();
+    await settle();
+    assert.deepStrictEqual([v.calls, rm('ask-input').value], [[], pasted], 'nothing sent, and nothing lost');
+    assert.match(rm('ask-msg').textContent, /^Not sent: /);
+    rm('ask-join').click();
+    assert.deepStrictEqual([rm('ask-input').value, rm('ask-lines').shown, rm('ask-msg').textContent], [joined, false, '']);
+    await rm('ask-send').click();
+    await settle();
+    assert.deepStrictEqual(v.calls.map((c) => c[1].text), [joined]);
+    t.mock.timers.reset();
+  }
+});
+
+test('the eye: shows and hides, by name, and leaves the cursor and the keyboard', async (t) => {
+  const v = await view(t, { gate: () => running(Q()) });
+  assert.strictEqual(rm('ask-eye').shown, true);
+  assert.deepStrictEqual(seen(), SHUT);
+  const input = type(VALUE);
+  input.focus();
+  input.setSelectionRange(3, 5);
+  let kept = false;
+  rm('ask-eye').on.mousedown({ preventDefault() { kept = true; } });
+  assert.strictEqual(kept, true, 'the press does not take the focus from the field');
+  rm('ask-eye').click();
+  assert.deepStrictEqual(seen(), SEEN);
+  assert.deepStrictEqual([input.value, input.selectionStart, input.selectionEnd, document.activeElement === input], [VALUE, 3, 5, true]);
+  assert.deepStrictEqual([input.autocomplete, input.attrs.autocorrect, input.attrs.autocapitalize, input.spellcheck, input.attrs.writingsuggestions], ['off', 'off', 'off', false, 'false']);
+  rm('ask-eye').click();
+  assert.deepStrictEqual(seen(), SHUT);
+  assert.deepStrictEqual(v.calls, []);
+});
+
+test('the eye stays open while the same question stands, and is shut at the next one', async (t) => {
+  let q = Q();
+  const v = await view(t, { gate: () => running(q) });
+  type(VALUE);
+  rm('ask-eye').click();
+  await v.tick();
+  assert.deepStrictEqual(seen(), SEEN);
+  q = Q({ ticket: T2, text: 'Other code:' });
+  await v.tick();
+  assert.deepStrictEqual(seen(), SHUT);
+  assert.strictEqual(rm('ask-input').value, VALUE);
+});
+
+test('the eye is open and the question turns to one that shows: nothing of it is left', async (t) => {
+  let q = Q();
+  const v = await view(t, { gate: () => running(q) });
+  const hidden = type(VALUE);
+  rm('ask-eye').click();
+  q = OPEN({ ticket: T2, state: 'maybe' });
+  await v.tick();
+  assert.deepStrictEqual([rm('ask-input').tag, rm('ask-input').value, hidden.value, hidden.type, rm('ask-eye').shown], ['textarea', '', '', 'password', false]);
+  assert.match(rm('ask-msg').textContent, /what you type would show/);
+});
+
+test('an answer that shows turns hidden: the text goes along, and several lines are not joined silently', async (t) => {
+  for (const [typed, note] of [['half an answer', false], ['two\nlines', true]]) {
+    let q = OPEN();
+    const v = await view(t, { gate: () => running(q) });
+    const box = type(typed);
+    q = Q({ ticket: T2 });
+    await v.tick();
+    assert.deepStrictEqual([rm('ask-input').type, rm('ask-input').value, box.value, rm('ask-eye').shown], ['password', typed.replace('\n', ' '), '', true]);
+    assert.match(rm('ask-msg').textContent, /question changed/i);
+    assert.strictEqual(rm('ask-lines').shown, note);
+    if (note) assert.match(rm('ask-lines').textContent, /one line/);
+    t.mock.timers.reset();
+  }
+});
+
+test('a paste of several lines into the hidden row is said, without its words', async (t) => {
+  await view(t, { gate: () => running(Q()) });
+  const paste = (text) => rm('ask-input').on.paste({ clipboardData: { getData: () => text } });
+  paste(VALUE + '\n'); // the row drops a break at the end: what is sent is what he meant
+  assert.strictEqual(rm('ask-lines').shown, false);
+  paste(VALUE + '\nmore\n');
+  assert.strictEqual(rm('ask-lines').shown, true);
+  assert.match(rm('ask-lines').textContent, /more than one line/);
+  assert.ok(!rm('ask-lines').textContent.includes(VALUE.slice(0, 8)));
+});
+
+test('the eye is shut and the row empty after Send, Stop, the end, the background and the sheet', async (t) => {
+  const ways = {
+    send: async () => { await rm('ask-send').click(); },
+    stop: async () => { await rm('stop').click(); },
+    background: () => { document.visibilityState = 'hidden'; document.on.visibilitychange(); },
+    hide: () => { document.body.querySelectorAll('button').find((b) => b.textContent === 'Hide').click(); },
+    end: async (v, over) => { over(); await v.tick(); },
+  };
+  for (const [name, go] of Object.entries(ways)) {
+    for (const typed of name === 'send' ? [VALUE] : [VALUE, '']) {
+      let g = running(Q());
+      let top = fileTop(RUNNING);
+      const v = await view(t, { gate: () => g, verify: () => top });
+      const input = type(typed);
+      rm('ask-eye').click();
+      await go(v, () => { g = { pending: true, step: 0, attempt: 2, kind: 'look-first', decisions: ['quit'], nonce: '1'.repeat(32), body: 'x' }; top = fileTop({ id: RUN, state: 'done', rc: 3 }); });
+      await settle();
+      assert.deepStrictEqual([input.type, input.value], ['password', ''], name + ' ' + JSON.stringify(typed));
+      t.mock.timers.reset();
+    }
+  }
+});
+
+test('a Stop from another tab hides the row: the eye is shut with it', async (t) => {
+  let g = running(Q());
+  const v = await view(t, { gate: () => g });
+  const input = type(VALUE);
+  rm('ask-eye').click();
+  g = running(Q({ stop: at(20, 15) }));
+  await v.tick();
+  assert.deepStrictEqual([input.shown, input.type], [false, 'password']);
 });
