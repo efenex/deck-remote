@@ -14,6 +14,9 @@
   const TOTAL_MAX = 1024 * 1024;
   const KEY_MAX = 256;
   const DOWNLOAD_MAX = 10 * 1024 * 1024;
+  // The whole file is held in memory for the share sheet. This is the server's own limit
+  // (sentFileMaxBytes): a larger file has no button on its card, and the card says why.
+  const FETCH_MAX = 30 * 1024 * 1024;
 
   function humanSize(n) {
     if (!n || n < 0) return '';
@@ -62,7 +65,7 @@
       head.appendChild(mk('span', 'sf-status ' + (st.ok ? 'ok' : 'bad'), st.text));
       row.appendChild(head);
       if (f.openable && sessionId) {
-        const b = mk('button', 'sf-open', f.kind === 'download' ? 'Download' : 'Open');
+        const b = mk('button', 'sf-open', { download: 'Download', video: 'Play', audio: 'Play' }[f.kind] || 'Open');
         b.type = 'button';
         b.dataset.sfSession = sessionId;
         b.dataset.sfCard = card.id;
@@ -75,6 +78,33 @@
       box.appendChild(row);
     });
     return box;
+  }
+
+  // refused: the server will not open this file (gone, changed, no longer its session's). The card then
+  // says why in place of a button that cannot work. Not for 401/403: those are about this phone, not the file.
+  function refused(card, index, err) {
+    const f = card && card.files && card.files[index];
+    if (!f || !err || ![404, 409, 413, 415].includes(err.status)) return false;
+    f.openable = false;
+    f.why = err.message;
+    return true;
+  }
+
+  // canShare: this browser has a share sheet that takes this file. nav is navigator.
+  function canShare(nav, name, type) {
+    try { return !!(nav && nav.canShare && nav.share && nav.canShare({ files: [new root.File(['x'], name, { type })] })); } catch (_) { return false; }
+  }
+
+  // plan: how the page shows what the open call returned.
+  //   link  the browser's own download, for a type that is never shown. Not in the iPhone home-screen
+  //         app: iOS puts its file page in place of the whole app there, with no way back.
+  //   tab   the "Open in tab" link, which could do the same there
+  //   get   fetch the file for the buttons under the title; save and share say which of them there are
+  function plan(kind, home, share) {
+    const pass = kind === 'download' || kind === 'video' || kind === 'audio';
+    const link = kind === 'download' && !home && !share;
+    const get = !link && kind !== 'html' && (pass || home);
+    return { link, tab: !pass && kind !== 'html' && !home, get, save: !home, share };
   }
 
   // ---- viewer bridge (the parent side of the shim in sentfile.go) ----
@@ -181,7 +211,7 @@
     return n.replace(/^\.+/, '') || 'download';
   }
 
-  const api = { humanSize, where, fileStatus, summary, cardEl, storeKey, loadStore, applyStore, saveStore, safeSet, seedName, checkMessage, safeName, FILE_MAX, TOTAL_MAX, DOWNLOAD_MAX };
+  const api = { humanSize, where, fileStatus, summary, cardEl, refused, canShare, plan, storeKey, loadStore, applyStore, saveStore, safeSet, seedName, checkMessage, safeName, FILE_MAX, TOTAL_MAX, DOWNLOAD_MAX, FETCH_MAX };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeckSentFile = api;
 })(typeof window !== 'undefined' ? window : globalThis);
