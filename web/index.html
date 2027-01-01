@@ -475,6 +475,21 @@
   html.kb .convo{flex-basis:0}
   html.kb .approve-dock{flex-shrink:1000;min-height:90px}
   html.kb .approve-dock:empty{min-height:0}
+  /* A permission or a question that comes in while he types: the card keeps what it is about and its
+     buttons in sight and scrolls the rest. His text makes room for it, down to two lines, and so does
+     what can wait. All of it comes back when the card is gone. */
+  html.kb .sheet:has(.approve-card) :is(.sheet-pulse,.live-activity,.delivery-row,.subagent-panel,.prompt-suggestion){display:none}
+  html.kb .sheet:has(.approve-card) .sheet-head{padding-bottom:6px}
+  html.kb .sheet:has(.approve-card) .convo{padding-top:0;padding-bottom:0}
+  html.kb .sheet:has(.approve-card) .composer>textarea{max-height:calc(2.8em + 12px)}
+  html.kb .approve-card{display:block;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  html.kb .approve-head{position:sticky;top:0;z-index:1;padding:6px 16px;background:linear-gradient(rgba(255,158,100,.10),rgba(255,158,100,.10)),var(--card)}
+  html.kb .approve-body{overflow:visible}
+  html.kb .approval-actions{display:contents}
+  html.kb .approval-main{position:sticky;bottom:0;padding:6px 16px;background:var(--card)}
+  html.kb .approval-main .attention-action{min-height:var(--tap)}
+  html.kb .approval-more{margin:0 16px 8px}
+  html.kb .menu-actions{position:sticky;bottom:0;background:var(--card)}
   html.kb .composer-wrap{flex-shrink:1;min-height:0;display:flex;flex-direction:column}
   html.kb .composer-wrap>*{flex:none}
   html.kb .composer-wrap>.prompt-suggestion{align-self:flex-start}

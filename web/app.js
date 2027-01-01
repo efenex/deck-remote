@@ -3364,6 +3364,16 @@
     const approveMount = el('div', 'approve-dock');
     approveMount.id = 'approveMount';
     sheet.appendChild(approveMount);
+    // While he types, a card comes up where his text was: a tap that was on its way to the text must
+    // not answer it, and not close the keyboard either.
+    if (window.MutationObserver) {
+      let cardAt = 0;
+      new MutationObserver(() => { cardAt = Date.now(); }).observe(approveMount, { childList: true });
+      ['touchstart', 'mousedown', 'click'].forEach((ev) => approveMount.addEventListener(ev, (e) => {
+        if (!document.documentElement.classList.contains('kb') || Date.now() - cardAt >= 600) return;
+        e.preventDefault(); e.stopPropagation();
+      }, { capture: true, passive: false }));
+    }
 	if (s.capabilities?.subagents?.summary) sheet.appendChild(DeckSubagents.mount(document));
 
     // Back affordances (standalone PWA has no back gesture, and the full-screen
