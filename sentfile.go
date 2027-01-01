@@ -53,7 +53,7 @@ const (
 	sentFileMaxBytes = 30 << 20 // serve cap (Claude's own upload limit is 30 MiB too)
 	sentTicketTTL    = 2 * time.Minute
 	sentScanKeep     = 256 // transcripts whose sent-file scan state is cached (LRU)
-	sentChainMax     = 200 // earlier transcripts looked at for one card
+	sentChainMax     = 200 // earlier transcripts looked at, for one card or for the thread
 )
 
 // sentFileType is the server-side table: the extension alone decides the
@@ -946,6 +946,9 @@ func plainSentErr(de *docError) *docError {
 	return de
 }
 
+// sentLook is the disk look of one file; a test puts a slow disk here.
+var sentLook = openSentSized
+
 // checkSent looks at the disk for every file that still says it can be opened,
 // so a card offers no button that the open call would refuse.
 func (s *server) checkSent(cards []sentCard, cfg docCfg) []sentCard {
@@ -955,7 +958,7 @@ func (s *server) checkSent(cards []sentCard, cfg docCfg) []sentCard {
 			if !f.Openable {
 				continue
 			}
-			fh, _, de := openSentSized(cfg, s.cfg.homeDir, *f)
+			fh, _, de := sentLook(cfg, s.cfg.homeDir, *f)
 			if de != nil {
 				f.Openable, f.Why = false, plainSentErr(de).msg
 				continue
@@ -980,18 +983,111 @@ func (s *server) sentTranscript(ctx context.Context, se sessionInfo) string {
 	return findTranscript(out.ClaudeSessionID, se.Path)
 }
 
-// sentCards is the annotated card list of a session (nil when none).
-func (s *server) sentCards(ctx context.Context, se sessionInfo) []sentCard {
-	p := s.sentTranscript(ctx, se)
-	if p == "" {
+// sentCards is the annotated card list of a session (nil when none). since is
+// the time of the oldest message in sight: cards from before a /clear come along
+// down to there, 0 = none. A disk that does not answer holds the thread up for
+// sentRefreshWait at most: then the current cards go out unchecked. The open
+// call checks everything by itself.
+func (s *server) sentCards(ctx context.Context, se sessionInfo, since int64) []sentCard {
+	tp := s.sentTranscript(ctx, se)
+	if tp == "" {
 		return nil
 	}
-	cards, err := scanSentFiles(p)
-	if err != nil || len(cards) == 0 {
+	cur, prev, err := scanSentChain(tp)
+	if err != nil {
 		return nil
 	}
 	cfg := s.sentCfg()
-	return s.checkSent(annotateSent(cards, cfg, sentHost()), cfg)
+	plain := annotateSent(cur, cfg, sentHost())
+	if len(plain) == 0 && since == 0 {
+		return nil
+	}
+	select {
+	case sentChecks <- struct{}{}:
+	default:
+		return plain // every look is busy: do not wait behind them
+	}
+	done := make(chan []sentCard, 1)
+	go func() {
+		defer func() { <-sentChecks }()
+		done <- s.sentChecked(se, tp, since, cfg, cur, prev)
+	}()
+	select {
+	case cards := <-done:
+		return cards
+	case <-time.After(sentRefreshWait):
+		return plain
+	}
+}
+
+// sentChecks bounds the disk looks that outlive their caller: a dead network
+// folder must not pile goroutines up without end.
+var sentChecks = make(chan struct{}, 4)
+
+// sentChecked is the card list once the disk answered: the cards from before a
+// /clear first (oldest conversation first), then the current ones, no id twice.
+// It writes only copies of its own, never what the caller still holds.
+func (s *server) sentChecked(se sessionInfo, tp string, since int64, cfg docCfg, cur []sentCard, prev []string) []sentCard {
+	var out []sentCard
+	taken := map[string]bool{}
+	take := func(cards []sentCard) {
+		for _, c := range cards {
+			if taken[c.ID] {
+				continue
+			}
+			taken[c.ID] = true
+			out = append(out, c)
+		}
+	}
+	take(s.sentEarlier(se, tp, since, cfg, prev))
+	take(annotateSent(cur, cfg, sentHost()))
+	return s.checkSent(out, cfg)
+}
+
+// sentEarlier is what the conversations a /clear ended hold, oldest conversation
+// first. One that ended before since has no card the thread shows, nor those before it.
+func (s *server) sentEarlier(se sessionInfo, tp string, since int64, cfg docCfg, prev []string) []sentCard {
+	if since <= 0 {
+		return nil
+	}
+	host := sentHost()
+	var lists [][]sentCard // each conversation's cards, newest conversation first
+	seen := map[string]bool{}
+	for looked := 0; len(prev) > 0 && looked < sentChainMax; looked++ {
+		id := prev[0]
+		prev = prev[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		p := findTranscript(id, se.Path)
+		if p == "" {
+			continue
+		}
+		if fi, err := os.Stat(p); err != nil || fi.ModTime().Unix() < since {
+			continue
+		}
+		cards, older, err := scanSentChain(p)
+		if err != nil {
+			continue
+		}
+		prev = append(prev, older...)
+		cards = slices.DeleteFunc(cards, func(c sentCard) bool { return c.Ts < since })
+		if len(cards) > 0 {
+			lists = append(lists, annotateSent(cards, cfg, host))
+		}
+	}
+	var out []sentCard
+	for i := len(lists) - 1; i >= 0; i-- {
+		for _, c := range lists[i] {
+			// The open call wants this session's own inbox entry for a card from before a /clear.
+			if s.sentHome(se, tp, c.ID) == "" {
+				c = *closedSent(c, sentNoEntry)
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // sentHome returns the transcript of session se that holds card: tp, its
@@ -1070,6 +1166,7 @@ func (pm *pushManager) sentEntry(session, card string) (notification, bool) {
 const (
 	sentNoSession    = "its session is no longer in the list"
 	sentNoTranscript = "the conversation it was sent in can no longer be read"
+	sentNoEntry      = "it was sent before a /clear, and its inbox entry is no longer there"
 )
 
 // sentRefreshWait is how long the inbox waits for its file cards to be checked.

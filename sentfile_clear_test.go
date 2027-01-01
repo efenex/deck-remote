@@ -257,7 +257,7 @@ func TestSentGoneOrChangedSaysSo(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.root, "c.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if cards := f.s.sentCards(t.Context(), f.session()); len(cards) != 1 || cards[0].Files[0].Openable || cards[0].Files[0].Why != sentGone {
+	if cards := f.s.sentCards(t.Context(), f.session(), 0); len(cards) != 1 || cards[0].Files[0].Openable || cards[0].Files[0].Why != sentGone {
 		t.Errorf("thread: %+v", cards)
 	}
 }
