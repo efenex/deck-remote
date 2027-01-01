@@ -1182,11 +1182,13 @@ func (s *server) refreshSentSoon(ctx context.Context, list []cardWire) []cardWir
 	}
 	done := make(chan []cardWire, 1)
 	go func() {
-		defer s.sentRefresh.Unlock()
 		ctx, cancel := cliCtx(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		fresh := slices.Clone(list)
-		s.refreshSent(ctx, fresh)
+		func() {
+			defer s.sentRefresh.Unlock() // before the answer goes out: the next read may check at once
+			s.refreshSent(ctx, fresh)
+		}()
 		done <- fresh
 	}()
 	select {
