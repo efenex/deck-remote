@@ -210,7 +210,8 @@
   function box(doc, id, ask, store, send, changed, word, typed) {
     const data = read(ask);
     if (!data) return null;
-    const typedText = () => { const t = typeof typed === 'function' ? typed() : ''; return typeof t === 'string' ? t : ''; };
+    // once a button answered this revision, he has said already that it goes after what he typed
+    const typedText = () => { const t = typeof typed === 'function' && !store.outcome(id, data.rev) ? typed() : ''; return typeof t === 'string' ? t : ''; };
     const node = (tag, cls) => { const n = doc.createElement(tag); n.className = cls; return n; };
     const wrap = node('div', 'tchoices');
     wrap.dataset.ask = id;

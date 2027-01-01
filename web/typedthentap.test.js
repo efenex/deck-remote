@@ -71,6 +71,18 @@ test('an answer that asks twice anyway still takes two taps, not three, and says
   assert.deepEqual(v.sent.map((x) => x[2].reply), ['pay']);
 });
 
+test('a button that was confirmed over the typed answer: another one in its place does not ask again', (t) => {
+  const v = open(t, 'wait'), [yes, no] = v.buttons;
+  click(yes);
+  v.tick(C.ARM_MIN_MS);
+  click(yes);
+  v.store.accepted('q', 'r1', 'yes', { t: 1 });
+  v.store.sync({ q: { rev: 'r1', reply: 'yes', state: 'sending', t: 1, swap: true } });
+  v.box.paint();
+  click(no);
+  assert.deepEqual(v.sent.map((x) => x[2].reply), ['yes', 'no']);
+});
+
 test('a long text is cut, and a double tap is no confirmation', (t) => {
   const v = open(t, 'word '.repeat(60)), [yes] = v.buttons;
   click(yes);

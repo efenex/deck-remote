@@ -45,7 +45,6 @@ test('the Inbox card of an ask has the whole question, folded, as it is open now
   await page.evaluate(() => events.onmessage({ data: JSON.stringify({ type: 'tower-overview' }) }));
   await fold.filter({ hasText: 'in use again' }).waitFor();
   assert.equal(await fold.evaluate((e) => e.open), true);
-  await card(0).locator('.tchoice').first().tap();
-  await page.waitForFunction(() => document.querySelector('.tchoices .tchoice-status').textContent.includes('old'));
+  await Promise.all([page.waitForResponse((r) => r.url().includes('/tower/reply')), card(0).locator('.tchoice').first().tap()]);
   assert.deepEqual([sent, problems], [['old'], []]);
 });

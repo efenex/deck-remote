@@ -23,6 +23,17 @@ async function typing(t, card, { text = LONG, width = 393, seen = 451 } = {}) {
     const vv = new EventTarget(); Object.assign(vv, { height: innerHeight, offsetTop: 0, pageTop: 0, scale: 1 });
     Object.defineProperty(window, 'visualViewport', { value: vv });
     window.keyboard = (height) => { vv.height = height; vv.dispatchEvent(new Event('resize')); };
+    // The tap that was on its way to his text when the card came up, in the same moment.
+    new MutationObserver(() => {
+      const b = document.querySelector('.approve-card button');
+      if (!b || window.slipped) return;
+      window.slipped = 'on its way';
+      setTimeout(() => {
+        const touch = new Event('touchstart', { bubbles: true, cancelable: true });
+        b.dispatchEvent(touch); b.click();
+        window.slipped = touch.defaultPrevented ? 'held back' : 'let through';
+      }, 0);
+    }).observe(document, { childList: true, subtree: true });
     window.EventSource = class { constructor() { window.events = this; setTimeout(() => this.onopen?.({}), 0); } close() {} };
   });
   let live = { pending: false }, obs = 0;
@@ -43,9 +54,8 @@ async function typing(t, card, { text = LONG, width = 393, seen = 451 } = {}) {
   live = card;
   await page.evaluate(() => events.onmessage({ data: JSON.stringify({ type: 'attention', sessionId: 's1' }) }));
   await page.locator('.approve-card').waitFor();
-  const d = await page.locator('.approve-card button').first().boundingBox(); // he was about to tap in his text
-  await page.touchscreen.tap(d.x + d.width / 2, d.y + d.height / 2);
   await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(() => window.slipped), 'held back');
   assert.deepEqual(posts, [], 'a tap at the moment the card comes up answers nothing');
   return { page, posts };
 }
