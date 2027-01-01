@@ -25,6 +25,8 @@ const (
 	choiceSent    = "sent"    // delivered
 	choiceUnknown = "unknown" // may or may not have landed: never re-sent by a button
 	choiceFailed  = "failed"  // did not land: the buttons come back
+
+	choiceKeep = 30 * 24 * time.Hour // how long a closed ask's record is kept
 )
 
 type choiceSend struct {
@@ -114,6 +116,117 @@ func (s *server) saveChoicesLocked() error {
 		log.Printf("tower: choice records not saved: %v", err)
 	}
 	return err
+}
+
+// The marks live beside the records: when a sweep first missed each closed ask.
+func (s *server) choicesGonePath() string {
+	return filepath.Join(stateDir(s.cfg.homeDir), "deck-remote-tower-choices-gone.json")
+}
+
+// loadChoicesGoneLocked reads the marks once. An absent file is an empty map.
+func (s *server) loadChoicesGoneLocked() {
+	if s.choiceGone != nil {
+		return
+	}
+	s.choiceGone = map[string]int64{}
+	b, err := os.ReadFile(s.choicesGonePath())
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("tower: choice marks unreadable: %v", err)
+		}
+		return
+	}
+	if err := json.Unmarshal(b, &s.choiceGone); err != nil || s.choiceGone == nil {
+		log.Printf("tower: choice marks unreadable: %v", err)
+		s.choiceGone = map[string]int64{}
+	}
+}
+
+func (s *server) saveChoicesGoneLocked() error {
+	b, err := json.Marshal(s.choiceGone)
+	if err == nil {
+		tmp := s.choicesGonePath() + ".tmp"
+		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+			err = os.Rename(tmp, s.choicesGonePath())
+		}
+	}
+	if err != nil {
+		log.Printf("tower: choice marks not saved: %v", err)
+	}
+	return err
+}
+
+// sweepChoices drops records of asks that have been closed for a month, so that the overview
+// stays small. A single miss only marks the record: doubt keeps the buttons shut.
+func (s *server) sweepChoices(doc map[string]any, now time.Time) {
+	s.towerMu.Lock()
+	defer s.towerMu.Unlock()
+	s.loadChoicesLocked()
+	at, ok := doc["generated_at"].(string)
+	if !ok {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339, at)
+	if err != nil || now.Sub(ts) > 15*time.Minute {
+		return
+	}
+	waiting, ok := doc["waiting"].([]any)
+	if !ok {
+		return
+	}
+	folded, ok := doc["waiting_folded"].([]any)
+	if _, present := doc["waiting_folded"]; present && !ok {
+		return
+	}
+	open := map[string]bool{}
+	for _, list := range [][]any{waiting, folded} {
+		for _, it := range list {
+			m, _ := it.(map[string]any)
+			if m == nil {
+				continue
+			}
+			if id, _ := m["id"].(string); id != "" {
+				open[id] = true
+			}
+		}
+	}
+	s.loadChoicesGoneLocked()
+	recChanged, markChanged := false, false
+	for id, rec := range s.choices {
+		if open[id] {
+			if _, had := s.choiceGone[id]; had {
+				delete(s.choiceGone, id)
+				markChanged = true
+			}
+			continue
+		}
+		if rec.State == choiceSending { // under way: no mark, never dropped
+			continue
+		}
+		mark, marked := s.choiceGone[id]
+		if !marked {
+			s.choiceGone[id] = now.UnixMilli()
+			markChanged = true
+			continue
+		}
+		if now.Sub(time.UnixMilli(mark)) >= choiceKeep {
+			delete(s.choices, id)
+			delete(s.choiceGone, id)
+			recChanged, markChanged = true, true
+		}
+	}
+	for id := range s.choiceGone {
+		if _, found := s.choices[id]; !found {
+			delete(s.choiceGone, id)
+			markChanged = true
+		}
+	}
+	if recChanged {
+		_ = s.saveChoicesLocked()
+	}
+	if markChanged {
+		_ = s.saveChoicesGoneLocked()
+	}
 }
 
 // choiceTaken finds the record that keeps this ask revision from being answered. after is the N of

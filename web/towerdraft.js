@@ -163,6 +163,8 @@
       },
       asks: () => [...new Set([...mine.keys(), ...other.keys()])],
       busy(ask, text) { const r = latest(ask); return !!r && (r.phase === 'posting' || r.phase === 'waiting') && r.text === text; },
+      // The latest answer that may have reached tower, from this phone or another. One that failed did not.
+      typed(ask) { const r = latest(ask); return r && r.phase !== 'failed' ? r.text : ''; },
       // The line under the reply box. restore: a text that did not arrive. resend: it may go again with
       // one tap (never when the server said no to it).
       view(ask) {

@@ -1,0 +1,11 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Extras   Size ✔   Submit
+
+  Which size do you want?
+    1. Small
+       A small size
+    2. Large
+       A large size
+  ❯ 3. mid  ✔
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in nano · esc to cancel

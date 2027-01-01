@@ -1,0 +1,11 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Size   Submit
+
+  Which size do you want?
+  ❯ 1. Small
+       The compact size.
+    2. Large
+       The bigger size.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

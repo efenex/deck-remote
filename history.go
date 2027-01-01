@@ -600,7 +600,7 @@ func humanText(raw json.RawMessage) string {
 			return ""
 		}
 	}
-	return strings.TrimSpace(stripPasted(s))
+	return pastedText(s)
 }
 
 // GET /api/rc/history?id=<id>&limit=N&offset=M — conversation history (oldest
@@ -642,7 +642,11 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	all = s.phones.claimEchoes(se.ID, all)
 	if se.Tool == "claude" {
-		all = mergeSentRows(all, s.sentCards(ctx, se), hasOlder)
+		var since int64 // cards from before a /clear only next to older messages
+		if len(all) > 0 {
+			since = all[0].Ts
+		}
+		all = mergeSentRows(all, s.sentCards(ctx, se, since), hasOlder)
 	}
 	// Window: the `limit` messages ending `offset` from the newest.
 	end := len(all) - offset

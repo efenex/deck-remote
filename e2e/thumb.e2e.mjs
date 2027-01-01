@@ -577,6 +577,9 @@ test('an answer waits as long as tower is busy, says so, and can be replaced unt
   // a button, tower does not run: the other button takes its place, and only that one arrives
   r.deckIs('stopped', true);
   const box = a.box('second'), status = box.locator('.tchoice-status');
+  await box.locator('.tchoice').nth(0).tap(); // he typed another answer before: it asks once more
+  await box.locator('.tchoice').nth(0).getByText(/you already typed: purple, please/).waitFor();
+  await a.pg.waitForTimeout(700);
   await box.locator('.tchoice').nth(0).tap();
   await status.getByText(/^waiting for tower: .* \(since \d\d:\d\d, tower is not running\)\. Another button takes its place\.$/).waitFor();
   assert.deepEqual(await box.locator('.tchoice').evaluateAll((b) => b.map((x) => x.disabled)).then((d) => d.slice(0, 2)), [true, false]);

@@ -53,7 +53,7 @@ const (
 	sentFileMaxBytes = 30 << 20 // serve cap (Claude's own upload limit is 30 MiB too)
 	sentTicketTTL    = 2 * time.Minute
 	sentScanKeep     = 256 // transcripts whose sent-file scan state is cached (LRU)
-	sentChainMax     = 200 // earlier transcripts looked at for one card
+	sentChainMax     = 200 // earlier transcripts looked at, for one card or for the thread
 )
 
 // sentFileType is the server-side table: the extension alone decides the
@@ -946,6 +946,9 @@ func plainSentErr(de *docError) *docError {
 	return de
 }
 
+// sentLook is the disk look of one file; a test puts a slow disk here.
+var sentLook = openSentSized
+
 // checkSent looks at the disk for every file that still says it can be opened,
 // so a card offers no button that the open call would refuse.
 func (s *server) checkSent(cards []sentCard, cfg docCfg) []sentCard {
@@ -955,7 +958,7 @@ func (s *server) checkSent(cards []sentCard, cfg docCfg) []sentCard {
 			if !f.Openable {
 				continue
 			}
-			fh, _, de := openSentSized(cfg, s.cfg.homeDir, *f)
+			fh, _, de := sentLook(cfg, s.cfg.homeDir, *f)
 			if de != nil {
 				f.Openable, f.Why = false, plainSentErr(de).msg
 				continue
@@ -980,18 +983,111 @@ func (s *server) sentTranscript(ctx context.Context, se sessionInfo) string {
 	return findTranscript(out.ClaudeSessionID, se.Path)
 }
 
-// sentCards is the annotated card list of a session (nil when none).
-func (s *server) sentCards(ctx context.Context, se sessionInfo) []sentCard {
-	p := s.sentTranscript(ctx, se)
-	if p == "" {
+// sentCards is the annotated card list of a session (nil when none). since is
+// the time of the oldest message in sight: cards from before a /clear come along
+// down to there, 0 = none. A disk that does not answer holds the thread up for
+// sentRefreshWait at most: then the current cards go out unchecked. The open
+// call checks everything by itself.
+func (s *server) sentCards(ctx context.Context, se sessionInfo, since int64) []sentCard {
+	tp := s.sentTranscript(ctx, se)
+	if tp == "" {
 		return nil
 	}
-	cards, err := scanSentFiles(p)
-	if err != nil || len(cards) == 0 {
+	cur, prev, err := scanSentChain(tp)
+	if err != nil {
 		return nil
 	}
 	cfg := s.sentCfg()
-	return s.checkSent(annotateSent(cards, cfg, sentHost()), cfg)
+	plain := annotateSent(cur, cfg, sentHost())
+	if len(plain) == 0 && since == 0 {
+		return nil
+	}
+	select {
+	case sentChecks <- struct{}{}:
+	default:
+		return plain // every look is busy: do not wait behind them
+	}
+	done := make(chan []sentCard, 1)
+	go func() {
+		defer func() { <-sentChecks }()
+		done <- s.sentChecked(se, tp, since, cfg, cur, prev)
+	}()
+	select {
+	case cards := <-done:
+		return cards
+	case <-time.After(sentRefreshWait):
+		return plain
+	}
+}
+
+// sentChecks bounds the disk looks that outlive their caller: a dead network
+// folder must not pile goroutines up without end.
+var sentChecks = make(chan struct{}, 4)
+
+// sentChecked is the card list once the disk answered: the cards from before a
+// /clear first (oldest conversation first), then the current ones, no id twice.
+// It writes only copies of its own, never what the caller still holds.
+func (s *server) sentChecked(se sessionInfo, tp string, since int64, cfg docCfg, cur []sentCard, prev []string) []sentCard {
+	var out []sentCard
+	taken := map[string]bool{}
+	take := func(cards []sentCard) {
+		for _, c := range cards {
+			if taken[c.ID] {
+				continue
+			}
+			taken[c.ID] = true
+			out = append(out, c)
+		}
+	}
+	take(s.sentEarlier(se, tp, since, cfg, prev))
+	take(annotateSent(cur, cfg, sentHost()))
+	return s.checkSent(out, cfg)
+}
+
+// sentEarlier is what the conversations a /clear ended hold, oldest conversation
+// first. One that ended before since has no card the thread shows, nor those before it.
+func (s *server) sentEarlier(se sessionInfo, tp string, since int64, cfg docCfg, prev []string) []sentCard {
+	if since <= 0 {
+		return nil
+	}
+	host := sentHost()
+	var lists [][]sentCard // each conversation's cards, newest conversation first
+	seen := map[string]bool{}
+	for looked := 0; len(prev) > 0 && looked < sentChainMax; looked++ {
+		id := prev[0]
+		prev = prev[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		p := findTranscript(id, se.Path)
+		if p == "" {
+			continue
+		}
+		if fi, err := os.Stat(p); err != nil || fi.ModTime().Unix() < since {
+			continue
+		}
+		cards, older, err := scanSentChain(p)
+		if err != nil {
+			continue
+		}
+		prev = append(prev, older...)
+		cards = slices.DeleteFunc(cards, func(c sentCard) bool { return c.Ts < since })
+		if len(cards) > 0 {
+			lists = append(lists, annotateSent(cards, cfg, host))
+		}
+	}
+	var out []sentCard
+	for i := len(lists) - 1; i >= 0; i-- {
+		for _, c := range lists[i] {
+			// The open call wants this session's own inbox entry for a card from before a /clear.
+			if s.sentHome(se, tp, c.ID) == "" {
+				c = *closedSent(c, sentNoEntry)
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // sentHome returns the transcript of session se that holds card: tp, its
@@ -1070,6 +1166,7 @@ func (pm *pushManager) sentEntry(session, card string) (notification, bool) {
 const (
 	sentNoSession    = "its session is no longer in the list"
 	sentNoTranscript = "the conversation it was sent in can no longer be read"
+	sentNoEntry      = "it was sent before a /clear, and its inbox entry is no longer there"
 )
 
 // sentRefreshWait is how long the inbox waits for its file cards to be checked.
@@ -1085,11 +1182,13 @@ func (s *server) refreshSentSoon(ctx context.Context, list []cardWire) []cardWir
 	}
 	done := make(chan []cardWire, 1)
 	go func() {
-		defer s.sentRefresh.Unlock()
 		ctx, cancel := cliCtx(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		fresh := slices.Clone(list)
-		s.refreshSent(ctx, fresh)
+		func() {
+			defer s.sentRefresh.Unlock() // before the answer goes out: the next read may check at once
+			s.refreshSent(ctx, fresh)
+		}()
 		done <- fresh
 	}()
 	select {
@@ -1282,6 +1381,7 @@ type sentTicket struct {
 	card       string
 	index      int
 	transcript string
+	ask, sha   string // a file of an ask instead (tower_share.go)
 	exp        time.Time
 }
 
@@ -1451,23 +1551,9 @@ const (
 // credential (no bearer can ride an iframe src); with --tower-operator set the
 // request must also come through serve as the operator, as for /api/rc/doc.
 func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
-	if ok {
-		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
-	}
+	t, ok := s.sentTicketOK(w, r)
 	if !ok {
-		httpError(w, http.StatusGone, "link expired: open the file again from its card")
 		return
-	}
-	if s.cfg.towerOperator != "" {
-		if ok, why := viaServeProxy(r); !ok {
-			httpError(w, http.StatusForbidden, why)
-			return
-		}
-		if !strings.EqualFold(tsLogin(r), s.cfg.towerOperator) {
-			httpError(w, http.StatusForbidden, "Tailscale identity is not the operator")
-			return
-		}
 	}
 	f, de := findSentFile(t.transcript, t.card, t.index)
 	if de != nil {
@@ -1485,6 +1571,34 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer fh.Close()
+	serveSent(w, r, typ, f.Name, fi.ModTime(), fh)
+}
+
+// sentTicketOK is the ticket of a raw request, when it may be used; else it has answered.
+func (s *server) sentTicketOK(w http.ResponseWriter, r *http.Request) (sentTicket, bool) {
+	t, ok := s.sentTickets.lookup(r.PathValue("ticket"))
+	if ok {
+		_, ok = s.tokens.byID(t.device) // a revoked device's links end with it
+	}
+	if !ok {
+		httpError(w, http.StatusGone, "link expired: open the file again from its card")
+		return sentTicket{}, false
+	}
+	if s.cfg.towerOperator != "" {
+		if ok, why := viaServeProxy(r); !ok {
+			httpError(w, http.StatusForbidden, why)
+			return sentTicket{}, false
+		}
+		if !strings.EqualFold(tsLogin(r), s.cfg.towerOperator) {
+			httpError(w, http.StatusForbidden, "Tailscale identity is not the operator")
+			return sentTicket{}, false
+		}
+	}
+	return t, true
+}
+
+// serveSent writes one checked file with the headers of its kind.
+func serveSent(w http.ResponseWriter, r *http.Request, typ sentFileType, name string, mod time.Time, body io.ReadSeeker) {
 	h := w.Header()
 	h.Set("Content-Type", typ.ctype)
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -1494,34 +1608,35 @@ func (s *server) handleSentFileRaw(w http.ResponseWriter, r *http.Request) {
 	switch typ.kind {
 	case "html":
 		h.Set("Content-Security-Policy", sentCSPHTML)
-		b, err := io.ReadAll(io.LimitReader(fh, sentFileMaxBytes+1))
+		b, err := io.ReadAll(io.LimitReader(body, sentFileMaxBytes+1))
 		if err != nil {
 			httpError(w, http.StatusNotFound, "not readable")
 			return
 		}
-		http.ServeContent(w, r, "", fi.ModTime(), bytes.NewReader(injectSentShim(b)))
+		http.ServeContent(w, r, "", mod, bytes.NewReader(injectSentShim(b)))
 		return
 	case "pdf":
 		h.Set("Content-Security-Policy", sentCSPPDF)
 		h.Set("Content-Disposition", "inline")
 	case "download":
 		h.Set("Content-Security-Policy", sentCSPInert)
-		h.Set("Content-Disposition", `attachment; filename="`+asciiName(f.Name)+`"`)
+		h.Set("Content-Disposition", `attachment; filename="`+asciiName(name)+`"`)
 	default: // image, text, video, audio: ServeContent answers a player's range requests
 		h.Set("Content-Security-Policy", sentCSPInert)
 		h.Set("Content-Disposition", "inline")
 	}
-	http.ServeContent(w, r, "", fi.ModTime(), fh)
+	http.ServeContent(w, r, "", mod, body)
 }
 
 // redactSentTicket keeps a sent-file ticket out of the request log.
 func redactSentTicket(p string) string {
-	const pre = "/api/rc/sentfile/raw/"
-	if rest, ok := strings.CutPrefix(p, pre); ok {
-		if _, name, ok := strings.Cut(rest, "/"); ok {
-			return pre + "…/" + name
+	for _, pre := range []string{"/api/rc/sentfile/raw/", shareRawPath} {
+		if rest, ok := strings.CutPrefix(p, pre); ok {
+			if _, name, ok := strings.Cut(rest, "/"); ok {
+				return pre + "…/" + name
+			}
+			return pre + "…"
 		}
-		return pre + "…"
 	}
 	return p
 }

@@ -80,3 +80,35 @@ test('two answers entered: same request becomes a review with reachable Submit; 
   assert.equal((await sent).postDataJSON().text, 'follow up');
   await page.locator('#convo').getByText(/landed/).waitFor();
 });
+
+test('a menu that is known one page at a time: each answer brings the next page, then the review sends them', async t => {
+  const shot = name => process.env.E2E_SHOTS && page.screenshot({ path: process.env.E2E_SHOTS + '/' + name + '.png' });
+  const of = (state, header, q, options, multiSelect) => ({ pending: true, id: 'claude-pages-1', kind: 'question', menuState: state, actions: ['answer', 'dismiss'],
+    questions: [{ id: 'q0', header, question: q, multiSelect, options: options.map(label => ({ label, description: 'What it means.' })) }] });
+  const pages = { p1: of('p1', 'Colour · Extras', 'Which colour do you want?', ['Red', 'Blue']), p2: of('p2', 'Colour ✔ · Extras', 'Pick several?', ['One', 'Two', 'Three'], true),
+    review: { pending: true, id: 'claude-pages-1', kind: 'question', menuState: 'review', text: 'Colour:  Blue\n  Extras:  One, Three', actions: ['submit', 'dismiss'] } };
+  const on = { responded: true, reason: '✓ answered; the menu goes on' };
+  const { page, posts } = await openMenu(t, pages.p1, b => b.action === 'submit' ? closed : { next: b.menuState === 'p1' ? pages.p2 : pages.review, reply: on });
+  await shot('menu-page');
+  await page.getByRole('button', { name: /^Blue/ }).tap();
+  await page.getByText('Pick several?').waitFor();
+  await page.locator('input[type=checkbox]').nth(0).check(); await page.locator('input[type=checkbox]').nth(2).check();
+  await page.getByRole('button', { name: 'Submit answers' }).tap();
+  await page.getByText('Extras:  One, Three').waitFor();
+  await shot('menu-review');
+  await page.getByRole('button', { name: 'Submit answers' }).tap();
+  await page.locator('.question-card').waitFor({ state: 'detached' });
+  assert.deepEqual(posts.map(p => [p.action, p.menuState, p.answers]), [['answer', 'p1', [{ id: 'q0', answer: 'Blue' }]], ['answer', 'p2', [{ id: 'q0', options: [1, 3], answer: '' }]], ['submit', 'review', []]]);
+  assert.equal(await page.getByText('the menu goes on').count(), 2);
+});
+
+test('a menu in a form that is not known: the card says so, and has the way to the terminal and no other button', async t => {
+  const why = 'deck-remote does not know this form of Claude\'s menu, so it sends no keys. Answer it in the terminal.';
+  const { page, posts } = await openMenu(t, { pending: true, id: 'u1', kind: 'question', readOnly: true, readOnlyReason: why,
+    questions: [{ id: 'q0', header: 'Claude waits for a choice', question: 'Would you like to proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }] }, () => closed);
+  await page.getByText(why).waitFor();
+  if (process.env.E2E_SHOTS) await page.screenshot({ path: process.env.E2E_SHOTS + '/menu-unknown.png' });
+  assert.equal(await page.locator('.question-card button').count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Answer in terminal' }).getAttribute('href'), '/terminal.html?id=s1');
+  assert.deepEqual(posts, []);
+});

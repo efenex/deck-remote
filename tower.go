@@ -212,11 +212,12 @@ func (s *server) handleTower(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 		return
 	}
-	_, raw, mtime, err := s.tower.load()
+	doc, raw, mtime, err := s.tower.load()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "error": "overview unreadable: " + err.Error()})
 		return
 	}
+	s.sweepChoices(doc, time.Now())
 	var buf bytes.Buffer
 	buf.WriteString(`{"enabled":true,"mtime":`)
 	buf.WriteString(time.Time(mtime).UTC().Format(`"2006-01-02T15:04:05Z"`))
@@ -271,16 +272,25 @@ func writeTowerJSON(w http.ResponseWriter, r *http.Request, parts ...[]byte) {
 	h.Set("Cache-Control", "no-store")
 	h.Add("Vary", "Accept-Encoding")
 	var out io.Writer = w
+	var z *gzip.Writer
 	if r.Method == http.MethodGet && acceptsGzip(r) {
 		h.Del("Content-Length")
 		h.Set("Content-Encoding", "gzip")
-		z := gzip.NewWriter(w)
-		defer z.Close()
+		z = gzip.NewWriter(w)
 		out = z
 	}
+	failed := false
 	for _, part := range parts {
 		if _, err := out.Write(part); err != nil {
-			return
+			log.Printf("%s: %v", r.URL.Path, err)
+			failed = true
+			break
+		}
+	}
+	if z != nil {
+		// it writes the rest, so a short answer fails only here
+		if err := z.Close(); err != nil && !failed {
+			log.Printf("%s: %v", r.URL.Path, err)
 		}
 	}
 }
@@ -302,7 +312,9 @@ func (s *server) handleTowerWhoami(w http.ResponseWriter, r *http.Request) {
 	if _, reason := s.towerActionOK(r); reason != "" {
 		out["would_refuse"] = reason
 	}
-	writeJSON(w, http.StatusOK, out)
+	if err := writeJSON(w, http.StatusOK, out); err != nil {
+		log.Printf("/api/rc/tower/whoami: %v", err)
+	}
 }
 
 type towerReplyReq struct {

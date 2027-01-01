@@ -1,0 +1,14 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Extras ✔   Size   Submit
+
+  Pick several?
+    1. [✔] One
+           First option
+    2. [ ] Two
+           Second option
+    3. [✔] Three
+           Third option
+  ❯ 4. [✔] extra words
+       Next
+
+  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in nano · esc to cancel

@@ -177,7 +177,8 @@
 
   // mount(o): o = { doc, host, api, store, choices, openPage, copy, toList, changed, now }
   //   host      the element it fills         store    choices.js createStore(): one record for list and card
-  //   openPage  (page, tapped) opens a page, only with the checksum on the card
+  //   openPage  (page, tapped, card) opens a page, only with the checksum on the card
+  //   share     (ask, list, live) the box with what to pass on (askshare.js), null for none
   //   answer    (body, answer) sends it: Face ID, and again without a connection (app.js postAnswer)
   //   word      () what a slow send waits for
   //   toList    (ask) shows that ask in the list, where everything works as before
@@ -294,7 +295,7 @@
           } else if (i % 2 && pages.has(bit)) {
             const a = el('a', 'doclinkcard', bit);
             a.href = '#';
-            a.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (now() >= deadUntil) o.openPage(pages.get(bit), a); });
+            a.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (now() >= deadUntil) o.openPage(pages.get(bit), a, card); });
             inner.append(a);
           } else inner.append(doc.createTextNode(bit));
         });
@@ -302,6 +303,13 @@
         if (box !== parent) parent.append(box);
       });
       return parent;
+    }
+
+    // The files and texts to pass on. One box per card: a redraw keeps what was fetched.
+    let passed = { card: null, box: null };
+    function passBox() {
+      if (passed.card !== card) passed = { card, box: o.share(card.ask, card.share, () => now() >= deadUntil) };
+      return passed.box;
     }
 
     function lineRow(b) {
@@ -375,9 +383,11 @@
       if (r.now) m.append(rich(el('p', 'thumb-now'), r.now));
       (card.pages || []).forEach((p) => {
         const name = p.path.split('/').pop();
-        if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, (b) => o.openPage(p, b), p.lines + (p.lines === 1 ? ' line' : ' lines'))); return; }
+        if (p.sha256) { m.append(button('tbtn thumb-page', 'Read ' + name, (b) => o.openPage(p, b, card), p.lines ? p.lines + (p.lines === 1 ? ' line' : ' lines') : '')); return; }
         m.append(el('p', 'thumb-nopage', name + ' cannot be opened here: ' + (p.why || 'not readable')));
       });
+      const pass = o.share && passBox();
+      if (pass) m.append(pass);
       const more = el('details', 'thumb-more');
       more.open = open;
       more.addEventListener('toggle', () => { open = more.open; });
@@ -426,6 +436,8 @@
         const box = el('div', 'thumb-confirm');
         box.setAttribute('role', 'group');
         box.append(el('div', 'thumb-sends', 'Send “' + picked.reply + '”'), el('div', 'thumb-for', 'for “' + read(card).question + '”'));
+        const typed = o.typed && o.choices.typedNote(picked.reply, o.typed(id));
+        if (typed) box.append(el('div', 'tchoice-status warn', typed));
         const going = busy && store.view(id, card.choices_rev).text;
         if (busy && o.word && store.slow(id, now())) { const n = el('div', 'tchoice-status', o.word()); n.setAttribute('role', 'status'); box.append(n); }
         if (/^No connection/.test(going)) { const n = el('div', 'tchoice-status warn', 'No connection, sending again'); n.setAttribute('role', 'status'); box.append(n); }

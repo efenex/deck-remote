@@ -192,6 +192,7 @@ type askPane struct {
 	ContinueFocused bool
 	Tabs            []askTab // the question tabs, without Submit
 	Single          bool     // a lone question without tab row or review screen: a digit submits it
+	V2              bool     // the menu of Claude Code 2.1.353 and later
 	Review          bool     // the Submit tab ("Review your answers")
 	Editing         bool     // the inline free-text field has the cursor
 	Question        string   // the displayed question text (question pages)
@@ -268,6 +269,10 @@ func parseAskPane(pane string) (askPane, bool) {
 			ap.Tabs = []askTab{{Header: strings.TrimSpace(m[1])}}
 			break
 		}
+		if tabs, single, ok := parseAskHead(lines[i]); ok {
+			row, ap.Tabs, ap.Single, ap.V2 = i, tabs, single, true
+			break
+		}
 	}
 	if row < 0 {
 		return askPane{}, false
@@ -281,13 +286,21 @@ func parseAskPane(pane string) (askPane, bool) {
 			break
 		}
 	}
-	review := false
+	review, v2Review := false, ap.V2 && !ap.Single && footer >= 0 && endsAskReview(body[:footer])
 	for _, l := range body {
 		if !ap.Single && strings.TrimSpace(l) == "Review your answers" {
 			review = true
 		}
 	}
 	switch {
+	case v2Review:
+		// The review of the 2.1.353 menu: only accepted whole, never read as a question page.
+		answers, text := parseAskReview(body, footer, ap.Tabs)
+		if answers == nil || !liveMenuTail(body[footer+1:]) {
+			return askPane{}, false
+		}
+		ap.Review, ap.Answers, ap.DisplayText = true, answers, strings.TrimSpace(strings.Join(text, "\n"))
+		return ap, true
 	case review:
 		// No footer on the review screen: it ends at "2. Cancel" and must be at the bottom.
 		ready := -1
@@ -376,6 +389,44 @@ func parseAskPane(pane string) (askPane, bool) {
 	return ap, len(ap.Options) >= 2
 }
 
+// parseAskReview reads the review of the 2.1.353 menu: a "Name:  answer" line per tab in their
+// order (a long answer goes on in lines indented deeper), then exactly "1. Submit answers" and
+// "2. Cancel" with the cursor on one of them, then the footer. Anything else is not a review.
+func parseAskReview(body []string, footer int, tabs []askTab) (answers, text []string) {
+	r := footer - 2
+	if strings.Count(body[r]+body[r+1], "❯") != 1 {
+		return nil, nil
+	}
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	names := -1 // how deep the names stand: an answer that goes on can begin with the next name
+	for _, l := range body[:r] {
+		name := ""
+		if len(answers) < len(tabs) {
+			name = tabs[len(answers)].Header + ":"
+		}
+		trimmed := strings.TrimSpace(l)
+		switch {
+		case claudeMenuRule.MatchString(l):
+		case name != "" && strings.HasPrefix(trimmed, name) && (names < 0 || indent(l) == names):
+			answer := strings.TrimSpace(strings.TrimPrefix(trimmed, name))
+			if answer == "" {
+				return nil, nil
+			}
+			answers, names = append(answers, answer), indent(l)
+			text = append(text, l)
+		case len(answers) > 0 && indent(l) > names:
+			answers[len(answers)-1] += " " + strings.TrimSpace(l)
+			text = append(text, l)
+		default:
+			return nil, nil
+		}
+	}
+	if len(answers) != len(tabs) {
+		return nil, nil
+	}
+	return answers, text
+}
+
 func (ap askPane) state() string {
 	b, _ := json.Marshal(ap)
 	return fmt.Sprintf("%x", sha256.Sum256(b))
@@ -435,7 +486,7 @@ func (ap askPane) focus(ask pendingAsk) int {
 // optionsMatch: the displayed rows are the transcript's options, then the TUI's own rows
 // ("Type something." — or the typed text — and "Chat about this").
 func (ap askPane) optionsMatch(q askQuestion) bool {
-	if ap.MultiSelect != q.MultiSelect || (q.MultiSelect && (ap.Single || len(ap.Checked) != len(q.Options)+1 || ap.Continue == "")) {
+	if ap.MultiSelect != q.MultiSelect || (q.MultiSelect && ((ap.Single && !ap.V2) || len(ap.Checked) != len(q.Options)+1 || ap.Continue == "")) {
 		return false
 	}
 	if len(ap.Options) < len(q.Options)+1 {
@@ -576,6 +627,7 @@ func askPicks(ask pendingAsk, answers []attentionAnswer) ([]askPick, error) {
 type askIO struct {
 	initialState    string      // the phone's parsed menu snapshot, checked again before any keys
 	answersRecorded func() bool // positive transcript evidence for this submission
+	page            bool        // only the page on the screen is known and answered (askpage.go)
 	pane            func(ctx context.Context) (string, error)
 	text            func(ctx context.Context, s string) error
 	named           func(ctx context.Context, key string) error
@@ -619,6 +671,9 @@ func (io askIO) read(ctx context.Context, ask pendingAsk) (askPane, error) {
 	if !ok {
 		return askPane{}, askChanged("no live menu on screen")
 	}
+	if io.page {
+		ap = ap.alone()
+	}
 	if !ap.headersMatch(ask) {
 		return askPane{}, askChanged("tabs differ from the pending question")
 	}
@@ -656,6 +711,9 @@ func (io askIO) until(ctx context.Context, ask pendingAsk, goneOK bool, cond fun
 			}
 			continue
 		}
+		if io.page {
+			ap = ap.alone()
+		}
 		if !ap.headersMatch(ask) {
 			lastErr = askChanged("tabs changed while waiting for a key")
 			if goneOK && io.answersRecorded != nil {
@@ -682,6 +740,15 @@ func menuExitVisible(pane string) bool {
 		line := strings.TrimSpace(lines[i])
 		if claudeMenuFooter.MatchString(line) || claudeMenuHeader.MatchString(line) || askTabRow.MatchString(line) || line == "Review your answers" || claudeMenuSelected.MatchString(line) {
 			return false
+		}
+		// Only the head of the 2.1.353 menu above its footer says the menu is still there: a line
+		// of text that starts with "Ask" above a closed menu does not.
+		if _, _, ok := parseAskHead(line); ok {
+			for _, below := range lines[i+1:] {
+				if claudeMenuFooter.MatchString(below) {
+					return false
+				}
+			}
 		}
 		ack, bullet := strings.CutPrefix(line, "⏺")
 		if askReturnedPrompt.MatchString(line) || (bullet && strings.HasPrefix(strings.TrimSpace(ack), "User answered Claude's questions:")) {
@@ -799,6 +866,12 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 			if err := io.multiSelect(ctx, ask, i, ap, pk); err != nil {
 				return done, false, err
 			}
+			if ap.Single && ap.V2 { // no review: Enter on the Submit row (sent by multiSelect) submitted it
+				done = i + 1
+				io.report("submitting", n, n)
+				cleared, err = io.waitClosed(ctx, ask)
+				return done, cleared, err
+			}
 		} else if pk.Option > 0 {
 			if err := io.text(ctx, fmt.Sprint(pk.Option)); err != nil {
 				return done, false, err
@@ -811,6 +884,13 @@ func answerAsk(ctx context.Context, io askIO, ask pendingAsk, picks []askPick) (
 			io.report("submitting", n, n)
 			cleared, err = io.waitClosed(ctx, ask)
 			return done, cleared, err
+		}
+		if io.page {
+			ok, err := io.until(ctx, ask, false, func(p askPane) bool { return p.Review || p.focus(ask) != 0 || !p.optionsMatch(q) })
+			if err != nil || !ok {
+				return done, false, orChanged(err, "the menu did not go on to its next page")
+			}
+			return done, false, nil
 		}
 		// The last answer can submit directly. Only send the review key if
 		// we actually observed the review and verified every displayed answer.
@@ -900,7 +980,19 @@ func orChanged(err error, why string) error {
 }
 
 // askPlaceholder is the free-text row until something is typed into it.
-const askPlaceholder = "type something."
+const askPlaceholder = "Type something."
+
+// placeholder is what an empty free-text row shows: "Type something else" in the 2.1.353 menu,
+// "Type something" with several choices, else "Type something.".
+func (ap askPane) placeholder() string {
+	if ap.V2 {
+		return "Type something else"
+	}
+	if ap.MultiSelect {
+		return "Type something"
+	}
+	return askPlaceholder
+}
 
 // maxEraseRunes bounds how much earlier text is deleted with BSpace.
 const maxEraseRunes = 200
@@ -917,7 +1009,7 @@ func (io askIO) freeText(ctx context.Context, ask pendingAsk, i int, ap askPane,
 	}
 	prior := ap.Options[row]
 	editing := func(p askPane) bool { return p.Editing && !p.Review && p.focus(ask) == i && p.Cursor == row }
-	if strings.ToLower(prior) == askPlaceholder {
+	if strings.ToLower(prior) == strings.ToLower(ap.placeholder()) {
 		if err := io.text(ctx, fmt.Sprint(row+1)); err != nil {
 			return err
 		}

@@ -346,7 +346,7 @@
   // the project directory of the session in play (the open sheet, or the inbox
   // entry's session), or tower's checkout (Tower tab / no session).
   // ---------------------------------------------------------------------------
-  const docv = { stack: [], seq: 0 };
+  const docv = { stack: [], seq: 0, given: new Map() }; // given: pages of an ask that came by openShare, for Back
 
   // Plain text -> parent, with document references as .doclink anchors.
   function linkifyDocs(parent, text) {
@@ -424,7 +424,8 @@
 
   async function docBack() {
     const prev = docv.stack.pop(), seq = ++docv.seq, back = $('#docBack');
-    if (!prev) { $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; return; }
+    if (docv.given.has(prev)) { $('#docBody').dataset.doc = prev; showDoc(docv.given.get(prev)); return; }
+    if (!prev) { docv.given.clear(); $('#docView').hidden = true; $('#docBody').innerHTML = ''; delete $('#docBody').dataset.doc; return; }
     const get = () => api('GET', '/api/rc/doc?path=' + encodeURIComponent(prev));
     try {
       const d = await (DeckTaps.underWay(back) ? get() : during(back, get, { after: $('#docSub') })); // twice Back is two pages back
@@ -463,6 +464,11 @@
       return;
     }
     if (seq !== sfv.seq) return;
+    showSentFile(r, seq, { name: f.name, path: f.path, where: DeckSentFile.where(card, f),
+      link: () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index }), again: (b) => openSentFile(sessionId, cardId, index, b) });
+  }
+  // f: {name, path, where, link() -> a new link to it, again(tapped) opens it once more}
+  function showSentFile(r, seq, f) {
     const name = r.name || f.name || 'download';
     const how = DeckSentFile.plan(r.kind, homeApp(), DeckSentFile.canShare(navigator, name, r.type || 'application/octet-stream'));
     if (how.link) {
@@ -474,7 +480,7 @@
     dropSentFile();
     const body = $('#sfBody');
     $('#sfTitle').textContent = r.name || f.name || 'File';
-    $('#sfSub').textContent = DeckSentFile.where(card, f) + (r.size ? ' · ' + DeckSentFile.humanSize(r.size) : '');
+    $('#sfSub').textContent = f.where + (r.size ? ' · ' + DeckSentFile.humanSize(r.size) : '');
     // "Open in tab" only for passive types: a top-level HTML page could navigate
     // anywhere carrying its own content (the frame keeps it inside the viewer).
     const tab = $('#sfTab');
@@ -482,7 +488,7 @@
     tab.hidden = !how.tab;
     sfv.path = f.path || '';
     if (r.kind === 'video' || r.kind === 'audio') {
-      body.appendChild(sentPlayer(r, seq, () => api('POST', '/api/rc/sentfile/open', { session: sessionId, card: cardId, index })));
+      body.appendChild(sentPlayer(r, seq, f.link, f.again));
     } else if (r.kind === 'download') {
       body.appendChild(el('div', 'sf-plain', name + (r.size ? '\n' + DeckSentFile.humanSize(r.size) : '')));
     } else if (r.kind === 'image') {
@@ -507,13 +513,65 @@
     }
     $('#sfView').hidden = false;
     if (how.get) {
-      sfv.again = () => openSentFile(sessionId, cardId, index, $('#sfShare'));
+      sfv.again = () => f.again($('#sfShare'));
       fetchSentFile(r, name, how, seq);
     }
   }
+  // ---- Files and texts of an ask (askshare.js, tower_share.go) ----
+  const shareLink = (ask, index, sha256) => api('POST', '/api/rc/tower/share/open', { ask, index, sha256 });
+  async function shareBytes(r) {
+    const res = await fetch(r.url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || 'HTTP ' + res.status);
+    return res.blob();
+  }
+  async function openShare(ask, index, f, from) {
+    const seq = ++sfv.seq, page = ++docv.seq;
+    const view = async () => {
+      const r = await shareLink(ask, index, f.sha256);
+      r.url += '?view=1';
+      return r;
+    };
+    try {
+      const r = await during(from, view, { say: 'Opening…' });
+      if (seq !== sfv.seq) return;
+      if (/\.(?:md|markdown|txt)$/i.test(f.path) && r.kind === 'text') { // a page: shown as one
+        const content = await during(from, async () => (await shareBytes(r)).text(), { say: 'Opening…' });
+        if (page !== docv.seq) return;
+        const d = { path: f.path, size: r.size, content };
+        if (!$('#docView').hidden) docv.stack.push($('#docBody').dataset.doc);
+        docv.given.set(d.path, d);
+        $('#docBody').dataset.doc = d.path;
+        showDoc(d);
+        return;
+      }
+      showSentFile(r, seq, { name: f.name, path: f.path, where: 'on ' + (tower.host || 'the server') + ': ' + f.path, link: view, again: (b) => openShare(ask, index, f, b) });
+    } catch (e) { if (seq === sfv.seq) toast('Cannot open ' + (f.name || 'file'), e.message || String(e)); }
+  }
+  const shareKept = new Map(); // what was unfolded in the list
+  const shareBox = (live) => ({
+    live, host: tower.host, size: DeckSentFile.humanSize, open: openShare,
+    can: { share: (name) => DeckSentFile.canShare(navigator, name, 'application/octet-stream'), words: !!navigator.share, home: homeApp() },
+    list: async (ask) => (await api('GET', '/api/rc/tower/card?ask=' + encodeURIComponent(ask))).share || [],
+    get: async (ask, index, sha) => { const r = await shareLink(ask, index, sha); return { name: r.name, type: r.type, blob: await shareBytes(r) }; },
+    write: (text) => navigator.clipboard.writeText(text),
+    share: (d) => navigator.share(d.file ? { files: [new File([d.file.blob], d.file.name, { type: d.file.type.split(';')[0] })] } : { text: d.text }),
+    save: saveBlob,
+  });
+  function askShare(ask) { // in the list: from tower's overview
+    const o = tower.data || {}, w = (o.waiting || []).concat(o.waiting_folded || []).find((x) => x.id === ask);
+    return window.DeckShare && w ? DeckShare.lazy(document, ask, w.share, shareBox(), shareKept) : null;
+  }
+  function givenPage(path) { // a page that an ask names and lists: the document viewer may not have the right to it
+    const o = tower.data || {};
+    for (const w of (o.waiting || []).concat(o.waiting_folded || [])) {
+      const index = (Array.isArray(w.share) ? w.share : []).findIndex((e) => e && e.file === path);
+      if (index >= 0) return { ask: w.id, index, f: { name: path.split('/').pop(), path, sha256: w.share[index].sha256 } };
+    }
+    return null;
+  }
   // The server streams a video or a sound to the page's own player. The link lives 2 minutes, a pause can
   // be longer: then a new one is asked for, and it goes on where it was.
-  function sentPlayer(r, seq, reopen) {
+  function sentPlayer(r, seq, reopen, retry) {
     const p = document.createElement(r.kind);
     p.className = 'sf-media';
     p.controls = true; p.playsInline = true; p.preload = 'metadata';
@@ -521,8 +579,20 @@
     let at = Date.now();
     p.addEventListener('error', async () => {
       if (seq !== sfv.seq || !p.isConnected) return;
-      const cannot = (why) => { if (seq === sfv.seq && p.isConnected) p.replaceWith(el('div', 'sf-plain', why)); };
-      if (Date.now() - at < 100e3) { cannot('This browser cannot play it.'); return; }
+      const cannot = (why, again) => {
+        if (seq !== sfv.seq || !p.isConnected) return;
+        const box = el('div', 'sf-plain', why);
+        if (again) { const b = el('button', 'sf-open', 'Try again'); b.type = 'button'; b.addEventListener('click', () => again(b)); box.append(b); }
+        p.replaceWith(box);
+      };
+      if (Date.now() - at < 100e3) {
+        // A film that does not come and one of a wrong kind end in the same error. One byte tells them apart.
+        try {
+          await DeckNetwork.request(fetch, p.src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, (res) => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.arrayBuffer(); }, 8000);
+        } catch (e) { cannot('The file did not come: ' + (e.name === 'TypeError' ? 'no connection' : e.message || e) + '.', retry); return; }
+        cannot('This browser cannot play it.');
+        return;
+      }
       const time = p.currentTime, paused = p.paused;
       at = Date.now();
       try {
@@ -530,7 +600,7 @@
         if (seq !== sfv.seq) return;
         p.src = next.url;
         p.addEventListener('loadedmetadata', () => { p.currentTime = time; if (!paused) p.play().catch(() => {}); }, { once: true });
-      } catch (e) { cannot(e.message || String(e)); }
+      } catch (e) { cannot(e.message || String(e), retry); }
     });
     return p;
   }
@@ -567,6 +637,7 @@
     if (p) { p.pause(); p.removeAttribute('src'); p.load(); }
     $('#sfBody').innerHTML = '';
     $('#sfBar').hidden = true;
+    $$('#sfBar .tap-note').forEach((n) => n.remove()); // why "Try again" failed for the file before this one
     sfv.frame = sfv.dl = sfv.abort = sfv.again = null;
   }
   function closeSentFile() {
@@ -601,14 +672,14 @@
     $('#sfDlName').textContent = homeApp() && share.hidden ? NO_WAY_ON : m.name + ' (' + DeckSentFile.humanSize(m.blob.size) + ')';
     $('#sfBar').hidden = false;
   });
-  $('#sfSave').addEventListener('click', () => {
-    if (!sfv.dl) return;
-    const u = URL.createObjectURL(sfv.dl.blob);
+  function saveBlob(blob, name) {
+    const u = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = u; a.download = sfv.dl.name;
+    a.href = u; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 60000);
-  });
+  }
+  $('#sfSave').addEventListener('click', () => { if (sfv.dl) saveBlob(sfv.dl.blob, sfv.dl.name); });
   $('#sfShare').addEventListener('click', async () => {
     if (!sfv.dl) { if (sfv.again) sfv.again(); return; }
     const file = new File([sfv.dl.blob], sfv.dl.name, { type: sfv.dl.blob.type || 'application/octet-stream' });
@@ -625,7 +696,8 @@
     if (a.closest('#docView') && cur && !path.startsWith('/') && !path.startsWith('~/')) path = docJoin(docDir(cur), path);
     else if (a.closest('.notif')) session = a.closest('.notif').dataset.session || ''; // inbox entry: the session that produced it
     else if (!a.closest('#docView') && !a.closest('#screenTower')) session = state.openSheetId || '';
-    openDoc(path, a.dataset.line, session, '', a);
+    const given = a.closest('#screenTower') && givenPage(path);
+    if (given) openShare(given.ask, given.index, given.f, a); else openDoc(path, a.dataset.line, session, '', a);
   });
 
   // ---------------------------------------------------------------------------
@@ -701,6 +773,17 @@
     const n = el('div', 'thint', 'The text did not come: ' + why + ' ');
     n.append(towerBtn('Try again', '', () => loadText(key)));
     return n;
+  }
+  // A list from before the unfold can arrive after it, without the text: tower trims what is folded. No
+  // tap asks for the text then, so the list does, once: what texts has was asked for already.
+  function loadLackingTexts() {
+    ((tower.model && tower.model.sections) || []).forEach((sec) => {
+      ['section:' + sec.id].concat((sec.items || []).map((it) => it.key)).forEach((key) => {
+        const f = tower.folds.get(key);
+        if (!f || f.state !== 'sent' || f.want || texts.has(key) || !lacksText(key)) return;
+        loadText(key); // not waited for: loadText waits for the very load this runs in
+      });
+    });
   }
 
   // localStorage is per origin. Remember only the tab, never permission to act.
@@ -834,7 +917,7 @@
       if (tower.model) { tower.folds.read(askedAt, (key) => { const x = foldItem(key); return !!x && !!x.folded; }); tower.work.clear(); }
     }, (e) => { failure = e; tower.modelError = e.message || 'model unavailable'; });
     await Promise.all([ovP, mdP]);
-    if (tower.enabled && tower.loaded) renderTower();
+    if (tower.enabled && tower.loaded) { renderTower(); loadLackingTexts(); }
     return failure;
   }
 
@@ -943,9 +1026,13 @@
   }
   function paintChoiceBoxes() { $$('.tchoices').forEach((b) => { if (b.paint) b.paint(); }); }
   function paintChoices() { paintChoiceBoxes(); if (thumb) thumb.refresh(); }
+  // What he typed to this ask before. When the question changed since, it was an answer to another one.
+  function typedEarlier(askId) {
+    return seenWhenSent.has(askId) && seenWhenSent.get(askId) !== askSeen(tower.data, askId) ? '' : tower.sends.typed(askId);
+  }
   function towerChoiceBox(askId, ask) {
     if (!choiceStore || !choiceStore.supported || !tower.act) return null;
-    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true));
+    const box = window.DeckChoices.box(document, askId, ask, choiceStore, sendChoice, paintChoices, () => waitWord('send', true), () => typedEarlier(askId));
     if (!box) return box;
     const old = el('div', 'tchoice-age');
     const paint = box.paint;
@@ -1585,8 +1672,9 @@
 
   // One ask at a time (thumbcard.js), or the list. A phone that may not answer has only the list.
   const thumb = window.DeckThumb && choiceStore && $('#towerThumb') ? window.DeckThumb.mount({
-    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send', true),
-    openPage: (p, from) => openDoc(p.path, 0, '', p.sha256, from),
+    doc: document, host: $('#towerThumb'), api, store: choiceStore, choices: window.DeckChoices, answer: postAnswer, word: () => waitWord('send', true), typed: typedEarlier,
+    openPage: (p, from, card) => { const f = p.share && (card.share || [])[p.share - 1]; if (f) openShare(card.ask, p.share - 1, f, from); else openDoc(p.path, 0, '', p.sha256, from); },
+    share: (ask, list, live) => (window.DeckShare ? DeckShare.box(document, ask, list, shareBox(live)) : null),
     copy: (text, btn) => towerCopy(text, btn),
     ran: (a) => towerRan(a),
     changed: paintChoiceBoxes,
@@ -1888,6 +1976,8 @@
       if (noText) card.append(noText);
       const ran = towerRan(it);
       if (ran) card.append(el('div', 'trbrun trb-ok tran', ran));
+      const pass = tower.act && askShare(it.id);
+      if (pass) card.append(pass);
       const choices = towerChoiceBox(it.id, it);
       if (choices) card.append(choices);
       if (tower.act) card.append(towerReplyBox(it.id));
@@ -2270,7 +2360,7 @@
     file: ['File', 'k-reply'], tower: ['Tower', 'k-err'], handin: ['Your face', 'k-needs'],
   };
   const NEEDS_KINDS = new Set(['approval', 'question', 'stall']);
-  const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), filter: 'all' };
+  const inbox = { items: [], loaded: false, focusId: null, openIds: new Set(), openDetails: new Set(), filter: 'all' };
 
   function inboxSeenAt() { return Number(localStorage.getItem(INBOX_SEEN_KEY) || 0); }
   function inboxUnread(n, seen) { return n.at > seen && !cardResolved(n); }
@@ -2466,7 +2556,7 @@
   function inboxChoiceKey() {
     return JSON.stringify(inbox.items.filter((n) => n.kind === 'ask').map((n) => {
       const ask = inboxAsk(n);
-      return [n.id, (ask && ask.choices_rev) || '', !!(choiceStore && choiceStore.supported), tower.act];
+      return [n.id, (ask && ask.choices_rev) || '', (ask && ask.detail) || '', !!(choiceStore && choiceStore.supported), tower.act];
     }));
   }
   function inboxChoices(n) {
@@ -2474,6 +2564,17 @@
     const box = ask && towerChoiceBox(ask.id, ask);
     // the question as it stands, when the notification's text is not it
     if (box && ask.text && ask.text.slice(0, 300).trim() !== String(n.body || '').trim()) box.prepend(towerRich(el('div', 'tchoice-ask'), ask.text));
+    return box;
+  }
+  // All of the question, folded: an answer needs more than its first line, and the card is not the Tower tab.
+  function inboxDetail(n) {
+    const ask = inboxAsk(n);
+    if (!ask || !String(ask.detail || '').trim()) return null;
+    const box = el('details', 'notif-detail');
+    box.open = inbox.openDetails.has(ask.id);
+    const head = el('summary', '', 'The whole question');
+    box.append(head, towerDetail(el('div', 'notif-detail-text'), ask.detail.trim()));
+    box.addEventListener('toggle', () => { if (box.open) inbox.openDetails.add(ask.id); else inbox.openDetails.delete(ask.id); });
     return box;
   }
   async function refreshTowerData(changed = false) {
@@ -2527,13 +2628,15 @@
             (known ? 'Open session ›' : 'Session no longer listed') + '</button></div>'
           : '');
       if (n.file) $('.notif-file', card).appendChild(DeckSentFile.cardEl(document, n.file, n.sessionId || '', null));
-      const choices = inboxChoices(n);
+      const detail = inboxDetail(n), choices = inboxChoices(n);
+      if (detail) card.append(detail);
       if (choices) card.append(choices);
       card.addEventListener('click', (e) => {
         if (e.target.closest('[data-sf-card]')) return; // the file's own Open (delegated)
         const btn = e.target.closest('[data-open]');
         if (btn) { e.stopPropagation(); during(btn, () => openSession(btn.dataset.open), { say: 'Opening…' }); return; }
         if (e.target.closest('[data-act]')) return; // code-block toolbar
+        if (e.target.closest('.notif-detail')) return; // a fold and links of its own
         if (inbox.openIds.has(n.id)) inbox.openIds.delete(n.id); else inbox.openIds.add(n.id);
         card.classList.toggle('open');
       });
@@ -3364,6 +3467,16 @@
     const approveMount = el('div', 'approve-dock');
     approveMount.id = 'approveMount';
     sheet.appendChild(approveMount);
+    // While he types, a card comes up where his text was: a tap that was on its way to the text must
+    // not answer it, and not close the keyboard either.
+    if (window.MutationObserver) {
+      let cardAt = 0;
+      new MutationObserver(() => { cardAt = Date.now(); }).observe(approveMount, { childList: true });
+      ['touchstart', 'mousedown', 'click'].forEach((ev) => approveMount.addEventListener(ev, (e) => {
+        if (!document.documentElement.classList.contains('kb') || Date.now() - cardAt >= 600) return;
+        e.preventDefault(); e.stopPropagation();
+      }, { capture: true, passive: false }));
+    }
 	if (s.capabilities?.subagents?.summary) sheet.appendChild(DeckSubagents.mount(document));
 
     // Back affordances (standalone PWA has no back gesture, and the full-screen

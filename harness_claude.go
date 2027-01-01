@@ -83,13 +83,24 @@ func (a claudeAdapter) attention(se sessionInfo, pane string, paneOK bool, prior
 			}
 		}
 		if !info.Pending && ap.Review && parsed {
-			info = reviewInfo(ap, "claude-review-"+ap.state())
+			id := "claude-review-" + ap.state()
+			if ap.V2 {
+				id = pageID(ap)
+			}
+			info = reviewInfo(ap, id)
 		}
 		if !info.Pending {
 			info, _ = claudeQuestionInfo(pane)
 		}
+		if !info.Pending {
+			if info = unknownMenuInfo(pane, ask, have); info.Pending && have {
+				info.transcriptID = ask.ToolUseID
+			}
+		}
 		if info.Pending {
-			info.frame = questionFrame(pane)
+			if info.frame = questionFrame(pane); info.unread {
+				info.frame = info.ID
+			}
 		} else {
 			info.Unavailable = true
 		}
@@ -346,7 +357,9 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 		return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: err == nil, Cleared: cleared}, err
 	}
 	var ask pendingAsk
-	if strings.HasPrefix(info.ID, "claude-question-") {
+	if info.page {
+		ask = io.pageWalk(info.Questions[0], pane)
+	} else if strings.HasPrefix(info.ID, "claude-question-") {
 		// The fallback card already excluded the two TUI controls. Drive the
 		// same verified single-question walk, including its inline Other field.
 		q := info.Questions[0]
@@ -371,5 +384,9 @@ func (a claudeAdapter) answerQuestion(ctx context.Context, se sessionInfo, req a
 		}
 		return attentionResponseResult{}, err
 	}
-	return attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared}, nil
+	res := attentionResponseResult{SessionID: se.ID, AttentionID: req.AttentionID, Responded: true, Cleared: cleared}
+	if io.page && !cleared {
+		res.Reason = "✓ answered; the menu goes on"
+	}
+	return res, nil
 }

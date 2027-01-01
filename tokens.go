@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -385,19 +386,24 @@ func (ts *tokenStore) list() []map[string]any {
 // device token. Gated by s.auth (any valid token). Never echoes the secret.
 func (s *server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	tok := bearer(r)
+	write := func(v any) {
+		if err := writeJSON(w, http.StatusOK, v); err != nil {
+			log.Printf("/api/rc/devices/whoami: %v", err)
+		}
+	}
 	if subtleConstantEq(tok, s.cfg.token) {
-		writeJSON(w, http.StatusOK, map[string]any{"kind": "shared", "admin": true})
+		write(map[string]any{"kind": "shared", "admin": true})
 		return
 	}
 	if dt, ok := s.tokens.find(tok); ok {
-		writeJSON(w, http.StatusOK, map[string]any{
+		write(map[string]any{
 			"kind": "device", "admin": false,
 			"id": dt.ID, "name": dt.Name, "created": dt.Created, "caps": dt.effectiveCaps(), "act": dt.hasCap("act"),
 		})
 		return
 	}
 	// auth() already vetted the token, so this is unreachable in practice.
-	writeJSON(w, http.StatusOK, map[string]any{"kind": "unknown", "admin": false})
+	write(map[string]any{"kind": "unknown", "admin": false})
 }
 
 // --- admin handlers (gated by the SHARED token only, via s.authShared) ---

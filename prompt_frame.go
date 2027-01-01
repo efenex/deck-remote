@@ -73,7 +73,11 @@ func promptFrame(dialog string) string {
 func questionFrame(pane string) string {
 	lines := cleanPaneLines(pane)
 	for i := len(lines) - 1; i >= max(0, len(lines)-claudeMenuMax); i-- {
-		if claudeMenuHeader.MatchString(lines[i]) || askTabRow.MatchString(lines[i]) {
+		tabs, single, ok := parseAskHead(lines[i])
+		if ok && !single {
+			return promptFrame("questions " + tabNames(tabs)) // its pages and its review are one prompt
+		}
+		if ok || claudeMenuHeader.MatchString(lines[i]) || askTabRow.MatchString(lines[i]) {
 			lines = lines[i:]
 			break
 		}
