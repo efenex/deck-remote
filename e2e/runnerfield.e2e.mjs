@@ -67,7 +67,7 @@ test('the input row on a phone', async (t) => {
       const paste = async (text) => {
         if (engine !== 'chromium') return page.keyboard.insertText(text);
         await page.evaluate((x) => navigator.clipboard.writeText(x), text);
-        await page.keyboard.press('Control+V');
+        await page.keyboard.press('ControlOrMeta+V');
       };
       const shot = async (name) => { if (process.env.SHOTS && width === 430) await page.screenshot({ path: path.join(process.env.SHOTS, name + '.png') }); };
       // Send and Stop, each one whole and on top at its own middle, in the part of the page that the keys leave
@@ -175,6 +175,16 @@ test('the input row on a phone', async (t) => {
       assert.ok(await field.evaluate((e) => { const r = e.getBoundingClientRect(), d = e.closest('.rmdetail').getBoundingClientRect(); return r.top >= d.top - 0.5 && r.bottom <= d.bottom + 0.5; }), 'the whole box stays in sight while he types');
       await keyboard(false);
       await field.fill('');
+
+      // the keys go and no resize says so (iOS leaves the last one out): leaving the field gives the page back
+      await field.tap();
+      await keyboard(true);
+      await page.locator('.rbback.rmkb').waitFor();
+      await page.waitForTimeout(700); // past the late fits of an opening keyboard
+      await page.evaluate(() => { delete window.visualViewport.height; });
+      await field.evaluate((e) => e.blur());
+      await page.locator('.rbback:not(.rmkb)').waitFor({ timeout: 3000 });
+      assert.strictEqual(await page.locator('.rbback').evaluate((e) => e.style.height + e.style.top), '');
 
       // a pasted text of two lines
       await ask(false, 'And the note?');

@@ -1018,6 +1018,7 @@
         const ended = !v.over || v.ended;
         const words = v.unsure ? (ended ? 'The script ended. ' : '') + "I don't know whether your last answer was sent." : !half ? '' : ended ? 'The script ended. Nothing was sent.' : 'What you typed was not sent.';
         v.row = null; v.askOn = false; v.unsure = ''; v.settled = ''; v.stopping = null;
+        if (v.onKeys) v.onKeys(); // no field any more, and a removed one says no blur everywhere
         v.askBox.replaceChildren(...(words ? [el('div', 'rbwarn', words)] : []));
         return;
       }
@@ -1107,6 +1108,7 @@
         i.setAttribute('writingsuggestions', 'false');
         i.setAttribute('aria-label', 'Answer to the script');
         i.addEventListener('focus', () => settleKeys(v)); // the keys may be up already, or on their way
+        i.addEventListener('blur', () => settleKeys(v)); // on their way out, and iOS may not say when they are gone
         return i;
       };
       r.word = field('input');
