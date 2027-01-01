@@ -101,7 +101,7 @@ type pendingReg struct {
 // for this device token and the credentials allowed when issued.
 type runChallenge struct {
 	id      string // challenge id8 (sha256 of the challenge), for logs and the journal's auth field
-	kind    string // "" = one `! ` line (run/challenge); "runner" = a runner-mode elevation (tower_runner.go); "answer" = one heavy answer (tower_heavy.go)
+	kind    string // "" = one `! ` line (run/challenge); "runner" = a runner-mode elevation (tower_runner.go); "answer" = one heavy answer (tower_heavy.go); "handin" = one answer or key of another device (device_answers.go)
 	ask     string
 	item    int
 	sha     string
@@ -126,7 +126,7 @@ func (c runChallenge) needCaps() []string {
 	switch c.kind {
 	case "runner":
 		return runnerCaps
-	case "answer":
+	case "answer", "handin":
 		return []string{"act"}
 	}
 	return []string{passkeyClasses[c.class]}
