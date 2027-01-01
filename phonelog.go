@@ -277,6 +277,93 @@ func (p *phoneLog) loadLocked() {
 	}
 }
 
+// markSends puts the send and request id on the rows that are the landing of a phone message, so the
+// phone matches its own copy by the send and not by the text. agent-deck's receipt names the row. Its id
+// for a prompt that was typed while the agent worked has the time of the queue, ours the time on the
+// absorbed line: same text hash, at most queueSkew apart.
+func (p *phoneLog) markSends(session string, msgs []histMsg) []histMsg {
+	if p == nil {
+		return msgs
+	}
+	p.mu.Lock()
+	p.loadLocked()
+	type landed struct{ req, send, row string }
+	var all []landed
+	for _, req := range p.order {
+		a := p.asks[req]
+		if a == nil || a.session != session || a.state == nil {
+			continue
+		}
+		row, _ := a.state["landedRowId"].(string)
+		send, _ := a.state["sendId"].(string)
+		if row != "" && send != "" {
+			all = append(all, landed{req, send, row})
+		}
+	}
+	p.mu.Unlock()
+	if len(all) == 0 {
+		return msgs
+	}
+	byID := map[string]int{}
+	queued := map[string][]int{} // text hash -> rows
+	for i, m := range msgs {
+		if m.Role != "user" || m.ID == "" {
+			continue
+		}
+		byID[m.ID] = i
+		if _, hash, ok := queueRowID(m.ID); ok {
+			queued[hash] = append(queued[hash], i)
+		}
+	}
+	var out []histMsg
+	mark := func(i int, l landed) {
+		if out == nil {
+			out = append([]histMsg(nil), msgs...)
+		}
+		out[i].SendID, out[i].RequestID = l.send, l.req
+	}
+	for _, l := range all {
+		if i, ok := byID[l.row]; ok {
+			mark(i, l)
+			continue
+		}
+		at, hash, ok := queueRowID(l.row)
+		if !ok {
+			continue
+		}
+		best, near := -1, queueSkew+1
+		for _, i := range queued[hash] {
+			if out != nil && out[i].SendID != "" {
+				continue
+			}
+			t, _, _ := queueRowID(msgs[i].ID)
+			if d := t.Sub(at).Abs(); d < near {
+				best, near = i, d
+			}
+		}
+		if best >= 0 {
+			mark(best, l)
+		}
+	}
+	if out == nil {
+		return msgs
+	}
+	return out
+}
+
+const queueSkew = 10 * time.Second
+
+// queueRowID takes a "queue:<ts>:<hash>" row id apart (queuedID).
+func queueRowID(id string) (at time.Time, hash string, ok bool) {
+	rest, found := strings.CutPrefix(id, "queue:")
+	i := strings.LastIndexByte(rest, ':')
+	if !found || i < 0 {
+		return time.Time{}, "", false
+	}
+	at, err := time.Parse(time.RFC3339, rest[:i])
+	return at, rest[i+1:], err == nil
+}
+
 // normText compares message texts modulo whitespace runs.
 func normText(s string) string { return strings.Join(strings.Fields(s), " ") }
 
